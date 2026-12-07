@@ -1,0 +1,76 @@
+export global Theme {
+    in-out property <bool> is-dark: true;
+    in-out property <float> surface-alpha: 0.92;
+
+    out property <string> font-sans: "Segoe UI";
+    out property <length> sp-xs: 4px;
+    out property <length> sp-sm: 8px;
+    out property <length> sp-md: 12px;
+    out property <length> sp-lg: 16px;
+
+    out property <length> r-xs: 4px;
+    out property <length> r-sm: 6px;
+    out property <length> r-md: 8px;
+    out property <length> r-lg: 12px;
+    out property <length> r-xl: 14px;
+    out property <length> r-pill: 999px;
+
+    // Exact NotoPlus Desktop Typography Scale (_typography.css: 12 / 14 / 16 / 18)
+    out property <length> fs-xs: 12px;
+    out property <length> fs-sm: 14px;
+    out property <length> fs-md: 16px;
+    out property <length> fs-lg: 18px;
+
+    // Exact NotoPlus Desktop ReUI / Shadcn Neutral Palette (index.css)
+    // Dark: --background #0A0A0A, --muted/#171717, --popover/#1B1B1E, --border/#262626, --primary/#FFFFFF
+    // Light: --background #FFFFFF, --muted/#F5F5F5, --popover/#FFFFFF, --border/#E5E5E5, --primary/#0A0A0A
+    out property <color> bg-window: is-dark
+        ? rgba(10, 10, 10, surface-alpha)
+        : rgba(255, 255, 255, surface-alpha);
+    out property <color> bg-card: is-dark ? #111113 : #ffffff;
+    out property <color> bg-elevated: is-dark ? #171717 : #fafafa;
+    out property <color> bg-subtle: is-dark ? #171717 : #f5f5f5;
+    out property <color> bg-hover: is-dark ? #222225 : #efefef;
+    out property <color> bg-pressed: is-dark ? #2b2b2f : #e5e5e5;
+    out property <color> bg-selected: is-dark ? #262626 : #ebebeb;
+    out property <color> bg-popover: is-dark ? #1b1b1e : #ffffff;
+
+    out property <color> border: is-dark ? #262626 : #e5e5e5;
+    out property <color> border-subtle: is-dark ? #1f1f22 : #ececec;
+    out property <color> border-strong: is-dark ? #3a3a40 : #d4d4d4;
+
+    out property <color> text-primary: is-dark ? #fafafa : #171717;
+    out property <color> text-muted: is-dark ? #a3a3a3 : #737373;
+    out property <color> text-dim: is-dark ? #737373 : #a3a3a3;
+
+    // Desktop Primary = Crisp Monochrome White (dark) / Black (light)
+    out property <color> accent: is-dark ? #fafafa : #0a0a0a;
+    out property <color> accent-hover: is-dark ? #e5e5e5 : #262626;
+    out property <color> accent-fg: is-dark ? #0a0a0a : #ffffff;
+    out property <color> accent-soft: is-dark ? #262626 : #f0f0f0;
+    out property <color> accent-soft-fg: is-dark ? #fafafa : #0a0a0a;
+
+    // Semantic Status & Priority Colors (matching WidgetTaskItemParts.tsx)
+    out property <color> danger: #ef4444;
+    out property <color> danger-soft: is-dark ? #2d1417 : #fef2f2;
+    out property <color> priority-low: #22c55e;
+    out property <color> priority-medium: #eab308;
+    out property <color> priority-high: #ef4444;
+    out property <color> priority-urgent: #a855f7;
+
+    pure public function priority-color(idx: int) -> color {
+        if idx == 4 { return priority-urgent; }
+        if idx == 3 { return priority-high; }
+        if idx == 2 { return priority-medium; }
+        if idx == 1 { return priority-low; }
+        return text-muted;
+    }
+
+    pure public function checkbox-border(idx: int) -> color {
+        if idx == 4 { return priority-urgent; }
+        if idx == 3 { return priority-high; }
+        if idx == 2 { return priority-medium; }
+        if idx == 1 { return priority-low; }
+        return border-strong;
+    }
+}

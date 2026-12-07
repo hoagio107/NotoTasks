@@ -1,0 +1,6 @@
+<resources>
+  <string name="noto_tasks_widget_label">NotoTasks — Việc cần làm</string>
+  <string name="noto_tasks_widget_desc">Chuyển nhanh Hôm nay, Hộp thư, Quá hạn và đánh dấu xong ngay ngoài màn hình chính</string>
+  <string name="noto_quick_add_widget_label">NotoTasks — Thao tác nhanh</string>
+  <string name="noto_quick_add_widget_desc">Thêm việc bằng chữ, giọng nói và mở nhanh Hôm nay, Lịch trình, Hộp thư, Quá hạn</string>
+</resources>

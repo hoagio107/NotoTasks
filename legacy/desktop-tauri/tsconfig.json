@@ -1,0 +1,167 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "useDefineForClassFields": true,
+    "module": "ESNext",
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "skipLibCheck": true,
+
+    /* Bundler mode */
+    "baseUrl": ".",
+    "paths": {
+      "react": ["../../vendor/blocknote/packages/react/node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["../../vendor/blocknote/packages/react/node_modules/@types/react/jsx-runtime.d.ts"],
+      "react/jsx-dev-runtime": ["../../vendor/blocknote/packages/react/node_modules/@types/react/jsx-dev-runtime.d.ts"],
+      "@blocknote/core": ["../../vendor/blocknote/packages/core/src"],
+      "@blocknote/core/y": ["../../vendor/blocknote/packages/core/src/y/extensions/AttributionExtension.ts"],
+      "@blocknote/core/*": ["../../vendor/blocknote/packages/core/src/*"],
+      "@blocknote/react": ["../../vendor/blocknote/packages/react/src"],
+      "@blocknote/react/*": ["../../vendor/blocknote/packages/react/src/*"],
+      "@blocknote/shadcn": ["../../vendor/blocknote/packages/shadcn/src"],
+      "@blocknote/shadcn/*": ["../../vendor/blocknote/packages/shadcn/src/*"],
+      "@blocknote/code-block": ["../../vendor/blocknote/packages/code-block/src"],
+      "@blocknote/code-block/*": ["../../vendor/blocknote/packages/code-block/src/*"],
+      "@blocknote/xl-multi-column": ["../../vendor/blocknote/packages/xl-multi-column/src"],
+      "@blocknote/xl-multi-column/*": ["../../vendor/blocknote/packages/xl-multi-column/src/*"],
+      "@blocknote/xl-ai": ["../../vendor/blocknote/packages/xl-ai/src"],
+      "@blocknote/xl-ai/*": ["../../vendor/blocknote/packages/xl-ai/src/*"],
+      "@yoopta/collaboration": ["./src/vendor/yoopta/packages/core/collaboration/src"],
+      "@yoopta/collaboration/*": ["./src/vendor/yoopta/packages/core/collaboration/src/*"],
+      "@yoopta/editor": ["./src/vendor/yoopta/packages/core/editor/src"],
+      "@yoopta/editor/*": ["./src/vendor/yoopta/packages/core/editor/src/*"],
+      "@yoopta/exports": ["./src/vendor/yoopta/packages/core/exports/src"],
+      "@yoopta/exports/*": ["./src/vendor/yoopta/packages/core/exports/src/*"],
+      "@yoopta/ui": ["./src/vendor/yoopta/packages/core/ui/src"],
+      "@yoopta/ui/*": ["./src/vendor/yoopta/packages/core/ui/src/*"],
+      "@yoopta/marks": ["./src/vendor/yoopta/packages/marks/src"],
+      "@yoopta/marks/*": ["./src/vendor/yoopta/packages/marks/src/*"],
+      "@yoopta/accordion": ["./src/vendor/yoopta/packages/plugins/accordion/src"],
+      "@yoopta/accordion/*": ["./src/vendor/yoopta/packages/plugins/accordion/src/*"],
+      "@yoopta/blockquote": ["./src/vendor/yoopta/packages/plugins/blockquote/src"],
+      "@yoopta/blockquote/*": ["./src/vendor/yoopta/packages/plugins/blockquote/src/*"],
+      "@yoopta/callout": ["./src/vendor/yoopta/packages/plugins/callout/src"],
+      "@yoopta/callout/*": ["./src/vendor/yoopta/packages/plugins/callout/src/*"],
+      "@yoopta/carousel": ["./src/vendor/yoopta/packages/plugins/carousel/src"],
+      "@yoopta/carousel/*": ["./src/vendor/yoopta/packages/plugins/carousel/src/*"],
+      "@yoopta/code": ["./src/vendor/yoopta/packages/plugins/code/src"],
+      "@yoopta/code/*": ["./src/vendor/yoopta/packages/plugins/code/src/*"],
+      "@yoopta/divider": ["./src/vendor/yoopta/packages/plugins/divider/src"],
+      "@yoopta/divider/*": ["./src/vendor/yoopta/packages/plugins/divider/src/*"],
+      "@yoopta/embed": ["./src/vendor/yoopta/packages/plugins/embed/src"],
+      "@yoopta/embed/*": ["./src/vendor/yoopta/packages/plugins/embed/src/*"],
+      "@yoopta/emoji": ["./src/vendor/yoopta/packages/plugins/emoji/src"],
+      "@yoopta/emoji/*": ["./src/vendor/yoopta/packages/plugins/emoji/src/*"],
+      "@yoopta/file": ["./src/vendor/yoopta/packages/plugins/file/src"],
+      "@yoopta/file/*": ["./src/vendor/yoopta/packages/plugins/file/src/*"],
+      "@yoopta/headings": ["./src/vendor/yoopta/packages/plugins/headings/src"],
+      "@yoopta/headings/*": ["./src/vendor/yoopta/packages/plugins/headings/src/*"],
+      "@yoopta/image": ["./src/vendor/yoopta/packages/plugins/image/src"],
+      "@yoopta/image/*": ["./src/vendor/yoopta/packages/plugins/image/src/*"],
+      "@yoopta/link": ["./src/vendor/yoopta/packages/plugins/link/src"],
+      "@yoopta/link/*": ["./src/vendor/yoopta/packages/plugins/link/src/*"],
+      "@yoopta/lists": ["./src/vendor/yoopta/packages/plugins/lists/src"],
+      "@yoopta/lists/*": ["./src/vendor/yoopta/packages/plugins/lists/src/*"],
+      "@yoopta/math": ["./src/vendor/yoopta/packages/plugins/math/src"],
+      "@yoopta/math/*": ["./src/vendor/yoopta/packages/plugins/math/src/*"],
+      "@yoopta/mention": ["./src/vendor/yoopta/packages/plugins/mention/src"],
+      "@yoopta/mention/*": ["./src/vendor/yoopta/packages/plugins/mention/src/*"],
+      "@yoopta/paragraph": ["./src/vendor/yoopta/packages/plugins/paragraph/src"],
+      "@yoopta/paragraph/*": ["./src/vendor/yoopta/packages/plugins/paragraph/src/*"],
+      "@yoopta/steps": ["./src/vendor/yoopta/packages/plugins/steps/src"],
+      "@yoopta/steps/*": ["./src/vendor/yoopta/packages/plugins/steps/src/*"],
+      "@yoopta/table": ["./src/vendor/yoopta/packages/plugins/table/src"],
+      "@yoopta/table/*": ["./src/vendor/yoopta/packages/plugins/table/src/*"],
+      "@yoopta/table-of-contents": ["./src/vendor/yoopta/packages/plugins/table-of-contents/src"],
+      "@yoopta/table-of-contents/*": ["./src/vendor/yoopta/packages/plugins/table-of-contents/src/*"],
+      "@yoopta/tabs": ["./src/vendor/yoopta/packages/plugins/tabs/src"],
+      "@yoopta/tabs/*": ["./src/vendor/yoopta/packages/plugins/tabs/src/*"],
+      "@yoopta/video": ["./src/vendor/yoopta/packages/plugins/video/src"],
+      "@yoopta/video/*": ["./src/vendor/yoopta/packages/plugins/video/src/*"],
+      "@yoopta/themes-base": ["./src/vendor/yoopta/packages/themes/base/src"],
+      "@yoopta/themes-base/*": ["./src/vendor/yoopta/packages/themes/base/src/*"],
+      "@yoopta/themes-material": ["./src/vendor/yoopta/packages/themes/material/src"],
+      "@yoopta/themes-material/*": ["./src/vendor/yoopta/packages/themes/material/src/*"],
+      "@yoopta/themes-shadcn": ["./src/vendor/yoopta/packages/themes/shadcn/src"],
+      "@yoopta/themes-shadcn/*": ["./src/vendor/yoopta/packages/themes/shadcn/src/*"],
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+      "@/*": [
+        "./src/*"
+      ],
+      "mermaid": ["../../vendor/mermaid/dist/mermaid.d.ts"],
+      "recharts": ["../../vendor/recharts/types/index.d.ts"]
+    },
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+
+    /* Linting */
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true
+  },
+  "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.tsx"],
+  "references": [
+    { "path": "./tsconfig.node.json" }
+  ]
+}

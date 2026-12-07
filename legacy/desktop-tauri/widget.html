@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <title>NotoPlus Widget</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('localnote-theme') || 'system';
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved === 'system' && sysDark);
+          var root = document.documentElement;
+          var mode = isDark ? 'dark' : 'light';
+          root.classList.add('widget-mode');
+          root.classList.toggle('dark', isDark);
+          root.setAttribute('theme-mode', mode);
+          root.setAttribute('data-theme', mode);
+          root.style.colorScheme = mode;
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="font-sans antialiased bg-transparent text-foreground" spellcheck="false">
+    <div id="root"></div>
+    <script type="module" src="/src/widget_main.tsx"></script>
+  </body>
+</html>

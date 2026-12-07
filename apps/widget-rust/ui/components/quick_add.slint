@@ -1,0 +1,164 @@
+import { Theme } from "../theme.slint";
+import { UiStrings } from "../types.slint";
+import { IconBtn } from "ui_controls.slint";
+
+component QuickChip inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <color> icon-tint: root.active ? Theme.text-primary : Theme.text-muted;
+    callback clicked;
+
+    height: 28px;
+    border-radius: Theme.r-sm;
+    border-width: 1px;
+    border-color: root.active ? Theme.border-strong : Theme.border;
+    background: touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.bg-hover
+        : root.active ? Theme.bg-selected
+        : transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 9px;
+        spacing: 5px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.icon-tint;
+            }
+        }
+        Text {
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-xs;
+            font-weight: root.active ? 600 : 500;
+            color: root.active ? Theme.text-primary : Theme.text-muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component QuickAddBar inherits Rectangle {
+    in property <UiStrings> strings;
+    in-out property <string> draft-title: "";
+    in-out property <int> date-preset-idx: 0;
+    in-out property <int> priority-idx: 0;
+    in property <string> selected-project-label: "";
+    in property <int> focus-seq: 0;
+    callback cycle-date;
+    callback cycle-priority;
+    callback cycle-project;
+    callback submit-task;
+
+    changed focus-seq => {
+        title-input.focus();
+    }
+
+    height: 92px;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: title-input.has-focus ? Theme.border-strong : Theme.border;
+    background: Theme.bg-card;
+
+    VerticalLayout {
+        padding: 9px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 36px;
+                border-radius: Theme.r-md;
+                border-width: 1px;
+                border-color: title-input.has-focus ? Theme.border-strong : Theme.border-subtle;
+                background: Theme.bg-subtle;
+
+                if root.draft-title == "": Text {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text: root.strings.quick-add-placeholder;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                title-input := TextInput {
+                    x: 10px;
+                    y: 0px;
+                    width: parent.width - 20px;
+                    height: parent.height;
+                    text <=> root.draft-title;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-md;
+                    color: Theme.text-primary;
+                    selection-background-color: Theme.bg-selected;
+                    vertical-alignment: center;
+                    accepted => { root.submit-task(); }
+                }
+            }
+
+            IconBtn {
+                icon: @image-url("../icons/plus.svg");
+                primary: true;
+                box-size: 36px;
+                icon-size: 18px;
+                clicked => { root.submit-task(); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            QuickChip {
+                icon: @image-url("../icons/calendar.svg");
+                active: root.date-preset-idx != 2;
+                label: root.date-preset-idx == 0 ? root.strings.today
+                    : root.date-preset-idx == 1 ? root.strings.tomorrow
+                    : root.strings.inbox;
+                clicked => { root.cycle-date(); }
+            }
+
+            QuickChip {
+                icon: @image-url("../icons/flag.svg");
+                active: root.priority-idx > 0;
+                icon-tint: Theme.priority-color(root.priority-idx);
+                label: root.priority-idx == 4 ? root.strings.priority-urgent
+                    : root.priority-idx == 3 ? root.strings.priority-high
+                    : root.priority-idx == 2 ? root.strings.priority-medium
+                    : root.priority-idx == 1 ? root.strings.priority-low
+                    : root.strings.priority-none;
+                clicked => { root.cycle-priority(); }
+            }
+
+            QuickChip {
+                icon: @image-url("../icons/folder.svg");
+                active: root.selected-project-label != "";
+                label: root.selected-project-label != ""
+                    ? root.selected-project-label
+                    : root.strings.inbox;
+                clicked => { root.cycle-project(); }
+            }
+        }
+    }
+}

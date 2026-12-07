@@ -1,0 +1,13 @@
+too-many-arguments-threshold = 8
+cognitive-complexity-threshold = 18
+too-many-lines-threshold = 120
+
+disallowed-types = [
+    { path = "std::sync::Mutex", reason = "Use parking_lot::Mutex (no poisoning, smaller, faster)" },
+    { path = "std::sync::RwLock", reason = "Use parking_lot::RwLock" },
+    { path = "std::sync::Condvar", reason = "Use parking_lot::Condvar" },
+]
+
+disallowed-methods = [
+    { path = "std::env::set_var", reason = "Mutating process env is unsafe under multithreading" },
+]

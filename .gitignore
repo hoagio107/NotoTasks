@@ -1,0 +1,62 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Dependencies & Build
+node_modules
+dist
+dist-ssr
+.expo
+*.local
+
+# Environment & OAuth Secrets (never track in Git)
+.env
+.env.*
+!.env.example
+*client_secret*.json
+google-services.json
+GoogleService-Info.plist
+
+# Editor directories
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+
+# Android
+build/
+.gradle/
+local.properties
+*.iml
+apps/mobile/android/.cxx/
+
+# Rust & Cargo
+target/
+**/*.rs.bk
+
+# Legacy Tauri build artifacts
+legacy/desktop-tauri/dist-gas/
+legacy/desktop-tauri/src-tauri/target/
+
+# Release installers, binaries & local DB files
+*.exe
+*.msi
+*.apk
+*.aab
+*.zip
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Tooling / MCP temporary logs
+.playwright-mcp/
+
+# Unused local vendor clones (recharts/tldraw/mermaid are resolved via npm)
+vendor/tldraw/
+vendor/recharts/
+vendor/mermaid/
+

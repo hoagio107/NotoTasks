@@ -1,0 +1,237 @@
+import { Theme } from "../theme.slint";
+import { UiStrings } from "../types.slint";
+import { IconBtn, PillBtn, ToggleSwitch } from "ui_controls.slint";
+
+component OptionTab inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    callback clicked;
+
+    height: 30px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    border-radius: Theme.r-sm;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: root.selected ? Theme.accent
+        : touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.bg-hover
+        : Theme.bg-subtle;
+
+    Text {
+        text: root.label;
+        font-family: Theme.font-sans;
+        font-size: Theme.fs-xs;
+        font-weight: root.selected ? 600 : 500;
+        color: root.selected ? Theme.accent-fg : Theme.text-primary;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SettingsPopover inherits Rectangle {
+    in property <UiStrings> strings;
+    in property <int> theme-idx: 0;
+    in property <int> opacity-pct: 92;
+    in property <bool> hide-completed: false;
+    in property <bool> run-on-startup: false;
+    in property <int> locale-idx: 0;
+
+    callback select-theme(int);
+    callback change-opacity(int);
+    callback toggle-hide-completed;
+    callback toggle-startup;
+    callback select-locale(int);
+    callback open-desktop-app;
+    callback dismiss;
+
+    width: 100%;
+    height: 100%;
+    background: rgba(0, 0, 0, 0.35);
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.dismiss(); }
+    }
+
+    Rectangle {
+        x: root.width - self.width - 12px;
+        y: 52px;
+        width: min(296px, root.width - 24px);
+        height: 344px;
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg-popover;
+        drop-shadow-blur: 20px;
+        drop-shadow-color: rgba(0, 0, 0, 0.45);
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 11px;
+
+            HorizontalLayout {
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.strings.settings-title;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                IconBtn {
+                    icon: @image-url("../icons/x.svg");
+                    box-size: 24px;
+                    icon-size: 14px;
+                    clicked => { root.dismiss(); }
+                }
+            }
+
+            // Theme picker
+            VerticalLayout {
+                spacing: 5px;
+                Text {
+                    text: root.strings.theme-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-xs;
+                    font-weight: 600;
+                    color: Theme.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    OptionTab { label: root.strings.theme-dark; selected: root.theme-idx == 0; clicked => { root.select-theme(0); } }
+                    OptionTab { label: root.strings.theme-light; selected: root.theme-idx == 1; clicked => { root.select-theme(1); } }
+                    OptionTab { label: root.strings.theme-system; selected: root.theme-idx == 2; clicked => { root.select-theme(2); } }
+                }
+            }
+
+            // Opacity bar
+            VerticalLayout {
+                spacing: 5px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.strings.opacity-label;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                        color: Theme.text-muted;
+                    }
+                    Text {
+                        text: root.opacity-pct + "%";
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                        color: Theme.text-primary;
+                    }
+                }
+                opacity-track := Rectangle {
+                    height: 18px;
+                    border-radius: 9px;
+                    background: Theme.bg-subtle;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    Rectangle {
+                        x: 2px;
+                        y: 2px;
+                        height: parent.height - 4px;
+                        width: max(10px, (parent.width - 4px) * (root.opacity-pct - 40) / 60);
+                        border-radius: 7px;
+                        background: Theme.accent;
+                    }
+
+                    opacity-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        moved => {
+                            if self.pressed {
+                                root.change-opacity(clamp(round(40 + (self.mouse-x / max(1px, opacity-track.width)) * 60), 40, 100));
+                            }
+                        }
+                        clicked => {
+                            root.change-opacity(clamp(round(40 + (self.mouse-x / max(1px, opacity-track.width)) * 60), 40, 100));
+                        }
+                    }
+                }
+            }
+
+            // Hide completed switch
+            HorizontalLayout {
+                height: 26px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.strings.hide-completed-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                ToggleSwitch {
+                    checked: root.hide-completed;
+                    toggled => { root.toggle-hide-completed(); }
+                }
+            }
+
+            // Run on startup switch
+            HorizontalLayout {
+                height: 26px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.strings.startup-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                ToggleSwitch {
+                    checked: root.run-on-startup;
+                    toggled => { root.toggle-startup(); }
+                }
+            }
+
+            // Locale picker
+            HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.strings.locale-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                HorizontalLayout {
+                    width: 96px;
+                    spacing: 4px;
+                    OptionTab { label: "VI"; selected: root.locale-idx == 0; clicked => { root.select-locale(0); } }
+                    OptionTab { label: "EN"; selected: root.locale-idx == 1; clicked => { root.select-locale(1); } }
+                }
+            }
+
+            PillBtn {
+                label: root.strings.open-app;
+                btn-height: 34px;
+                clicked => {
+                    root.open-desktop-app();
+                    root.dismiss();
+                }
+            }
+        }
+    }
+}

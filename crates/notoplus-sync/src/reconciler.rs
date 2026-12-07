@@ -1,0 +1,364 @@
+use notoplus_domain::dedup::sanitize_and_deduplicate_tasks_at;
+use notoplus_domain::models::{
+    ProjectRecord, TagRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord,
+};
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
+
+pub const TOMBSTONE_TTL_MS: i64 = 90 * 86_400_000;
+
+#[derive(Debug, Clone)]
+pub struct DriveReconcileResult {
+    pub merged: TasksFileSnapshot,
+    pub should_push_remote: bool,
+    pub should_save_local: bool,
+    pub deduplicated_count: usize,
+}
+
+trait SyncEntity {
+    fn entity_id(&self) -> &str;
+    fn entity_ts(&self) -> i64;
+    fn entity_order(&self) -> f64;
+    fn entity_created(&self) -> i64;
+    fn merge_with_loser(&mut self, loser: &Self);
+}
+
+impl SyncEntity for TaskRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        if self.updated_at > 0 {
+            self.updated_at
+        } else {
+            self.created_at
+        }
+    }
+
+    fn entity_order(&self) -> f64 {
+        self.order.unwrap_or(f64::MAX)
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at
+    }
+
+    fn merge_with_loser(&mut self, loser: &Self) {
+        let self_linked = self
+            .google_task_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        if self.is_cancelled() || self_linked {
+            return;
+        }
+        let loser_linked = loser
+            .google_task_id
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+            && loser
+                .google_task_list_id
+                .as_deref()
+                .is_some_and(|s| !s.is_empty());
+        if !loser_linked {
+            return;
+        }
+        self.google_task_id.clone_from(&loser.google_task_id);
+        self.google_task_list_id
+            .clone_from(&loser.google_task_list_id);
+        if self.google_remote_updated_at.is_none() {
+            self.google_remote_updated_at
+                .clone_from(&loser.google_remote_updated_at);
+        }
+        if self.google_etag.is_none() {
+            self.google_etag.clone_from(&loser.google_etag);
+        }
+    }
+}
+
+impl SyncEntity for ProjectRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        self.updated_at.or(self.created_at).unwrap_or(0)
+    }
+
+    fn entity_order(&self) -> f64 {
+        self.order.unwrap_or(f64::MAX)
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at.unwrap_or(0)
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
+impl SyncEntity for TagRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        if self.updated_at > 0 {
+            self.updated_at
+        } else {
+            self.created_at
+        }
+    }
+
+    fn entity_order(&self) -> f64 {
+        f64::MAX
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
+fn canonicalize_json_value(value: Value) -> Value {
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(canonicalize_json_value).collect())
+        }
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut sorted = Map::new();
+            for (k, v) in entries {
+                sorted.insert(k, canonicalize_json_value(v));
+            }
+            Value::Object(sorted)
+        }
+        other => other,
+    }
+}
+
+fn stable_stringify<T: Serialize>(val: &T) -> String {
+    let raw = serde_json::to_value(val).unwrap_or(Value::Null);
+    canonicalize_json_value(raw).to_string()
+}
+
+fn pick_winning_entity<T: SyncEntity + Clone + Serialize>(a: &T, b: &T) -> T {
+    let ts_a = a.entity_ts();
+    let ts_b = b.entity_ts();
+    let (winner, loser) = if ts_a != ts_b {
+        if ts_a > ts_b { (a, b) } else { (b, a) }
+    } else if stable_stringify(a) >= stable_stringify(b) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let mut merged = winner.clone();
+    merged.merge_with_loser(loser);
+    merged
+}
+
+fn merge_tombstone_map(
+    local: Option<&HashMap<String, i64>>,
+    remote: Option<&HashMap<String, i64>>,
+    cutoff_ms: i64,
+) -> HashMap<String, i64> {
+    let mut merged = HashMap::new();
+    for source in [local, remote].into_iter().flatten() {
+        for (id, &deleted_at) in source {
+            if deleted_at < cutoff_ms {
+                continue;
+            }
+            let slot = merged.entry(id.clone()).or_insert(0);
+            *slot = (*slot).max(deleted_at);
+        }
+    }
+    merged
+}
+
+fn reconcile_collection<T: SyncEntity + Clone + Serialize>(
+    local: &[T],
+    remote: &[T],
+    tombstones: &mut HashMap<String, i64>,
+) -> Vec<T> {
+    let mut by_id: HashMap<String, T> = HashMap::new();
+    for item in local.iter().chain(remote.iter()) {
+        let id = item.entity_id();
+        if id.is_empty() {
+            continue;
+        }
+        let next = match by_id.get(id) {
+            Some(prev) => pick_winning_entity(prev, item),
+            None => item.clone(),
+        };
+        by_id.insert(id.to_string(), next);
+    }
+
+    let mut survivors = Vec::with_capacity(by_id.len());
+    for (id, candidate) in by_id {
+        let entity_ts = candidate.entity_ts();
+        if let Some(&deleted_at) = tombstones.get(&id) {
+            if deleted_at >= entity_ts {
+                continue;
+            }
+            tombstones.remove(&id);
+        }
+        survivors.push(candidate);
+    }
+
+    survivors.sort_by(|a, b| {
+        a.entity_order()
+            .total_cmp(&b.entity_order())
+            .then_with(|| a.entity_created().cmp(&b.entity_created()))
+            .then_with(|| a.entity_id().cmp(b.entity_id()))
+    });
+    survivors
+}
+
+fn normalized_signature(snap: &TasksFileSnapshot, cutoff_ms: i64) -> String {
+    let mut t_tasks =
+        merge_tombstone_map(snap.tombstones.as_ref().map(|t| &t.tasks), None, cutoff_ms);
+    let mut t_proj = merge_tombstone_map(
+        snap.tombstones.as_ref().map(|t| &t.projects),
+        None,
+        cutoff_ms,
+    );
+    let mut t_tags =
+        merge_tombstone_map(snap.tombstones.as_ref().map(|t| &t.tags), None, cutoff_ms);
+
+    let tasks = reconcile_collection(&snap.tasks, &[], &mut t_tasks);
+    let projects = reconcile_collection(&snap.projects, &[], &mut t_proj);
+    let tags = reconcile_collection(&snap.tags, &[], &mut t_tags);
+
+    let normalized = TasksFileSnapshot {
+        schema_version: 2,
+        tasks,
+        projects,
+        tags,
+        tombstones: Some(TombstonesRecord {
+            tasks: t_tasks,
+            projects: t_proj,
+            tags: t_tags,
+            extra: snap
+                .tombstones
+                .as_ref()
+                .map(|t| t.extra.clone())
+                .unwrap_or_default(),
+        }),
+        updated_at: 0,
+        extra: snap.extra.clone(),
+    };
+    stable_stringify(&normalized)
+}
+
+fn merge_extra_maps(
+    local: Option<&BTreeMap<String, Value>>,
+    remote: Option<&BTreeMap<String, Value>>,
+    remote_wins: bool,
+) -> BTreeMap<String, Value> {
+    let mut merged = BTreeMap::new();
+    let (first, second) = if remote_wins {
+        (local, remote)
+    } else {
+        (remote, local)
+    };
+    if let Some(m) = first {
+        for (k, v) in m {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    if let Some(m) = second {
+        for (k, v) in m {
+            merged.insert(k.clone(), v.clone());
+        }
+    }
+    merged
+}
+
+/// Reconciles local and Google Drive v2 snapshots with LWW timestamps, 90-day tombstone TTL,
+/// and 4-layer task deduplication.
+#[must_use]
+pub fn reconcile_tasks_sync_data(
+    local: &TasksFileSnapshot,
+    remote: Option<&TasksFileSnapshot>,
+    now_ms: i64,
+) -> DriveReconcileResult {
+    let cutoff_ms = now_ms.saturating_sub(TOMBSTONE_TTL_MS);
+    let remote_wins_extra = remote.is_some_and(|r| r.updated_at > local.updated_at);
+
+    let mut merged_tasks_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.tasks),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.tasks)),
+        cutoff_ms,
+    );
+    let mut merged_proj_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.projects),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.projects)),
+        cutoff_ms,
+    );
+    let mut merged_tags_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.tags),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.tags)),
+        cutoff_ms,
+    );
+
+    let remote_tasks = remote.map_or(&[][..], |r| r.tasks.as_slice());
+    let remote_proj = remote.map_or(&[][..], |r| r.projects.as_slice());
+    let remote_tags = remote.map_or(&[][..], |r| r.tags.as_slice());
+
+    let raw_tasks = reconcile_collection(&local.tasks, remote_tasks, &mut merged_tasks_tomb);
+    let pre_dedup_len = raw_tasks.len();
+
+    let mut temp_snap = TasksFileSnapshot {
+        schema_version: 2,
+        tasks: raw_tasks,
+        projects: reconcile_collection(&local.projects, remote_proj, &mut merged_proj_tomb),
+        tags: reconcile_collection(&local.tags, remote_tags, &mut merged_tags_tomb),
+        tombstones: Some(TombstonesRecord {
+            tasks: merged_tasks_tomb,
+            projects: merged_proj_tomb,
+            tags: merged_tags_tomb,
+            extra: merge_extra_maps(
+                local.tombstones.as_ref().map(|t| &t.extra),
+                remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.extra)),
+                remote_wins_extra,
+            ),
+        }),
+        updated_at: 0,
+        extra: merge_extra_maps(
+            Some(&local.extra),
+            remote.map(|r| &r.extra),
+            remote_wins_extra,
+        ),
+    };
+
+    let _ = sanitize_and_deduplicate_tasks_at(&mut temp_snap, now_ms);
+    let deduplicated_count = pre_dedup_len.saturating_sub(temp_snap.tasks.len());
+    temp_snap.tasks.sort_by(|a, b| {
+        a.entity_order()
+            .total_cmp(&b.entity_order())
+            .then_with(|| a.entity_created().cmp(&b.entity_created()))
+            .then_with(|| a.entity_id().cmp(b.entity_id()))
+    });
+
+    let merged_sig = stable_stringify(&temp_snap);
+    let local_sig = normalized_signature(local, cutoff_ms);
+    let remote_sig = remote.map(|r| normalized_signature(r, cutoff_ms));
+
+    let should_save_local = merged_sig != local_sig;
+    let should_push_remote = remote_sig.is_none_or(|sig| merged_sig != sig);
+    let highest_ts = local.updated_at.max(remote.map_or(0, |r| r.updated_at));
+    temp_snap.updated_at = if should_save_local || should_push_remote {
+        now_ms.max(highest_ts)
+    } else {
+        highest_ts.max(1)
+    };
+
+    DriveReconcileResult {
+        merged: temp_snap,
+        should_push_remote,
+        should_save_local,
+        deduplicated_count,
+    }
+}

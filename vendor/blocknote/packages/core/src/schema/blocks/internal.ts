@@ -1,0 +1,191 @@
+import { Attribute, Attributes, Node } from "@tiptap/core";
+import type { Node as PMNode } from "prosemirror-model";
+import { nodeToBlock } from "../../api/nodeConversions/nodeToBlock.js";
+import { defaultBlockToHTML } from "../../blocks/defaultBlockHelpers.js";
+import type { ExtensionFactoryInstance } from "../../editor/BlockNoteExtension.js";
+import { mergeCSSClasses } from "../../util/browser.js";
+import { camelToDataKebab } from "../../util/string.js";
+import { PropSchema, Props } from "../propTypes.js";
+import { LooseBlockSpec } from "./types.js";
+
+// Function that uses the 'propSchema' of a blockConfig to create a TipTap
+// node's `addAttributes` property.
+// TODO: extract function
+export function propsToAttributes(propSchema: PropSchema): Attributes {
+  const tiptapAttributes: Record<string, Attribute> = {};
+
+  Object.entries(propSchema).forEach(([name, spec]) => {
+    tiptapAttributes[name] = {
+      default: spec.default,
+      keepOnSplit: true,
+      // Props are displayed in kebab-case as HTML attributes. If a prop's
+      // value is the same as its default, we don't display an HTML
+      // attribute for it.
+      parseHTML: (element) => {
+        const value = element.getAttribute(camelToDataKebab(name));
+
+        if (value === null) {
+          return null;
+        }
+
+        if (
+          (spec.default === undefined && spec.type === "boolean") ||
+          (spec.default !== undefined && typeof spec.default === "boolean")
+        ) {
+          if (value === "true") {
+            return true;
+          }
+
+          if (value === "false") {
+            return false;
+          }
+
+          return null;
+        }
+
+        if (
+          (spec.default === undefined && spec.type === "number") ||
+          (spec.default !== undefined && typeof spec.default === "number")
+        ) {
+          const asNumber = parseFloat(value);
+          const isNumeric =
+            !Number.isNaN(asNumber) && Number.isFinite(asNumber);
+
+          if (isNumeric) {
+            return asNumber;
+          }
+
+          return null;
+        }
+
+        return value;
+      },
+      renderHTML: (attributes) => {
+        // don't render to html if the value is the same as the default
+        return attributes[name] !== spec.default
+          ? {
+              [camelToDataKebab(name)]: attributes[name],
+            }
+          : {};
+      },
+    };
+  });
+
+  return tiptapAttributes;
+}
+
+// Used to figure out which block should be rendered. This block is then used to
+// create the node view.
+export function getBlockFromPos(getPos: () => number | undefined, doc: PMNode) {
+  // TODO is there a cleaner implementation of this? Probably...
+  const pos = getPos();
+  // Gets position of the node
+  if (pos === undefined) {
+    throw new Error("Cannot find node position");
+  }
+
+  // Gets parent blockContainer node
+  const blockContainer = doc.resolve(pos).node();
+  if (!blockContainer) {
+    throw new Error("Cannot find block container");
+  }
+  const block = nodeToBlock(blockContainer, doc);
+  return block;
+}
+
+// Function that wraps the `dom` element returned from 'blockConfig.render' in a
+// `blockContent` div, which contains the block type and props as HTML
+// attributes. If `blockConfig.render` also returns a `contentDOM`, it also adds
+// an `inlineContent` class to it.
+export function wrapInBlockStructure<
+  BType extends string,
+  PSchema extends PropSchema,
+>(
+  element: {
+    dom: HTMLElement | DocumentFragment;
+    contentDOM?: HTMLElement;
+    destroy?: () => void;
+  },
+  blockType: BType,
+  blockProps: Partial<Props<PSchema>>,
+  propSchema: PSchema,
+  isFileBlock = false,
+  domAttributes?: Record<string, string>,
+): {
+  dom: HTMLElement;
+  contentDOM?: HTMLElement;
+  destroy?: () => void;
+} {
+  // Creates `blockContent` element
+  const blockContent = document.createElement("div");
+
+  // Adds custom HTML attributes
+  if (domAttributes !== undefined) {
+    for (const [attr, value] of Object.entries(domAttributes)) {
+      if (attr !== "class") {
+        blockContent.setAttribute(attr, value);
+      }
+    }
+  }
+  // Sets blockContent class
+  blockContent.className = mergeCSSClasses(
+    "bn-block-content",
+    domAttributes?.class || "",
+  );
+  // Sets content type attribute
+  blockContent.setAttribute("data-content-type", blockType);
+  // Adds props as HTML attributes in kebab-case with "data-" prefix. Skips props
+  // which are already added as HTML attributes to the parent `blockContent`
+  // element (inheritedProps) and props set to their default values.
+  for (const [prop, value] of Object.entries(blockProps)) {
+    const spec = propSchema[prop];
+    if (value !== spec?.default) {
+      blockContent.setAttribute(camelToDataKebab(prop), value);
+    }
+  }
+  // Adds file block attribute
+  if (isFileBlock) {
+    blockContent.setAttribute("data-file-block", "");
+  }
+
+  blockContent.appendChild(element.dom);
+
+  if (element.contentDOM) {
+    element.contentDOM.className = mergeCSSClasses(
+      "bn-inline-content",
+      element.contentDOM.className,
+    );
+  }
+
+  return {
+    ...element,
+    dom: blockContent,
+  };
+}
+
+export function createBlockSpecFromTiptapNode<
+  const T extends {
+    node: Node;
+    type: string;
+    content: "inline" | "table" | "none" | "plain";
+  },
+  P extends PropSchema,
+>(
+  config: T,
+  propSchema: P,
+  extensions?: ExtensionFactoryInstance[],
+): LooseBlockSpec<T["type"], P, T["content"]> {
+  return {
+    config: {
+      type: config.type as T["type"],
+      content: config.content,
+      propSchema,
+    },
+    implementation: {
+      node: config.node,
+      render: defaultBlockToHTML,
+      toExternalHTML: defaultBlockToHTML,
+    },
+    extensions,
+  };
+}

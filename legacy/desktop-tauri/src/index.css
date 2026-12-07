@@ -1,0 +1,343 @@
+@import "tldraw/tldraw.css";
+
+/* Legacy outline rule removed, moved to bottom of file */
+
+@plugin 'tailwind-scrollbar-hide';
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-serif: 'Lora', ui-serif, Georgia, serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+  --color-sidebar: hsl(var(--sidebar-background));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-primary: hsl(var(--sidebar-primary));
+  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
+  --color-sidebar-accent: hsl(var(--sidebar-accent));
+  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-ring: hsl(var(--sidebar-ring));
+}
+
+/* ==========================================================
+PART 1: PRIMITIVES (ABSOLUTE BASE VARIABLES)
+Includes: Colors, Spacing, Typography, Radius, Shadows
+========================================================== */
+
+/* =============================================
+   DESIGN TOKENS
+============================================= */
+@import "./styles/index.css";
+
+/* =============================================
+   BASE & GLOBAL STYLES
+============================================= */
+
+/* =============================================
+   SEMANTIC UTILITIES (Deleted in favor of Tailwind v4 @theme)
+============================================= */
+
+/* =============================================
+   UTILITY CLASSES (Deleted)
+============================================= */
+@import "tw-animate-css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant data-horizontal (&[data-orientation=horizontal]);
+@custom-variant data-vertical (&[data-orientation=vertical]);
+
+/* =============================================
+   PRINT STYLES
+============================================= */
+@media print {
+  aside, .ln-toolbar {
+    display: none !important;
+  }
+  html, body, #app, .flex, .flex-1, .h-full, .h-screen, .w-screen, .overflow-hidden, .overflow-y-auto {
+    height: auto !important;
+    width: auto !important;
+    overflow: visible !important;
+    position: static !important;
+  }
+  .bg-primary {
+    background: white !important;
+    color: black !important;
+  }
+  .dark {
+    background: white !important;
+    color: black !important;
+  }
+}
+
+/* ==========================================================================
+   Tiptap Node Selection & Formatting Overrides
+   ========================================================================== */
+body.hide-bubble-menu [data-tippy-root] {
+  display: none !important;
+}
+
+/* Reset cmdk elements inside popover to not double-frame */
+[data-slot="popover-content"] [cmdk-root],
+[data-slot="popover-content"] [cmdk-list],
+[data-slot="popover-content"] [role="listbox"],
+[data-slot="select-content"] [role="listbox"],
+[data-slot="popover-content"] [cmdk-group],
+[data-slot="popover-content"] [role="group"] {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  min-width: unset !important;
+}
+
+[role='menuitem']:hover, [role='menuitemradio']:hover, [role='menuitemcheckbox']:hover { background-color: hsl(var(--accent)) !important; color: hsl(var(--foreground)) !important; }
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --titlebar-height: 2.5rem;
+    --sidebar-background: 0 0% 98%;
+    --sidebar-foreground: 240 5.3% 26.1%;
+    --sidebar-primary: 240 5.9% 10%;
+    --sidebar-primary-foreground: 0 0% 98%;
+    --sidebar-accent: 240 4.8% 95.9%;
+    --sidebar-accent-foreground: 240 5.9% 10%;
+    --sidebar-border: 220 13% 91%;
+    --sidebar-ring: 217.2 91.2% 59.8%;
+  }
+  .dark {
+    color-scheme: dark;
+    --sidebar-background: 240 5.9% 10%;
+    --sidebar-foreground: 240 4.8% 95.9%;
+    --sidebar-primary: 224.3 76.3% 48%;
+    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-accent: 240 3.7% 15.9%;
+    --sidebar-accent-foreground: 240 4.8% 95.9%;
+    --sidebar-border: 240 3.7% 15.9%;
+    --sidebar-ring: 217.2 91.2% 59.8%;
+  }
+
+  * {
+    border-color: hsl(var(--border));
+    outline-color: hsl(var(--primary));
+  }
+  body {
+    background-color: hsl(var(--background));
+    color: hsl(var(--foreground));
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  html.widget-mode, 
+  html.widget-mode body, 
+  html.widget-mode #root {
+    background-color: transparent !important;
+    overflow: hidden;
+  }
+}
+
+input:focus, textarea:focus, select:focus, [data-testid="text-input"]:focus, [contenteditable]:focus {
+  outline: none !important;
+}
+
+/* ==========================================================================
+   Craft-style Subtle & Visible Scrollbars
+   ========================================================================== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--muted-foreground) / 0.28) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--muted-foreground) / 0.28);
+  border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  background-color: hsl(var(--muted-foreground) / 0.55);
+  border: 1px solid transparent;
+}
+
+/* Scrollable workspaces & sidebars: subtle visible thumb, clearer on hover */
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--muted-foreground) / 0.24);
+}
+
+.custom-scrollbar:hover::-webkit-scrollbar-thumb {
+  background-color: hsl(var(--muted-foreground) / 0.42);
+}
+
+.custom-scrollbar:hover::-webkit-scrollbar-thumb:hover,
+.custom-scrollbar:hover::-webkit-scrollbar-thumb:active {
+  background-color: hsl(var(--muted-foreground) / 0.62);
+}
+
+/* ==========================================================================
+   Hidden Scrollbar
+   ========================================================================== */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Hide scrollbars for all popovers, dropdowns, and context menus (except Modals) */
+[data-radix-popper-content-wrapper] *,
+[data-slot="popover-content"] *,
+[data-slot="dropdown-menu-content"] *,
+[data-slot="select-content"] *,
+[class*="yoopta-ui-"][class*="-content"],
+[class*="yoopta-ui-"][class*="-list"] {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+[data-radix-popper-content-wrapper] *::-webkit-scrollbar,
+[data-slot="popover-content"] *::-webkit-scrollbar,
+[data-slot="dropdown-menu-content"] *::-webkit-scrollbar,
+[data-slot="select-content"] *::-webkit-scrollbar,
+[class*="yoopta-ui-"][class*="-content"]::-webkit-scrollbar,
+[class*="yoopta-ui-"][class*="-list"]::-webkit-scrollbar {
+  display: none !important;
+}
+
+/* ==========================================================================
+   Yoopta Customizations
+   ========================================================================== */
+
+body {
+  --keyboard-zindex: 99999;
+}
+
+/* Hide Tldraw watermark */
+.tl-watermark_SEE-LICENSE,
+[data-testid="tl-watermark-unlicensed"],
+[data-unlicensed="true"],
+.tlui-watermark_logo,
+.tlui-watermark_link,
+.tl-watermark,
+.tlui-watermark,
+[data-testid="watermark"] {
+  display: none !important;
+}
+
+:root {
+  --brand: oklch(0.623 0.214 259.815);
+  --highlight: oklch(0.852 0.199 91.936);
+}
+
+.dark {
+  --brand: oklch(0.707 0.165 254.624);
+  --highlight: oklch(0.852 0.199 91.936);
+}
+
+@theme inline {
+  --color-brand: var(--brand);
+  --color-highlight: var(--highlight);
+}
+
+/* =============================================
+   CUSTOM STYLES
+============================================= */
+
+.grid-document-cards {
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+}
+
+/* Document Preview alignment */
+.preview-editor-wrapper .bn-container {
+  min-height: auto !important;
+}
+.preview-editor-wrapper .bn-editor {
+  padding-left: 0 !important;
+  padding-right: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+  min-height: auto !important;
+}
+.preview-editor-wrapper .bn-block-content {
+  padding-left: 0 !important;
+}
+.preview-editor-wrapper .bn-block-group {
+  margin-left: 0 !important;
+  padding-left: 0 !important;
+}
+
+/* ==========================================================================
+   Separator Styles (controlled by data-separator-style in NotoEditor)
+   ========================================================================== */
+[data-separator-style="dots"] .bn-editor hr {
+  border: none !important;
+  background: transparent !important;
+  height: 24px !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+[data-separator-style="dots"] .bn-editor hr::after {
+  content: '...' !important;
+  letter-spacing: 8px !important;
+  font-size: 24px !important;
+  font-weight: bold !important;
+  color: hsl(var(--muted-foreground) / 0.5) !important;
+  position: relative !important;
+  top: -12px !important;
+}
+
+[data-separator-style="wave"] .bn-editor hr {
+  border: none !important;
+  height: 24px !important;
+  background: transparent url("data:image/svg+xml,%3Csvg width='40' height='12' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0,6 C10,-2 10,14 20,6 C30,-2 30,14 40,6' fill='none' stroke='rgba(156,163,175,0.7)' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") repeat-x center !important;
+}
+
+/* ==========================================================================
+   Selection Area (Viselect)
+   ========================================================================== */
+.selection-area {
+  background: hsl(var(--accent) / 0.5) !important;
+  border: 1px solid hsl(var(--border)) !important;
+  border-radius: var(--radius) !important;
+}
+
+/* ==========================================================================
+   BlockNote selected node outline — override hardcoded rgb(100,160,255)
+   with the app's --ring token so it respects the design system
+   ========================================================================== */
+.bn-block-content.ProseMirror-selectednode > *,
+.ProseMirror-selectednode > .bn-block-content > * {
+  outline: none !important;
+  box-shadow: 0 0 0 2px hsl(var(--ring)), 0 0 0 4px hsl(var(--ring) / 0.5) !important;
+  border-radius: 6px;
+}
+
+/* ==========================================================================
+   Sonner Toast Viewport Guard (Prevent Tailwind v4 100vw Flex Stretch)
+   ========================================================================== */
+[data-sonner-toaster] {
+  position: fixed !important;
+  right: 20px !important;
+  bottom: 20px !important;
+  left: auto !important;
+  width: 356px !important;
+  max-width: calc(100vw - 32px) !important;
+}
+
+[data-sonner-toast] {
+  width: 100% !important;
+  max-width: 356px !important;
+}

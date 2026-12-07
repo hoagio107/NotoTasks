@@ -1,0 +1,39 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "useDefineForClassFields": true,
+    "lib": ["ESNext", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "noFallthroughCasesInSwitch": true,
+    "baseUrl": ".",
+    "paths": {
+      "react": ["../../vendor/blocknote/packages/react/node_modules/@types/react/index.d.ts"],
+      "react/jsx-runtime": ["../../vendor/blocknote/packages/react/node_modules/@types/react/jsx-runtime.d.ts"],
+      "react/jsx-dev-runtime": ["../../vendor/blocknote/packages/react/node_modules/@types/react/jsx-dev-runtime.d.ts"],
+      "@blocknote/core": ["../../vendor/blocknote/packages/core/src"],
+      "@blocknote/core/y": ["../../vendor/blocknote/packages/core/src/y/extensions/AttributionExtension.ts"],
+      "@blocknote/core/*": ["../../vendor/blocknote/packages/core/src/*"],
+      "@blocknote/react": ["../../vendor/blocknote/packages/react/src"],
+      "@blocknote/react/*": ["../../vendor/blocknote/packages/react/src/*"],
+      "@blocknote/shadcn": ["../../vendor/blocknote/packages/shadcn/src"],
+      "@blocknote/shadcn/*": ["../../vendor/blocknote/packages/shadcn/src/*"],
+      "@blocknote/code-block": ["../../vendor/blocknote/packages/code-block/src"],
+      "@blocknote/code-block/*": ["../../vendor/blocknote/packages/code-block/src/*"],
+      "@blocknote/xl-multi-column": ["../../vendor/blocknote/packages/xl-multi-column/src"],
+      "@blocknote/xl-multi-column/*": ["../../vendor/blocknote/packages/xl-multi-column/src/*"],
+      "@blocknote/xl-ai": ["../../vendor/blocknote/packages/xl-ai/src"],
+      "@blocknote/xl-ai/*": ["../../vendor/blocknote/packages/xl-ai/src/*"]
+    }
+  },
+  "include": ["src"]
+}

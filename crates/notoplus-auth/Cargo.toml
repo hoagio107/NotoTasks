@@ -1,0 +1,29 @@
+[package]
+name = "notoplus-auth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Google OAuth2 PKCE authentication and OS keyring token session management for NotoPlus"
+
+[lints]
+workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+chrono = { workspace = true }
+log = { workspace = true }
+notoplus-domain = { path = "../notoplus-domain" }
+notoplus-platform = { path = "../notoplus-platform" }
+notoplus-storage = { path = "../notoplus-storage" }
+parking_lot = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

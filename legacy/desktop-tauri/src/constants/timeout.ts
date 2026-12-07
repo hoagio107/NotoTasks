@@ -1,0 +1,27 @@
+export const CLIPBOARD_COPIED_TIMEOUT_MS = 4000;
+export const SHARE_MENU_CLOSE_DELAY_MS = 150;
+
+export const FOCUS_DELAY_MS = 50;
+export const SEARCH_FOCUS_DELAY_MS = 100;
+export const MODAL_ANIMATION_MS = 100;
+export const OLLAMA_CHECK_DELAY_MS = 1000;
+export const AI_MOCK_RESPONSE_DELAY_MS = 1500;
+export const CLOCK_UPDATE_INTERVAL_MS = 1000;
+export const TAB_GROUP_ANIMATION_MS = 300;
+export const TAB_ENTER_ANIMATION_MS = 150;
+export const AUTO_FIT_DELAY_MS = 100;
+export const TOOLTIP_DELAY_MS = 300;
+export const BLINK_ANIMATION_MS = 1500;
+export const ACTION_DELAY_MS = 150;
+export const MENU_STATE_DELAY_MS = 500;
+export const WIDGET_CLOSE_GUARD_MS = 2000;
+export const POPUP_FOCUS_GUARD_MS = 150;
+export const INSTANT_ACTION_MS = 0;
+export const WIDGET_RESTORE_DELAY_MS = 250;
+export const CLICK_GUARD_RESET_MS = 200;
+export const THEME_SWITCH_ANIMATION_MS = 700;
+export const THEME_SWITCH_DELAY_MS = 50;
+export const NOTE_SAVE_DEBOUNCE_MS = 500;
+export const SCROLL_HIGHLIGHT_DURATION_MS = 1500;
+export const NOTIFICATION_DISPLAY_MS = 2000;
+export const MERMAID_RENDER_DELAY_MS = 300;

@@ -1,0 +1,10 @@
+packages:
+  - 'packages/*'
+  - 'apps/*'
+  - 'legacy/*'
+  - 'vendor/blocknote/packages/*'
+  - 'vendor/blocknote/shared'
+  - 'vendor/mathlive'
+
+catalog:
+  vite-plus: ^0.1.24

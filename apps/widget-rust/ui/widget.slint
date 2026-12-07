@@ -1,0 +1,489 @@
+import { Theme } from "theme.slint";
+import {
+    ProjectOptionItem,
+    SubtaskItem,
+    TaskRowItem,
+    UiStrings,
+    WeekDayItem,
+} from "types.slint";
+import { ModeMenuOverlay } from "components/mode_menu.slint";
+import { QuickAddBar } from "components/quick_add.slint";
+import { SettingsPopover } from "components/settings_popover.slint";
+import { TaskDetailPanel } from "components/task_detail.slint";
+import { TaskRow } from "components/task_row.slint";
+import { IconBtn } from "components/ui_controls.slint";
+import { WeekStrip } from "components/week_strip.slint";
+
+export { Theme }
+
+export component MainWindow inherits Window {
+    title: "NotoPlus Widget";
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Segoe UI";
+    min-width: 340px;
+    min-height: 460px;
+    preferred-width: 396px;
+    preferred-height: 620px;
+
+    in-out property <bool> is-dark <=> Theme.is-dark;
+    in-out property <float> surface-alpha <=> Theme.surface-alpha;
+
+    in property <UiStrings> strings;
+    in property <string> current-mode-label: "Timeline";
+    in property <int> active-mode-idx: 0;
+    in property <string> active-project-id: "";
+    in property <int> timeline-count: 0;
+    in property <int> inbox-count: 0;
+    in property <int> overdue-count: 0;
+    in property <string> month-year-label: "";
+    in property <[WeekDayItem]> week-days;
+    in property <[TaskRowItem]> active-tasks;
+    in property <[TaskRowItem]> completed-tasks;
+    in property <[ProjectOptionItem]> projects;
+    in-out property <bool> completed-expanded: false;
+    in-out property <bool> show-mode-menu: false;
+    in-out property <bool> show-settings: false;
+    in-out property <bool> is-detail-open: false;
+    in property <bool> is-pinned: true;
+    in-out property <int> quick-add-focus-seq: 0;
+
+    // Settings mirror properties
+    in property <int> theme-idx: 0;
+    in property <int> opacity-pct: 92;
+    in property <bool> hide-completed: false;
+    in property <bool> run-on-startup: false;
+    in property <int> locale-idx: 0;
+
+    // Quick add mirror properties
+    in-out property <string> quick-add-title: "";
+    in-out property <int> quick-add-date-idx: 0;
+    in-out property <int> quick-add-priority-idx: 0;
+    in property <string> quick-add-project-label: "";
+
+    // Detail view mirror properties
+    in-out property <string> detail-title: "";
+    in-out property <string> detail-desc: "";
+    in-out property <string> detail-date: "";
+    in-out property <string> detail-time: "";
+    in-out property <int> detail-priority-idx: 0;
+    in property <string> detail-project-label: "";
+    in-out property <int> detail-reminder-idx: 0;
+    in-out property <int> detail-repeat-unit-idx: 0;
+    in-out property <int> detail-repeat-interval: 1;
+    in-out property <bool> detail-is-lunar: false;
+    in property <[SubtaskItem]> detail-subtasks;
+    in-out property <string> detail-new-subtask: "";
+    in-out property <bool> show-delete-confirm: false;
+    in property <bool> detail-has-repeat-series: false;
+
+    callback drag-delta(length, length);
+    callback drag-finished;
+    callback resize-drag-delta(length, length);
+    callback resize-finished;
+    callback toggle-pin;
+    callback hide-widget;
+    callback open-desktop-app;
+    callback select-mode(int);
+    callback select-project(string);
+    callback prev-week;
+    callback next-week;
+    callback go-today;
+    callback select-day(string);
+    callback toggle-task(string);
+    callback open-task-detail(string);
+    callback toggle-completed-section;
+
+    callback quick-add-cycle-date;
+    callback quick-add-cycle-priority;
+    callback quick-add-cycle-project;
+    callback submit-quick-add;
+
+    callback detail-go-back;
+    callback detail-save;
+    callback detail-cycle-project;
+    callback detail-toggle-subtask(string);
+    callback detail-delete-subtask(string);
+    callback detail-add-subtask;
+    callback detail-request-delete;
+    callback detail-confirm-delete-single;
+    callback detail-confirm-delete-series;
+    callback detail-cancel-delete;
+
+    callback settings-select-theme(int);
+    callback settings-change-opacity(int);
+    callback settings-toggle-hide-completed;
+    callback settings-toggle-startup;
+    callback settings-select-locale(int);
+
+    public function focus-quick-add() {
+        root.is-detail-open = false;
+        root.show-mode-menu = false;
+        root.show-settings = false;
+        root.quick-add-focus-seq += 1;
+    }
+
+    shell := Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Theme.r-xl;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg-window;
+        clip: true;
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+
+            // Clean Desktop-matched header bar (isolated middle drag region so buttons always click cleanly)
+            HorizontalLayout {
+                height: 36px;
+                spacing: 4px;
+
+                // Mode switcher trigger (matches TaskWidgetHeader)
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.r-sm;
+                    background: root.show-mode-menu ? Theme.bg-selected
+                        : mode-touch.pressed ? Theme.bg-pressed
+                        : mode-touch.has-hover ? Theme.bg-hover
+                        : transparent;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 7px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 18px;
+                                height: 18px;
+                                source: root.active-mode-idx == 1 ? @image-url("icons/inbox.svg")
+                                    : root.active-mode-idx == 2 ? @image-url("icons/alert-circle.svg")
+                                    : root.active-mode-idx == 3 ? @image-url("icons/folder.svg")
+                                    : @image-url("icons/timeline.svg");
+                                image-fit: contain;
+                                colorize: root.active-mode-idx == 2 ? Theme.danger : Theme.text-primary;
+                            }
+                        }
+
+                        Text {
+                            text: root.current-mode-label;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-lg;
+                            font-weight: 700;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: @image-url("icons/chevron-down.svg");
+                                image-fit: contain;
+                                colorize: Theme.text-muted;
+                            }
+                        }
+                    }
+
+                    mode-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-settings = false;
+                            root.show-mode-menu = !root.show-mode-menu;
+                        }
+                    }
+                }
+
+                // Dedicated window drag handle in middle empty space
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    drag-touch := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: move;
+                        moved => {
+                            if self.pressed {
+                                root.drag-delta(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                            }
+                        }
+                        pointer-event(ev) => {
+                            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                                root.drag-finished();
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: root.is-pinned ? @image-url("icons/pin.svg") : @image-url("icons/pin-off.svg");
+                        active: root.is-pinned;
+                        clicked => { root.toggle-pin(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: @image-url("icons/external-link.svg");
+                        clicked => { root.open-desktop-app(); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: @image-url("icons/settings.svg");
+                        active: root.show-settings;
+                        clicked => {
+                            root.show-mode-menu = false;
+                            root.show-settings = !root.show-settings;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconBtn {
+                        icon: @image-url("icons/x.svg");
+                        clicked => { root.hide-widget(); }
+                    }
+                }
+            }
+
+            if !root.is-detail-open && root.active-mode-idx == 0: WeekStrip {
+                month-year-label: root.month-year-label;
+                today-label: root.strings.today;
+                days: root.week-days;
+                prev-week => { root.prev-week(); }
+                next-week => { root.next-week(); }
+                go-today => { root.go-today(); }
+                select-day(key) => { root.select-day(key); }
+            }
+
+            if !root.is-detail-open: Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-height: list-col.preferred-height;
+
+                    list-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 6px;
+                        padding-right: 2px;
+
+                        if root.active-tasks.length == 0 && root.completed-tasks.length == 0: Rectangle {
+                            height: 200px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 24px;
+                                        height: 24px;
+                                        source: @image-url("icons/inbox.svg");
+                                        image-fit: contain;
+                                        colorize: Theme.text-dim;
+                                    }
+                                }
+                                Text {
+                                    text: root.strings.no-tasks-title;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-md;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    horizontal-alignment: center;
+                                }
+                                Text {
+                                    text: root.strings.no-tasks-subtitle;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-xs;
+                                    color: Theme.text-dim;
+                                    horizontal-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        for row in root.active-tasks: TaskRow {
+                            item: row;
+                            toggled(id) => { root.toggle-task(id); }
+                            open-detail(id) => { root.open-task-detail(id); }
+                        }
+
+                        if root.completed-tasks.length > 0: Rectangle {
+                            height: 32px;
+                            border-radius: Theme.r-sm;
+                            background: comp-touch.has-hover ? Theme.bg-hover : transparent;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                alignment: start;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 14px;
+                                        height: 14px;
+                                        source: root.completed-expanded
+                                            ? @image-url("icons/chevron-down.svg")
+                                            : @image-url("icons/chevron-right.svg");
+                                        image-fit: contain;
+                                        colorize: Theme.text-muted;
+                                    }
+                                }
+                                Text {
+                                    text: root.strings.completed-section + " (" + root.completed-tasks.length + ")";
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-sm;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            comp-touch := TouchArea {
+                                width: 100%;
+                                height: 100%;
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-completed-section(); }
+                            }
+                        }
+
+                        if root.completed-expanded: VerticalLayout {
+                            spacing: 6px;
+                            for crow in root.completed-tasks: TaskRow {
+                                item: crow;
+                                toggled(id) => { root.toggle-task(id); }
+                                open-detail(id) => { root.open-task-detail(id); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !root.is-detail-open: quick-add := QuickAddBar {
+                strings: root.strings;
+                draft-title <=> root.quick-add-title;
+                date-preset-idx <=> root.quick-add-date-idx;
+                priority-idx <=> root.quick-add-priority-idx;
+                selected-project-label: root.quick-add-project-label;
+                focus-seq: root.quick-add-focus-seq;
+                cycle-date => { root.quick-add-cycle-date(); }
+                cycle-priority => { root.quick-add-cycle-priority(); }
+                cycle-project => { root.quick-add-cycle-project(); }
+                submit-task => { root.submit-quick-add(); }
+            }
+
+            if root.is-detail-open: TaskDetailPanel {
+                vertical-stretch: 1;
+                strings: root.strings;
+                detail-title <=> root.detail-title;
+                detail-desc <=> root.detail-desc;
+                detail-date <=> root.detail-date;
+                detail-time <=> root.detail-time;
+                detail-priority-idx <=> root.detail-priority-idx;
+                detail-project-label: root.detail-project-label;
+                detail-reminder-idx <=> root.detail-reminder-idx;
+                detail-repeat-unit-idx <=> root.detail-repeat-unit-idx;
+                detail-repeat-interval <=> root.detail-repeat-interval;
+                detail-is-lunar <=> root.detail-is-lunar;
+                subtasks: root.detail-subtasks;
+                new-subtask-title <=> root.detail-new-subtask;
+                show-delete-confirm <=> root.show-delete-confirm;
+                has-repeat-series: root.detail-has-repeat-series;
+
+                go-back => { root.detail-go-back(); }
+                save-detail => { root.detail-save(); }
+                cycle-project => { root.detail-cycle-project(); }
+                toggle-subtask(sid) => { root.detail-toggle-subtask(sid); }
+                delete-subtask(sid) => { root.detail-delete-subtask(sid); }
+                add-subtask => { root.detail-add-subtask(); }
+                request-delete => { root.detail-request-delete(); }
+                confirm-delete-single => { root.detail-confirm-delete-single(); }
+                confirm-delete-series => { root.detail-confirm-delete-series(); }
+                cancel-delete => { root.detail-cancel-delete(); }
+            }
+        }
+
+        if root.show-mode-menu: ModeMenuOverlay {
+            strings: root.strings;
+            active-mode-idx: root.active-mode-idx;
+            active-project-id: root.active-project-id;
+            timeline-count: root.timeline-count;
+            inbox-count: root.inbox-count;
+            overdue-count: root.overdue-count;
+            projects: root.projects;
+            select-mode(m) => {
+                root.show-mode-menu = false;
+                root.select-mode(m);
+            }
+            select-project(pid) => {
+                root.show-mode-menu = false;
+                root.select-project(pid);
+            }
+            dismiss => { root.show-mode-menu = false; }
+        }
+
+        if root.show-settings: SettingsPopover {
+            strings: root.strings;
+            theme-idx: root.theme-idx;
+            opacity-pct: root.opacity-pct;
+            hide-completed: root.hide-completed;
+            run-on-startup: root.run-on-startup;
+            locale-idx: root.locale-idx;
+            select-theme(idx) => { root.settings-select-theme(idx); }
+            change-opacity(pct) => { root.settings-change-opacity(pct); }
+            toggle-hide-completed => { root.settings-toggle-hide-completed(); }
+            toggle-startup => { root.settings-toggle-startup(); }
+            select-locale(idx) => { root.settings-select-locale(idx); }
+            open-desktop-app => { root.open-desktop-app(); }
+            dismiss => { root.show-settings = false; }
+        }
+
+        // Bottom-right corner resize grip (subtle vector diagonal lines)
+        Rectangle {
+            x: parent.width - 16px;
+            y: parent.height - 16px;
+            width: 16px;
+            height: 16px;
+
+            Image {
+                width: 10px;
+                height: 10px;
+                x: 3px;
+                y: 3px;
+                source: @image-url("icons/grip-corner.svg");
+                image-fit: contain;
+                colorize: resize-touch.has-hover ? Theme.text-primary : Theme.text-dim;
+            }
+
+            resize-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: nwse-resize;
+                moved => {
+                    if self.pressed {
+                        root.resize-drag-delta(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
+                    }
+                }
+                pointer-event(ev) => {
+                    if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                        root.resize-finished();
+                    }
+                }
+            }
+        }
+    }
+}

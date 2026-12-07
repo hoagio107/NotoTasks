@@ -1,0 +1,31 @@
+[package]
+name = "notoplus-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Manual-only Google Drive v2 and Google Tasks 2-way sync engine for NotoPlus"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chrono = { workspace = true }
+hex = { workspace = true }
+log = { workspace = true }
+notoplus-auth = { path = "../notoplus-auth" }
+notoplus-domain = { path = "../notoplus-domain" }
+notoplus-platform = { path = "../notoplus-platform" }
+notoplus-storage = { path = "../notoplus-storage" }
+parking_lot = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1,0 +1,43 @@
+Analyzed run-android.mjs:L1-100
+Analyzed package.json:L1-39
+Used tool: read_file
+Analyzed run-android.mjs:L101-239
+
+Dựa theo script chạy Android trong [run-android.mjs](file:///e:/NotoTasks/apps/mobile/scripts/run-android.mjs) và [package.json](file:///e:/NotoTasks/apps/mobile/package.json), bạn có **2 cách bật nhanh** trên MuMu tuỳ theo việc có sửa phần native hay không:
+
+---
+
+### Cách 1: Bật siêu nhanh (khi ĐÃ cài app trên MuMu, không sửa file Kotlin/XML)
+Lệnh `pnpm --filter mobile android` luôn build lại APK bằng Gradle nên mất thời gian. Nếu bạn chỉ mở lại app hoặc sửa code TypeScript/React Native:
+
+1. Mở MuMu lên trước, sau đó kiểm tra kết nối ADB trong PowerShell (nếu lệnh `adb` chưa có trong PATH thì dùng đường dẫn SDK bên dưới):
+   ```powershell
+   $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+   & $adb devices
+   ```
+   - Nếu danh sách trống, kết nối tới MuMu (MuMu 12 thường là cổng `16384`, MuMu cũ là `7555`):
+     ```powershell
+     & $adb connect 127.0.0.1:16384
+     ```
+
+2. Chuyển tiếp cổng Metro (`8081`) và mở thẳng app `com.hoagio107.mobile`:
+   ```powershell
+   & $adb reverse tcp:8081 tcp:8081
+   & $adb shell am start -n com.hoagio107.mobile/.MainActivity
+   pnpm --filter mobile start
+   ```
+   > Mẹo: Nếu đã bật sẵn `pnpm --filter mobile start`, chỉ cần bấm phím **`a`** ngay trong cửa sổ terminal Metro là nó tự đẩy sang MuMu.
+
+---
+
+### Cách 2: Build & cài APK mới (BẮT BUỘC dùng khi có sửa Widget / Kotlin / XML)
+Vì các thay đổi mới nhất nằm ở XML & Kotlin của `noto-widget`, bạn cần cài lại APK mới **1 lần** để MuMu nhận giao diện widget mới:
+
+```powershell
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+& $adb connect 127.0.0.1:16384
+pnpm --filter mobile android
+```
+
+- Lệnh [run-android.mjs](file:///e:/NotoTasks/apps/mobile/scripts/run-android.mjs) sẽ tự build `app-debug.apk`, cài vào MuMu (`install -r`), mở cổng `8081`, khởi động Metro và tự mở `com.hoagio107.mobile/.MainActivity`.
+- Sau lần cài này, các lần sau chỉ cần dùng **Cách 1** để mở tức thì.

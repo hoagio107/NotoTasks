@@ -1,0 +1,25 @@
+# Enforce consistent LF line endings across OSes (matches rustfmt.toml `newline_style = "Unix"`).
+* text=auto eol=lf
+
+# Windows batch scripts require CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary assets and build/archive artifacts.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.woff binary
+*.woff2 binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.pdb binary
+*.db binary
+*.sqlite binary
+*.apk binary
+*.aab binary

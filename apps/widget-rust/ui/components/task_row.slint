@@ -1,0 +1,177 @@
+import { Theme } from "../theme.slint";
+import { TaskRowItem } from "../types.slint";
+import { PriorityCheckbox } from "ui_controls.slint";
+
+export component TaskRow inherits Rectangle {
+    in property <TaskRowItem> item;
+    callback toggled(string);
+    callback open-detail(string);
+
+    min-height: 54px;
+    border-radius: Theme.r-lg;
+    border-width: 1px;
+    border-color: row-touch.has-hover ? Theme.border-strong : Theme.border;
+    background: row-touch.pressed ? Theme.bg-pressed
+        : row-touch.has-hover ? Theme.bg-elevated
+        : Theme.bg-card;
+
+    row-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.open-detail(root.item.source-task-id); }
+    }
+
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        alignment: start;
+
+        VerticalLayout {
+            alignment: start;
+            padding-top: 3px;
+            PriorityCheckbox {
+                checked: root.item.completed;
+                priority-idx: root.item.priority-idx;
+                is-virtual: root.item.is-virtual;
+                toggled => { root.toggled(root.item.source-task-id); }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 4px;
+            alignment: center;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.item.title;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-md;
+                    font-weight: root.item.completed ? 400 : 500;
+                    color: root.item.completed ? Theme.text-dim : Theme.text-primary;
+                    wrap: word-wrap;
+                }
+
+                if root.item.time-label != "": HorizontalLayout {
+                    spacing: 4px;
+                    alignment: center;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../icons/clock.svg");
+                            image-fit: contain;
+                            colorize: root.item.is-overdue ? Theme.danger : Theme.text-muted;
+                        }
+                    }
+                    Text {
+                        text: root.item.time-label;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        font-weight: 500;
+                        color: root.item.is-overdue ? Theme.danger : Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            if (root.item.priority-idx > 0 || root.item.has-reminder || root.item.has-repeat || root.item.subtask-summary != "" || root.item.project-name != "" || (root.item.date-label != "" && root.item.is-overdue)): HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+
+                if root.item.priority-idx > 0: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/flag.svg");
+                        image-fit: contain;
+                        colorize: Theme.priority-color(root.item.priority-idx);
+                    }
+                }
+
+                if root.item.has-reminder: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/bell.svg");
+                        image-fit: contain;
+                        colorize: Theme.text-muted;
+                    }
+                }
+
+                if root.item.has-repeat: VerticalLayout {
+                    alignment: center;
+                    Image {
+                        width: 14px;
+                        height: 14px;
+                        source: @image-url("../icons/repeat.svg");
+                        image-fit: contain;
+                        colorize: Theme.text-muted;
+                    }
+                }
+
+                if root.item.subtask-summary != "": HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../icons/subtask.svg");
+                            image-fit: contain;
+                            colorize: Theme.text-muted;
+                        }
+                    }
+                    Text {
+                        text: root.item.subtask-summary;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.item.date-label != "" && root.item.is-overdue: Text {
+                    text: root.item.date-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-xs;
+                    font-weight: 600;
+                    color: Theme.danger;
+                    vertical-alignment: center;
+                }
+
+                if root.item.project-name != "": HorizontalLayout {
+                    spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 14px;
+                            height: 14px;
+                            source: @image-url("../icons/folder.svg");
+                            image-fit: contain;
+                            colorize: Theme.text-muted;
+                        }
+                    }
+                    Text {
+                        text: root.item.project-name;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        color: Theme.text-muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
