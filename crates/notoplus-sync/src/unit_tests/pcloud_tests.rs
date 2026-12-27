@@ -379,3 +379,80 @@ async fn pcloud_tasks_sync_fails_closed_on_corrupt_local_tasks_json() -> TestRes
     assert_eq!(std::fs::read(&tasks_path)?, b"{ invalid tasks json");
     Ok(())
 }
+
+#[tokio::test]
+async fn pcloud_tasks_sync_migrates_legacy_notoplus_data_json_to_nototasks_data_json() -> TestResult
+{
+    let dir = tempdir()?;
+    let vault = dir.path().join("vault");
+    ensure_vault_structure(&vault)?;
+
+    let (origin, state) = spawn_mock_pcloud_server()?;
+    let client = PCloudClient::new(&origin, "test-pc-token".to_string())?;
+
+    // Seed remote pCloud /tasks/ with ONLY legacy `notoplus_data.json`.
+    let folder_id = client.ensure_subfolder(0, "tasks").await?;
+    let legacy_snap = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 1000,
+        tasks: vec![TaskRecord {
+            id: "legacy-task-1".to_string(),
+            title: "Migrated from legacy pCloud".to_string(),
+            created_at: 1000,
+            updated_at: 1000,
+            ..TaskRecord::default()
+        }],
+        ..TasksFileSnapshot::default()
+    };
+    let legacy_bytes = serde_json::to_vec(&legacy_snap)?;
+    client
+        .upload_bytes(folder_id, "notoplus_data.json", &legacy_bytes)
+        .await?;
+
+    // Local device adds a new task and syncs: must pull legacy task AND push `nototasks_data.json`.
+    save_tasks_snapshot(
+        &vault.join("task/tasks.json"),
+        &TasksFileSnapshot {
+            schema_version: 2,
+            updated_at: 2000,
+            tasks: vec![TaskRecord {
+                id: "new-task-2".to_string(),
+                title: "Created on NotoTasks".to_string(),
+                created_at: 2000,
+                updated_at: 2000,
+                ..TaskRecord::default()
+            }],
+            ..TasksFileSnapshot::default()
+        },
+    )?;
+
+    let dirty = DirtyTracker::new();
+    let flight = SyncSingleFlight::new();
+    let (merged, rep) = sync_tasks_via_pcloud_and_gtasks(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(3000),
+        false,
+    )
+    .await?;
+
+    assert_eq!(rep.pulled_tasks, 1);
+    assert_eq!(merged.tasks.len(), 2);
+    assert!(merged.tasks.iter().any(|t| t.id == "legacy-task-1"));
+    assert!(merged.tasks.iter().any(|t| t.id == "new-task-2"));
+
+    // Verify `/tasks/nototasks_data.json` was written on remote pCloud.
+    let has_new_file = state
+        .lock()
+        .files
+        .values()
+        .any(|f| f.folder_id == folder_id && f.name == "nototasks_data.json");
+    assert!(
+        has_new_file,
+        "Expected pCloud sync to write nototasks_data.json"
+    );
+    Ok(())
+}

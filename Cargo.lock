@@ -5675,6 +5675,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "notoplus-d2d"
+version = "2.0.0"
+dependencies = [
+ "log",
+ "notoplus-domain",
+ "notoplus-platform",
+ "parking_lot",
+ "tempfile",
+ "thiserror 2.0.21",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
+]
+
+[[package]]
 name = "notoplus-domain"
 version = "2.0.0"
 dependencies = [
@@ -5825,6 +5840,30 @@ dependencies = [
  "slint-build",
  "tempfile",
  "thiserror 2.0.21",
+ "tray-icon",
+ "uuid",
+]
+
+[[package]]
+name = "nototasks-d2d"
+version = "2.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "embed-resource",
+ "env_logger",
+ "log",
+ "muda 0.17.2",
+ "notoplus-auth",
+ "notoplus-d2d",
+ "notoplus-domain",
+ "notoplus-platform",
+ "notoplus-storage",
+ "notoplus-sync",
+ "parking_lot",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "tray-icon",
  "uuid",
 ]

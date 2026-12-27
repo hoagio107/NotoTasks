@@ -243,11 +243,13 @@ class NotoStrings(
     private val parityStrings: NotoParityStrings,
     private val advancedStrings: NotoAdvancedStrings,
     private val pomodoroStrings: NotoPomodoroStrings,
+    private val cloudStrings: NotoCloudStrings,
 ) : NotoTasksExtraStrings by tasksExtra,
     NotoHabitStrings by habitStrings,
     NotoParityStrings by parityStrings,
     NotoAdvancedStrings by advancedStrings,
-    NotoPomodoroStrings by pomodoroStrings {
+    NotoPomodoroStrings by pomodoroStrings,
+    NotoCloudStrings by cloudStrings {
     companion object {
         val Vi: NotoStrings = buildViStrings()
         val En: NotoStrings = buildEnStrings()

@@ -1,0 +1,836 @@
+//! Background Tokio workers, `WorkspaceWatcher`, serialized `tasks.json` persistence, HLC prefs
+//! reconciliation, dual-cloud & auto-sync, OAuth sign-in, GitHub Release updater, and reminders.
+
+use crate::runtime_io::sync_widget_manifest;
+use crate::state::{AppState, ProjectViewMode, WorkerEvent, WorkerQueue};
+use chrono::Local;
+use notoplus_auth::{
+    AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints, LOCAL_PROFILE_SUB,
+    PCloudAccountMeta, connect_pcloud_from_redirect_url_async, disconnect_pcloud,
+    load_client_config, load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id,
+    run_google_pkce_sign_in_async, run_pcloud_token_sign_in_async, save_pcloud_client_id,
+};
+use notoplus_d2d::backend::WindowHandle;
+use notoplus_domain::filters::active_projects;
+use notoplus_domain::models::{
+    CloudSyncProvider, DesktopPrefs, LocaleMode, TasksFileSnapshot, ThemeMode,
+};
+use notoplus_domain::recurrence::auto_spawn_missed_tasks;
+use notoplus_platform::{
+    OsCredentialStore, is_tasks_startup_enabled, resolve_desktop_app_data_root,
+    resolve_tasks_app_data_root, spawn_thread, system_animations_enabled, system_prefers_dark,
+};
+use notoplus_storage::{
+    WatchSignal, WorkspaceWatcher, ensure_vault_structure, load_desktop_prefs, load_tasks_snapshot,
+    resolve_local_hlc_node_id, save_desktop_prefs_three_way_locked_hlc, save_tasks_snapshot,
+    stamp_changed_desktop_prefs_fields_hlc,
+};
+use notoplus_sync::{
+    AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_SYNC_GTASKS_POLL_MS,
+    AUTO_UPDATE_CHECK_COOLDOWN_MS, AccessTokenSource, AuthTokenSourceAdapter, DEFAULT_UPDATE_REPO,
+    GoogleTasksApi as _, GoogleTasksEndpoints, GoogleTasksHttpClient, ManualSyncEndpoints,
+    ManualSyncParams, PCloudClient, ReleaseInfo, SyncError, UpdateCheckOutcome,
+    check_latest_github_release_blocking, download_and_stage_update_blocking, is_nsis_installed,
+    launch_staged_update, load_google_tasks_sync_config, merge_discovered_google_lists,
+    run_manual_sync_async, save_google_tasks_sync_config, sync_tasks_via_pcloud_and_gtasks,
+    validate_github_repo,
+};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+fn shared_tokio_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RT: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    let res = RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    });
+    match res {
+        Ok(rt) => Ok(rt),
+        Err(err) => Err(err.clone()),
+    }
+}
+
+/// Resolves `%LOCALAPPDATA%\NotoTasks` matching `apps/tasks-desktop` seamlessly.
+#[must_use]
+pub(crate) fn resolve_data_dir() -> PathBuf {
+    let target =
+        resolve_tasks_app_data_root().unwrap_or_else(|_| std::env::temp_dir().join("NotoTasks"));
+    let _ = std::fs::create_dir_all(&target);
+    if let Ok(legacy_dir) = resolve_desktop_app_data_root()
+        && legacy_dir != target
+    {
+        for name in ["pcloud_account.json", "pcloud_client_id.txt"] {
+            let src = legacy_dir.join(name);
+            let dst = target.join(name);
+            if src.is_file() && !dst.is_file() {
+                let _ = std::fs::copy(&src, &dst);
+            }
+        }
+    }
+    target
+}
+
+fn load_persisted_vault_dir(app_root: &std::path::Path) -> Option<PathBuf> {
+    let raw = std::fs::read_to_string(app_root.join("vault_dir.txt")).ok()?;
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+/// Switches the active local vault folder, persists `vault_dir.txt` + `active_workspace.json`,
+/// and reloads `tasks.json` + Google Tasks config cleanly (failing closed on corrupt `tasks.json`).
+///
+/// # Errors
+/// Returns an error message if `tasks.json` in the target folder is corrupt or unreadable.
+pub(crate) fn switch_local_vault_folder(
+    state: &mut AppState,
+    folder: PathBuf,
+) -> Result<(), String> {
+    let tasks_path = folder.join("task").join("tasks.json");
+    let mut snapshot = load_tasks_snapshot(&tasks_path).map_err(|err| {
+        log::error!("Refusing vault switch due to unreadable tasks.json: {err}");
+        err.to_string()
+    })?;
+    let _ = ensure_vault_structure(&folder);
+    let _ = std::fs::write(
+        state.data_dir.join("vault_dir.txt"),
+        folder.to_string_lossy().as_bytes(),
+    );
+    let now_ms = Local::now().timestamp_millis();
+    if auto_spawn_missed_tasks(&mut snapshot, now_ms) {
+        let _ = save_tasks_snapshot(&tasks_path, &snapshot);
+    }
+    let google_tasks_config = load_google_tasks_sync_config(&folder).unwrap_or_default();
+    state.vault_dir = folder;
+    state.snapshot = snapshot;
+    state.corrupt_tasks_load_error = None;
+    state.google_tasks_config = google_tasks_config;
+    state.undo_stack.clear();
+    state.redo_stack.clear();
+    state.detail_draft = None;
+    state.detail_dirty_since_ms = None;
+    state.selected_habit_id = None;
+    state.selected_project_id = active_projects(&state.snapshot)
+        .first()
+        .map(|p| p.id.clone());
+    sync_widget_manifest(state);
+    Ok(())
+}
+
+/// Reconciles external changes written to `tasks_desktop_prefs.json` (by Smooth or GPUI)
+/// into live D2D state, syncing Pomodoro focus sessions without disrupting an open Settings modal.
+pub(crate) fn reconcile_external_prefs(state: &mut AppState, disk_prefs: DesktopPrefs) {
+    state.known_disk_prefs = disk_prefs.clone();
+    state
+        .snapshot
+        .focus_sessions
+        .clone_from(&disk_prefs.focus_sessions);
+    if state.settings_open {
+        state.prefs.focus_sessions = disk_prefs.focus_sessions;
+        return;
+    }
+    state.sidebar_collapsed = disk_prefs.task_view_prefs.tasks_sidebar_collapsed;
+    state.project_view_mode = if disk_prefs.task_view_prefs.kanban_view {
+        ProjectViewMode::Kanban
+    } else {
+        ProjectViewMode::List
+    };
+    state.notifications = disk_prefs.notification_history.clone();
+    state.fired_due_keys = disk_prefs.fired_due_keys.keys().cloned().collect();
+    state.prefs = disk_prefs;
+}
+
+/// Boots production `AppState` sharing 100% storage with `NotoTasks` Desktop & `Smooth`,
+/// failing closed into read-only mode on corrupt `tasks.json` (never leaking demo data).
+#[must_use]
+pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
+    let data_dir = resolve_data_dir();
+    let prefs_path = data_dir.join("tasks_desktop_prefs.json");
+    let cli_vault = std::env::args().find_map(|a| a.strip_prefix("--vault=").map(PathBuf::from));
+    let vault_dir = cli_vault
+        .or_else(|| load_persisted_vault_dir(&data_dir))
+        .unwrap_or_else(|| data_dir.join("vault"));
+    let _ = ensure_vault_structure(&vault_dir);
+
+    let prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    let hlc_node_id = resolve_local_hlc_node_id(&prefs_path);
+    let tasks_path = vault_dir.join("task").join("tasks.json");
+    let now_ms = Local::now().timestamp_millis();
+    let (snapshot, corrupt_err) = match load_tasks_snapshot(&tasks_path) {
+        Ok(mut snap) => {
+            if auto_spawn_missed_tasks(&mut snap, now_ms) {
+                let _ = save_tasks_snapshot(&tasks_path, &snap);
+            }
+            (snap, None)
+        }
+        Err(err) => {
+            log::error!("Corrupt tasks.json — entering read-only protection: {err}");
+            (TasksFileSnapshot::default(), Some(err.to_string()))
+        }
+    };
+
+    let creds: Arc<dyn notoplus_platform::CredentialStore> = Arc::new(OsCredentialStore);
+    let auth_manager = Arc::new(AuthSessionManager::with_paths(
+        data_dir.clone(),
+        None,
+        creds,
+    ));
+    let active_google = auth_manager
+        .active_account()
+        .ok()
+        .flatten()
+        .filter(|a| a.google_sub != LOCAL_PROFILE_SUB);
+    let client_config = load_client_config(&data_dir, &OsCredentialStore)
+        .ok()
+        .flatten();
+    let pcloud_meta = load_pcloud_account_meta(&data_dir);
+    let pcloud_cid = load_pcloud_client_id(&data_dir).unwrap_or_default();
+    let google_tasks_config = load_google_tasks_sync_config(&vault_dir).unwrap_or_default();
+
+    let mut state = AppState::new_production_base(
+        data_dir,
+        vault_dir,
+        prefs_path,
+        hlc_node_id,
+        snapshot,
+        prefs,
+        system_prefers_dark(),
+    );
+    state.corrupt_tasks_load_error = corrupt_err;
+    if let Some(err) = state.corrupt_tasks_load_error.clone() {
+        state.push_toast(format!("Read-only: {err}"), true);
+    }
+    state.system_animations = system_animations_enabled();
+    state.active_google = active_google;
+    state.client_config = client_config;
+    state.pcloud_meta = pcloud_meta;
+    if !pcloud_cid.is_empty() {
+        state.pcloud_client_id_buf.set_text(pcloud_cid);
+    }
+    state.google_tasks_config = google_tasks_config;
+    state.startup_enabled = is_tasks_startup_enabled();
+    state.refresh_wallpaper_accent();
+    (state, auth_manager)
+}
+
+/// Persists `tasks.json` off-thread via `SerializedTasksWriter` (coalescing stale writes,
+/// suppressing self-write watcher reloads, and marking `dirty_tracker` for auto-sync).
+/// Refuses to overwrite if `corrupt_tasks_load_error` is active.
+pub(crate) fn persist_snapshot_bg(state: &AppState, watcher: Option<Arc<WorkspaceWatcher>>) {
+    if state.is_demo {
+        return;
+    }
+    if state.corrupt_tasks_load_error.is_some() {
+        log::warn!("Blocked tasks.json save while corrupt-file read-only protection is active");
+        return;
+    }
+    let _ = state.dirty_tracker.mark_dirty();
+    let path = state.vault_dir.join("task").join("tasks.json");
+    let snap = state.snapshot.clone();
+    let writer = state.tasks_writer.clone();
+    let seq = writer.next_sequence();
+    let _ = spawn_thread("d2d-save-tasks", move || {
+        if let Err(err) = writer.write_if_latest(seq, &path, &snap, watcher.as_deref()) {
+            log::error!("Failed saving tasks.json: {err}");
+        }
+    });
+}
+
+/// Blocking flush used on window close and immediately before cloud sync.
+pub(crate) fn flush_snapshot_blocking(state: &AppState, watcher: Option<&WorkspaceWatcher>) {
+    if state.is_demo || state.corrupt_tasks_load_error.is_some() {
+        return;
+    }
+    let path = state.vault_dir.join("task").join("tasks.json");
+    if let Err(err) = state
+        .tasks_writer
+        .write_blocking(&path, &state.snapshot, watcher)
+    {
+        log::error!("Failed blocking flush of tasks.json: {err}");
+    }
+}
+
+pub(crate) fn persist_prefs_hlc(state: &mut AppState) {
+    if state.is_demo {
+        return;
+    }
+    let now_ms = Local::now().timestamp_millis();
+    stamp_changed_desktop_prefs_fields_hlc(
+        &state.known_disk_prefs,
+        &mut state.prefs,
+        now_ms,
+        &state.hlc_node_id,
+    );
+    let path = state.prefs_path.clone();
+    let base = state.known_disk_prefs.clone();
+    let local = state.prefs.clone();
+    let node_id = state.hlc_node_id.clone();
+    if let Ok(merged) =
+        save_desktop_prefs_three_way_locked_hlc(&path, &base, &local, now_ms, &node_id)
+    {
+        state.known_disk_prefs = merged.clone();
+        state.prefs = merged;
+    }
+}
+
+/// Starts a background watcher for external edits to `tasks.json` and `tasks_desktop_prefs.json`,
+/// cleanly cancelling any prior prefs-watch thread so vault switches never leak threads.
+pub(crate) fn start_workspace_watcher(
+    state: &mut AppState,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) -> Option<Arc<WorkspaceWatcher>> {
+    if state.is_demo {
+        return None;
+    }
+    if let Some(prev_stop) = state.prefs_watch_stop.take() {
+        prev_stop.store(true, Ordering::SeqCst);
+    }
+    let tasks_path = state.vault_dir.join("task").join("tasks.json");
+    let tasks_path_watch = tasks_path.clone();
+    let prefs_path = state.prefs_path.clone();
+    let q_tasks = Arc::clone(&queue);
+    let h_tasks = handle.clone();
+    let watcher = WorkspaceWatcher::start(&state.vault_dir, &tasks_path_watch, move |sig| {
+        if matches!(sig, WatchSignal::TasksChanged)
+            && let Ok(snap) = load_tasks_snapshot(&tasks_path)
+        {
+            q_tasks
+                .lock()
+                .push(WorkerEvent::ExternalTasksReloaded(Box::new(snap)));
+            h_tasks.wake();
+        }
+    })
+    .ok()
+    .map(Arc::new);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    state.prefs_watch_stop = Some(Arc::clone(&stop));
+    let _ = spawn_thread("d2d-prefs-watch", move || {
+        let mut last_stamp = file_stamp(&prefs_path);
+        while !stop.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let cur = file_stamp(&prefs_path);
+            if cur != last_stamp {
+                last_stamp = cur;
+                if let Ok(p) = load_desktop_prefs(&prefs_path) {
+                    queue
+                        .lock()
+                        .push(WorkerEvent::ExternalPrefsReloaded(Box::new(p)));
+                    handle.wake();
+                }
+            }
+        }
+    });
+    watcher
+}
+
+fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+pub(crate) fn spawn_cloud_sync(
+    state: &mut AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+    watcher: Option<&WorkspaceWatcher>,
+    force_full_gtasks: bool,
+    is_auto: bool,
+) {
+    if state.is_demo || state.syncing || state.corrupt_tasks_load_error.is_some() {
+        return;
+    }
+    flush_snapshot_blocking(state, watcher);
+    state.syncing = true;
+    let provider = state.prefs.cloud_sync_provider;
+    let vault_dir = state.vault_dir.clone();
+    let google_cfg = state.client_config.clone();
+    let has_google = state.active_google.is_some();
+    let pcloud_meta = state.pcloud_meta.clone();
+    let manager = Arc::clone(auth_manager);
+    let dirty = state.dirty_tracker.clone();
+    let flight = state.single_flight.clone();
+    let theme = state.prefs.theme_mode;
+    let locale = state.prefs.locale;
+
+    let _ = spawn_thread("d2d-cloud-sync", move || {
+        let outcome = run_sync_job(
+            provider,
+            &vault_dir,
+            &manager,
+            google_cfg.as_ref(),
+            has_google,
+            pcloud_meta.as_ref(),
+            &dirty,
+            &flight,
+            theme,
+            locale,
+            force_full_gtasks,
+        );
+        queue.lock().push(WorkerEvent::SyncFinished {
+            result: outcome,
+            is_auto,
+        });
+        handle.wake();
+    });
+}
+
+/// Evaluates startup sync, 4s dirty-edit debounce, and periodic Google Tasks poll (1:1 GPUI).
+pub(crate) fn poll_auto_sync_tick(
+    state: &mut AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    queue: &WorkerQueue,
+    handle: &WindowHandle,
+    watcher: Option<&WorkspaceWatcher>,
+) {
+    if state.is_demo
+        || !state.prefs.auto_sync_enabled
+        || !state.sync_provider_connected()
+        || state.corrupt_tasks_load_error.is_some()
+    {
+        return;
+    }
+    let now_ms = Local::now().timestamp_millis();
+    if !state.auto_sync.startup_synced {
+        state.auto_sync.startup_synced = true;
+        state.auto_sync.last_gtasks_poll_ms = now_ms;
+        spawn_cloud_sync(
+            state,
+            auth_manager,
+            Arc::clone(queue),
+            handle.clone(),
+            watcher,
+            false,
+            true,
+        );
+        return;
+    }
+    let current_rev = state.dirty_tracker.current_revision();
+    if current_rev != state.auto_sync.last_dirty_rev {
+        state.auto_sync.last_dirty_rev = current_rev;
+        if state.dirty_tracker.pending_changes() > 0 {
+            state.auto_sync.dirty_since_ms = Some(now_ms);
+        }
+    }
+    if let Some(since) = state.auto_sync.dirty_since_ms
+        && now_ms.saturating_sub(since) >= AUTO_SYNC_DEBOUNCE_MS
+        && !state.syncing
+    {
+        state.auto_sync.dirty_since_ms = None;
+        spawn_cloud_sync(
+            state,
+            auth_manager,
+            Arc::clone(queue),
+            handle.clone(),
+            watcher,
+            false,
+            true,
+        );
+        return;
+    }
+    let has_gtasks = state.active_google.is_some()
+        && state.google_tasks_config.is_enabled
+        && state
+            .google_tasks_config
+            .mappings
+            .iter()
+            .any(|m| m.is_enabled);
+    if has_gtasks
+        && !state.syncing
+        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms) >= AUTO_SYNC_GTASKS_POLL_MS
+    {
+        state.auto_sync.last_gtasks_poll_ms = now_ms;
+        spawn_cloud_sync(
+            state,
+            auth_manager,
+            Arc::clone(queue),
+            handle.clone(),
+            watcher,
+            false,
+            true,
+        );
+    }
+}
+
+/// Refreshes pCloud account metadata and triggers focus auto-sync on window activation (with cooldown).
+pub(crate) fn handle_window_focus_sync(
+    state: &mut AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    queue: &WorkerQueue,
+    handle: &WindowHandle,
+    watcher: Option<&WorkspaceWatcher>,
+) {
+    if state.is_demo {
+        return;
+    }
+    state.pcloud_meta = load_pcloud_account_meta(&state.data_dir);
+    let now_ms = Local::now().timestamp_millis();
+    if state.prefs.auto_sync_enabled
+        && state.sync_provider_connected()
+        && !state.syncing
+        && now_ms.saturating_sub(state.auto_sync.last_focus_sync_ms) >= AUTO_SYNC_FOCUS_COOLDOWN_MS
+    {
+        state.auto_sync.last_focus_sync_ms = now_ms;
+        spawn_cloud_sync(
+            state,
+            auth_manager,
+            Arc::clone(queue),
+            handle.clone(),
+            watcher,
+            false,
+            true,
+        );
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Sync background job receives explicit owned/borrowed sync parameters"
+)]
+fn run_sync_job(
+    provider: CloudSyncProvider,
+    vault_dir: &std::path::Path,
+    manager: &Arc<AuthSessionManager>,
+    google_cfg: Option<&GoogleOAuthClientConfig>,
+    has_google: bool,
+    pcloud_meta: Option<&PCloudAccountMeta>,
+    dirty: &notoplus_sync::DirtyTracker,
+    flight: &notoplus_sync::SyncSingleFlight,
+    theme: ThemeMode,
+    locale: LocaleMode,
+    force_full_gtasks: bool,
+) -> Result<(Box<TasksFileSnapshot>, notoplus_sync::SyncReport), String> {
+    let rt = shared_tokio_runtime()?;
+    let result = match provider {
+        CloudSyncProvider::GoogleDrive => {
+            let cfg = google_cfg
+                .filter(|_| has_google)
+                .ok_or_else(|| "Google account not connected".to_string())?;
+            let endpoints = ManualSyncEndpoints::default();
+            let rep = rt
+                .block_on(run_manual_sync_async(ManualSyncParams {
+                    vault_dir,
+                    auth_manager: Arc::clone(manager),
+                    client_cfg: cfg,
+                    endpoints: &endpoints,
+                    dirty_tracker: dirty,
+                    single_flight: flight,
+                    widget_root_override: None,
+                    theme,
+                    locale,
+                    now_ms: None,
+                    force_full_google_tasks_sync: force_full_gtasks,
+                }))
+                .map_err(|e| e.to_string())?;
+            let snap = load_tasks_snapshot(&vault_dir.join("task").join("tasks.json"))
+                .map_err(|e| e.to_string())?;
+            (snap, rep)
+        }
+        CloudSyncProvider::PCloud => {
+            let pcloud = if let Some(meta) = pcloud_meta {
+                let bearer = load_pcloud_bearer(&OsCredentialStore)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| SyncError::Unauthorized.to_string())?;
+                Some(PCloudClient::new(&meta.api_hostname, bearer).map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
+            let gtasks = if has_google && let Some(cfg) = google_cfg {
+                let adapter = Arc::new(
+                    AuthTokenSourceAdapter::new(
+                        Arc::clone(manager),
+                        cfg.clone(),
+                        GoogleOAuthEndpoints::default(),
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+                let token_dyn: Arc<dyn AccessTokenSource> = adapter;
+                Some(
+                    GoogleTasksHttpClient::new(GoogleTasksEndpoints::default(), token_dyn)
+                        .map_err(|e| e.to_string())?,
+                )
+            } else {
+                None
+            };
+            if pcloud.is_none() && gtasks.is_none() {
+                return Err("No cloud provider connected".to_string());
+            }
+            let gt_ref = gtasks
+                .as_ref()
+                .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
+            rt.block_on(sync_tasks_via_pcloud_and_gtasks(
+                vault_dir,
+                pcloud.as_ref(),
+                gt_ref,
+                dirty,
+                flight,
+                None,
+                force_full_gtasks,
+            ))
+            .map_err(|e| e.to_string())?
+        }
+    };
+    Ok((Box::new(result.0), result.1))
+}
+
+pub(crate) fn spawn_google_sign_in(
+    state: &mut AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    let Some(cfg) = state.client_config.clone() else {
+        state.push_toast("Google OAuth Client ID missing", true);
+        return;
+    };
+    if state.connecting_auth {
+        return;
+    }
+    state.connecting_auth = true;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.oauth_cancel_flag = Some(Arc::clone(&cancel));
+    let manager = Arc::clone(auth_manager);
+    let vault = state.vault_dir.clone();
+    let theme = state.prefs.theme_mode;
+    let locale = state.prefs.locale;
+    let _ = spawn_thread("d2d-google-oauth", move || {
+        let res = (|| -> Result<notoplus_auth::PublicGoogleAccount, String> {
+            let rt = shared_tokio_runtime()?;
+            let acct = rt
+                .block_on(run_google_pkce_sign_in_async(
+                    &manager,
+                    &cfg,
+                    Some(&vault),
+                    locale,
+                    theme,
+                    cancel,
+                ))
+                .map_err(|e| e.to_string())?;
+            Ok(acct)
+        })();
+        queue.lock().push(WorkerEvent::GoogleConnected(res));
+        handle.wake();
+    });
+}
+
+pub(crate) fn spawn_pcloud_sign_in(state: &mut AppState, queue: WorkerQueue, handle: WindowHandle) {
+    let typed_cid = state.pcloud_client_id_buf.text().trim().to_string();
+    if !typed_cid.is_empty() {
+        let _ = save_pcloud_client_id(&state.data_dir, &typed_cid);
+    }
+    let client_id = load_pcloud_client_id(&state.data_dir).unwrap_or(typed_cid);
+    if client_id.is_empty() {
+        state.push_toast("pCloud Client ID missing", true);
+        return;
+    }
+    if state.connecting_auth {
+        return;
+    }
+    state.connecting_auth = true;
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.oauth_cancel_flag = Some(Arc::clone(&cancel));
+    let data_dir = state.data_dir.clone();
+    let _ = spawn_thread("d2d-pcloud-oauth", move || {
+        let res = (|| -> Result<PCloudAccountMeta, String> {
+            let rt = shared_tokio_runtime()?;
+            rt.block_on(run_pcloud_token_sign_in_async(
+                &data_dir,
+                &OsCredentialStore,
+                &client_id,
+                cancel,
+            ))
+            .map_err(|e| e.to_string())
+        })();
+        queue.lock().push(WorkerEvent::PCloudConnected(res));
+        handle.wake();
+    });
+}
+
+pub(crate) fn spawn_pcloud_redirect_connect(
+    state: &mut AppState,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    let raw_url = state.pcloud_redirect_buf.text().trim().to_string();
+    if raw_url.is_empty() || state.connecting_auth {
+        return;
+    }
+    let typed_cid = state.pcloud_client_id_buf.text().trim().to_string();
+    let client_id = load_pcloud_client_id(&state.data_dir).unwrap_or(typed_cid);
+    state.connecting_auth = true;
+    let data_dir = state.data_dir.clone();
+    let _ = spawn_thread("d2d-pcloud-redirect", move || {
+        let res = (|| -> Result<PCloudAccountMeta, String> {
+            let rt = shared_tokio_runtime()?;
+            rt.block_on(connect_pcloud_from_redirect_url_async(
+                &data_dir,
+                &OsCredentialStore,
+                &client_id,
+                &raw_url,
+                None,
+            ))
+            .map_err(|e| e.to_string())
+        })();
+        queue.lock().push(WorkerEvent::PCloudConnected(res));
+        handle.wake();
+    });
+}
+
+pub(crate) fn cancel_active_oauth(state: &mut AppState) {
+    if let Some(flag) = state.oauth_cancel_flag.take() {
+        flag.store(true, Ordering::SeqCst);
+    }
+    state.connecting_auth = false;
+}
+
+pub(crate) fn disconnect_pcloud_now(state: &mut AppState) {
+    let _ = disconnect_pcloud(&state.data_dir, &OsCredentialStore);
+    state.pcloud_meta = None;
+}
+
+pub(crate) fn spawn_refresh_google_lists(
+    state: &AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    let Some(cfg) = state.client_config.clone() else {
+        return;
+    };
+    if state.active_google.is_none() {
+        return;
+    }
+    let manager = Arc::clone(auth_manager);
+    let vault = state.vault_dir.clone();
+    let projects = active_projects(&state.snapshot);
+    let _ = spawn_thread("d2d-gtasks-lists", move || {
+        let res = (|| -> Result<notoplus_sync::GoogleTasksSyncConfig, String> {
+            let rt = shared_tokio_runtime()?;
+            let adapter = Arc::new(
+                AuthTokenSourceAdapter::new(manager, cfg, GoogleOAuthEndpoints::default())
+                    .map_err(|e| e.to_string())?,
+            );
+            let token_dyn: Arc<dyn AccessTokenSource> = adapter;
+            let client = GoogleTasksHttpClient::new(GoogleTasksEndpoints::default(), token_dyn)
+                .map_err(|e| e.to_string())?;
+            let lists = rt
+                .block_on(client.list_task_lists())
+                .map_err(|e| e.to_string())?;
+            let mut gcfg = load_google_tasks_sync_config(&vault).unwrap_or_default();
+            gcfg.mappings = merge_discovered_google_lists(&gcfg.mappings, &lists, &projects);
+            save_google_tasks_sync_config(&vault, &gcfg).map_err(|e| e.to_string())?;
+            Ok(gcfg)
+        })();
+        queue.lock().push(WorkerEvent::GoogleListsRefreshed(res));
+        handle.wake();
+    });
+}
+
+pub(crate) fn maybe_auto_check_updates_on_startup(
+    state: &mut AppState,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    if state.is_demo || !state.prefs.auto_check_updates {
+        return;
+    }
+    let now_ms = Local::now().timestamp_millis();
+    let last_ms = state.prefs.last_update_check_ms.unwrap_or(0);
+    if now_ms.saturating_sub(last_ms) < AUTO_UPDATE_CHECK_COOLDOWN_MS {
+        return;
+    }
+    state.prefs.last_update_check_ms = Some(now_ms);
+    persist_prefs_hlc(state);
+    spawn_update_check(state, queue, handle);
+}
+
+pub(crate) fn spawn_update_check(state: &mut AppState, queue: WorkerQueue, handle: WindowHandle) {
+    if state.updater.checking {
+        return;
+    }
+    state.updater.checking = true;
+    let typed = state.update_repo_buf.text().trim().to_string();
+    let raw_repo = if !typed.is_empty() {
+        typed
+    } else if state.prefs.update_repo.trim().is_empty() {
+        DEFAULT_UPDATE_REPO.to_string()
+    } else {
+        state.prefs.update_repo.clone()
+    };
+    let locale = state.prefs.locale;
+    let prefer_setup = std::env::current_exe().is_ok_and(|p| is_nsis_installed(&p));
+    let _ = spawn_thread("d2d-update-check", move || {
+        type CheckRes = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<Box<ReleaseInfo>>,
+            String,
+        );
+        let res = (|| -> Result<CheckRes, String> {
+            let clean = validate_github_repo(&raw_repo).map_err(|e| e.to_string())?;
+            match check_latest_github_release_blocking(
+                &clean,
+                env!("CARGO_PKG_VERSION"),
+                prefer_setup,
+            )
+            .map_err(|e| e.to_string())?
+            {
+                UpdateCheckOutcome::UpToDate { latest, .. } => {
+                    let msg = match locale {
+                        LocaleMode::Vi => format!("Đang ở bản mới nhất (v{latest})"),
+                        LocaleMode::En => format!("Up to date (v{latest})"),
+                    };
+                    Ok((Some(latest.to_string()), None, None, None, msg))
+                }
+                UpdateCheckOutcome::Available(info) => {
+                    let msg = match locale {
+                        LocaleMode::Vi => format!("Có bản mới {} trên GitHub", info.tag_name),
+                        LocaleMode::En => {
+                            format!("New version {} available on GitHub", info.tag_name)
+                        }
+                    };
+                    let ver = Some(info.tag_name.clone());
+                    let url = Some(info.html_url.clone());
+                    let notes = (!info.body.trim().is_empty()).then(|| info.body.clone());
+                    Ok((ver, url, notes, Some(info), msg))
+                }
+            }
+        })();
+        queue.lock().push(WorkerEvent::UpdateChecked(res));
+        handle.wake();
+    });
+}
+
+pub(crate) fn spawn_download_and_install_update(
+    state: &mut AppState,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    let Some(release) = state.updater.available_release.clone() else {
+        return;
+    };
+    if state.updater.downloading || state.updater.restarting {
+        return;
+    }
+    state.updater.downloading = true;
+    let _ = spawn_thread("d2d-update-install", move || {
+        let res = (|| -> Result<String, String> {
+            let staged = download_and_stage_update_blocking(&release, env!("CARGO_PKG_VERSION"))
+                .map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            launch_staged_update(&staged, &exe, std::process::id()).map_err(|e| e.to_string())?;
+            Ok(release.tag_name.clone())
+        })();
+        queue.lock().push(WorkerEvent::UpdateInstalled(res));
+        handle.wake();
+    });
+}

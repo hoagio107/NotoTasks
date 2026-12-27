@@ -173,7 +173,7 @@ pub async fn run_manual_sync_with_clients(
     let tasks_path: PathBuf = params.vault_dir.join("task").join("tasks.json");
     let initial_local = load_tasks_snapshot(&tasks_path)?;
 
-    let remote_drive = drive.pull_tasks_snapshot().await?;
+    let (remote_drive, migrated_from_legacy) = drive.pull_tasks_snapshot_with_origin().await?;
     let first_reconcile = reconcile_tasks_sync_data(&initial_local, remote_drive.as_ref(), now_ms);
     let drive_pulled_count =
         count_changed_tasks(&initial_local.tasks, &first_reconcile.merged.tasks);
@@ -186,7 +186,7 @@ pub async fn run_manual_sync_with_clients(
     };
 
     let mut merged = first_reconcile.merged;
-    let mut should_push = first_reconcile.should_push_remote;
+    let mut should_push = first_reconcile.should_push_remote || migrated_from_legacy;
 
     let mut gtasks_cfg: GoogleTasksSyncConfig = load_google_tasks_sync_config(params.vault_dir)?;
     let mut gtasks_changed = false;

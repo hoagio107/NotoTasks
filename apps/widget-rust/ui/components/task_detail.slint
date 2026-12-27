@@ -508,7 +508,7 @@ export component TaskDetailPanel inherits Rectangle {
                                 height: parent.height;
                                 text: root.strings.detail-subtask-placeholder;
                                 font-family: Theme.font-sans;
-                                font-size: Theme.fs-xs;
+                                font-size: Theme.fs-sm;
                                 color: Theme.text-dim;
                                 vertical-alignment: center;
                                 overflow: elide;
@@ -521,6 +521,7 @@ export component TaskDetailPanel inherits Rectangle {
                                 font-family: Theme.font-sans;
                                 font-size: Theme.fs-sm;
                                 color: Theme.text-primary;
+                                selection-background-color: Theme.bg-selected;
                                 vertical-alignment: center;
                                 accepted => { root.add-subtask(); }
                             }

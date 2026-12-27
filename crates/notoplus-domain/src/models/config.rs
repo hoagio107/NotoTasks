@@ -307,6 +307,32 @@ pub enum WindowMaterial {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum GlassMode {
+    #[default]
+    Live,
+    Wallpaper,
+    Solid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MotionMode {
+    #[default]
+    Springy,
+    Calm,
+    Reduced,
+}
+
+pub const GLASS_TINT_MIN: f32 = 0.35;
+pub const GLASS_TINT_MAX: f32 = 0.95;
+pub const GLASS_TINT_DEFAULT: f32 = 0.68;
+
+const fn default_glass_tint() -> f32 {
+    GLASS_TINT_DEFAULT
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum DarkShade {
     #[default]
     Dark,
@@ -814,6 +840,14 @@ pub struct DesktopPrefs {
     #[serde(default)]
     pub window_material: WindowMaterial,
     #[serde(default)]
+    pub glass_mode: GlassMode,
+    #[serde(default = "default_glass_tint")]
+    pub glass_tint: f32,
+    #[serde(default = "default_true")]
+    pub accent_from_wallpaper: bool,
+    #[serde(default)]
+    pub motion_mode: MotionMode,
+    #[serde(default)]
     pub dark_shade: DarkShade,
     #[serde(default = "default_ui_zoom")]
     pub ui_zoom: f32,
@@ -833,6 +867,8 @@ pub struct DesktopPrefs {
     pub recent_note_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_bounds: Option<PersistedWindowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub d2d_window_bounds: Option<PersistedWindowBounds>,
     #[serde(default)]
     pub notifications: NotificationSettings,
     #[serde(default)]
@@ -901,6 +937,16 @@ impl DesktopPrefs {
         }
     }
 
+    /// Returns `glass_tint` clamped safely to `[0.35, 0.95]`, defaulting to `0.68` for non-finite inputs.
+    #[must_use]
+    pub fn normalized_glass_tint(&self) -> f32 {
+        if self.glass_tint.is_finite() {
+            self.glass_tint.clamp(GLASS_TINT_MIN, GLASS_TINT_MAX)
+        } else {
+            GLASS_TINT_DEFAULT
+        }
+    }
+
     /// Removes durable `fired_due_keys` older than 7 days to keep `desktop_prefs.json` bounded.
     pub fn prune_fired_due_keys(&mut self, now_ms: i64) {
         const RETENTION_MS: i64 = 7 * 86_400_000;
@@ -932,6 +978,10 @@ impl Default for DesktopPrefs {
             lists_panel_width: default_lists_panel_width(),
             accent_color: AccentPreset::Blue,
             window_material: WindowMaterial::Mica,
+            glass_mode: GlassMode::Live,
+            glass_tint: GLASS_TINT_DEFAULT,
+            accent_from_wallpaper: true,
+            motion_mode: MotionMode::Springy,
             dark_shade: DarkShade::Dark,
             ui_zoom: UI_ZOOM_DEFAULT,
             locale: LocaleMode::Vi,
@@ -942,6 +992,7 @@ impl Default for DesktopPrefs {
             nlp_quick_add_enabled: true,
             recent_note_ids: Vec::new(),
             window_bounds: None,
+            d2d_window_bounds: None,
             notifications: NotificationSettings::default(),
             notification_history: Vec::new(),
             workspace_tabs: BTreeMap::new(),
@@ -1026,5 +1077,45 @@ mod tests {
         assert!((clamped_low.normalized_ui_zoom() - UI_ZOOM_MIN).abs() < f32::EPSILON);
         assert!((clamped_high.normalized_ui_zoom() - UI_ZOOM_MAX).abs() < f32::EPSILON);
         assert!((nan_zoom.normalized_ui_zoom() - UI_ZOOM_DEFAULT).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn desktop_prefs_glass_and_motion_defaults_roundtrip_and_clamp() {
+        let legacy: DesktopPrefs =
+            serde_json::from_str(r#"{"themeMode":"dark","locale":"en"}"#).unwrap_or_default();
+        assert_eq!(legacy.glass_mode, GlassMode::Live);
+        assert!(legacy.accent_from_wallpaper);
+        assert_eq!(legacy.motion_mode, MotionMode::Springy);
+        assert!((legacy.normalized_glass_tint() - GLASS_TINT_DEFAULT).abs() < f32::EPSILON);
+
+        let d2d_custom = DesktopPrefs {
+            glass_mode: GlassMode::Wallpaper,
+            glass_tint: 0.82,
+            accent_from_wallpaper: false,
+            motion_mode: MotionMode::Reduced,
+            ..DesktopPrefs::default()
+        };
+        let d2d_json = serde_json::to_string(&d2d_custom).unwrap_or_default();
+        let d2d_back: DesktopPrefs = serde_json::from_str(&d2d_json).unwrap_or_default();
+        assert_eq!(d2d_back.glass_mode, GlassMode::Wallpaper);
+        assert!((d2d_back.normalized_glass_tint() - 0.82).abs() < 0.001);
+        assert!(!d2d_back.accent_from_wallpaper);
+        assert_eq!(d2d_back.motion_mode, MotionMode::Reduced);
+
+        let nan_tint = DesktopPrefs {
+            glass_tint: f32::NAN,
+            ..DesktopPrefs::default()
+        };
+        let low_tint = DesktopPrefs {
+            glass_tint: 0.0,
+            ..DesktopPrefs::default()
+        };
+        let high_tint = DesktopPrefs {
+            glass_tint: 5.0,
+            ..DesktopPrefs::default()
+        };
+        assert!((nan_tint.normalized_glass_tint() - GLASS_TINT_DEFAULT).abs() < f32::EPSILON);
+        assert!((low_tint.normalized_glass_tint() - GLASS_TINT_MIN).abs() < f32::EPSILON);
+        assert!((high_tint.normalized_glass_tint() - GLASS_TINT_MAX).abs() < f32::EPSILON);
     }
 }

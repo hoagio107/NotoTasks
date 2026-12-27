@@ -337,6 +337,10 @@ macro_rules! for_each_lww_prefs_field {
         $cb!(f32, lists_panel_width, "listsPanelWidth");
         $cb!(eq, accent_color, "accentColor");
         $cb!(eq, window_material, "windowMaterial");
+        $cb!(eq, glass_mode, "glassMode");
+        $cb!(f32, glass_tint, "glassTint");
+        $cb!(eq, accent_from_wallpaper, "accentFromWallpaper");
+        $cb!(eq, motion_mode, "motionMode");
         $cb!(eq, dark_shade, "darkShade");
         $cb!(f32, ui_zoom, "uiZoom");
         $cb!(eq, locale, "locale");
@@ -347,6 +351,7 @@ macro_rules! for_each_lww_prefs_field {
         $cb!(eq, nlp_quick_add_enabled, "nlpQuickAddEnabled");
         $cb!(eq, recent_note_ids, "recentNoteIds");
         $cb!(eq, window_bounds, "windowBounds");
+        $cb!(eq, d2d_window_bounds, "d2dWindowBounds");
         $cb!(eq, notifications, "notifications");
         $cb!(eq, notification_history, "notificationHistory");
         $cb!(eq, workspace_tabs, "workspaceTabs");
@@ -521,6 +526,10 @@ pub fn merge_desktop_prefs_three_way_hlc(
         lists_panel_width: _,
         accent_color: _,
         window_material: _,
+        glass_mode: _,
+        glass_tint: _,
+        accent_from_wallpaper: _,
+        motion_mode: _,
         dark_shade: _,
         ui_zoom: _,
         locale: _,
@@ -531,6 +540,7 @@ pub fn merge_desktop_prefs_three_way_hlc(
         nlp_quick_add_enabled: _,
         recent_note_ids: _,
         window_bounds: _,
+        d2d_window_bounds: _,
         notifications: _,
         notification_history: _,
         workspace_tabs: _,

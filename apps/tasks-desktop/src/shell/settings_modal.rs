@@ -19,8 +19,8 @@ use gpui_component::slider::Slider;
 use notoplus_auth::{LOCAL_PROFILE_SUB, PCloudAccountMeta, has_embedded_pcloud_client_id};
 use notoplus_domain::i18n::{DesktopStrings, desktop_strings_for};
 use notoplus_domain::models::{
-    AccentPreset, DarkShade, DateFormatMode, LocaleMode, NotificationSoundKind, ThemeMode,
-    WindowMaterial,
+    AccentPreset, CloudSyncProvider, DarkShade, DateFormatMode, LocaleMode, NotificationSoundKind,
+    ThemeMode, WindowMaterial,
 };
 use notoplus_platform::{launch_widget_app, open_folder_in_explorer};
 use notoplus_sync::{GoogleTaskListMapping, GoogleTaskTargetType};
@@ -37,8 +37,7 @@ pub(crate) enum TasksSettingsTab {
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum SettingsSyncSubTab {
     #[default]
-    PCloud,
-    GoogleTasks,
+    Cloud,
     LocalFolder,
 }
 
@@ -1285,79 +1284,57 @@ fn render_gtasks_mapping_row(
         .into_any_element()
 }
 
-fn render_byo_oauth_form(
+fn render_cloud_provider_card(
     shell: &NotoShell,
     strings: &DesktopStrings,
     p: NotoPalette,
     cx: &mut Context<NotoShell>,
 ) -> AnyElement {
-    div()
-        .px(px(16.))
-        .pb(px(14.))
-        .flex()
-        .flex_col()
-        .gap(px(8.))
-        .child(Input::new(&shell.oauth_client_id_input))
-        .child(Input::new(&shell.oauth_secret_input))
+    let is_vi = shell.locale == LocaleMode::Vi;
+    let provider = shell.prefs.cloud_sync_provider;
+    let switcher = arke_segmented_track(p)
+        .w_full()
+        .h(px(36.))
+        .p(px(3.))
         .child(
-            div()
-                .flex()
-                .gap(px(8.))
-                .child(action_btn(
-                    "tasks-save-byo",
-                    strings.oauth_save_btn,
-                    true,
-                    false,
-                    p,
-                    |this, window, inner_cx| {
-                        this.save_custom_oauth_client_async(window, inner_cx);
-                    },
-                    cx,
-                ))
-                .child(action_btn(
-                    "tasks-clear-byo",
-                    strings.oauth_clear_btn,
-                    false,
-                    true,
-                    p,
-                    |this, _, inner_cx| this.clear_custom_oauth_client_async(inner_cx),
-                    cx,
-                )),
+            arke_segment_item(
+                "sync-provider-gdrive",
+                Some("icons/cloud.svg"),
+                "Google Drive",
+                provider == CloudSyncProvider::GoogleDrive,
+                p,
+            )
+            .flex_1()
+            .h(px(30.))
+            .on_click(cx.listener(|this, _, _, inner_cx| {
+                this.set_cloud_sync_provider(CloudSyncProvider::GoogleDrive, inner_cx);
+            })),
         )
-        .into_any_element()
-}
+        .child(
+            arke_segment_item(
+                "sync-provider-pcloud",
+                Some("icons/cloud.svg"),
+                "pCloud",
+                provider == CloudSyncProvider::PCloud,
+                p,
+            )
+            .flex_1()
+            .h(px(30.))
+            .on_click(cx.listener(|this, _, _, inner_cx| {
+                this.set_cloud_sync_provider(CloudSyncProvider::PCloud, inner_cx);
+            })),
+        );
 
-fn render_sync_pcloud_subtab(
-    shell: &NotoShell,
-    strings: &DesktopStrings,
-    p: NotoPalette,
-    cx: &mut Context<NotoShell>,
-) -> AnyElement {
-    let badge = if let Some(meta) = shell.pcloud_meta.as_ref() {
-        let reg = if meta.location_id == 2 {
-            strings.pcloud_region_eu
-        } else {
-            strings.pcloud_region_us
-        };
-        tinted_badge(reg, p.success(), p)
-    } else {
-        pill_chip(strings.pcloud_disconnected_badge, p)
-    };
-    let inner = if let Some(meta) = shell.pcloud_meta.as_ref() {
-        render_pcloud_connected_body(
-            meta,
-            shell.sync_state == SyncRunState::Syncing,
-            strings,
-            p,
-            cx,
-        )
-    } else {
-        render_pcloud_disconnected_body(shell, strings, p, cx)
-    };
     let mut body = div()
         .flex()
         .flex_col()
-        .child(inner)
+        .child(
+            div()
+                .p(px(16.))
+                .border_b_1()
+                .border_color(p.border)
+                .child(switcher),
+        )
         .child(render_toggle_row(
             "tasks-toggle-autosync",
             strings.sync_auto_toggle,
@@ -1401,20 +1378,29 @@ fn render_sync_pcloud_subtab(
     }
 
     tauri_section_card(
-        strings.tasks_pcloud_section,
-        "",
-        Some(badge),
+        if is_vi {
+            "Chế độ lưu trữ đám mây"
+        } else {
+            "Cloud Storage Mode"
+        },
+        if is_vi {
+            "Chọn nơi lưu file nototasks_data.json trên tài khoản riêng của bạn"
+        } else {
+            "Choose where nototasks_data.json is stored in your own account"
+        },
+        Some(pill_chip("nototasks_data.json", p)),
         body.into_any_element(),
         p,
     )
 }
 
-fn render_sync_gtasks_subtab(
+fn render_sync_gdrive_card(
     shell: &NotoShell,
     strings: &DesktopStrings,
     p: NotoPalette,
     cx: &mut Context<NotoShell>,
 ) -> AnyElement {
+    let is_vi = shell.locale == LocaleMode::Vi;
     let signed_in = shell
         .active_account
         .as_ref()
@@ -1426,15 +1412,157 @@ fn render_sync_gtasks_subtab(
                 .as_ref()
                 .map_or("", |a| a.email.as_str())
                 .to_string(),
-            p.info(),
+            p.success(),
             p,
         )
     } else {
         pill_chip(strings.pcloud_disconnected_badge, p)
     };
 
-    let mut body = div().flex().flex_col();
-    if signed_in {
+    let body = if signed_in {
+        div()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .text_size(px(FS_SM))
+                    .text_color(p.body_fg())
+                    .child(if is_vi {
+                        "Đang đồng bộ trực tiếp file nototasks_data.json trên Google Drive của bạn."
+                    } else {
+                        "Syncing nototasks_data.json directly to your own Google Drive."
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(action_btn(
+                        "tasks-gdrive-sync-now",
+                        if shell.sync_state == SyncRunState::Syncing {
+                            strings.action_syncing
+                        } else {
+                            strings.action_sync_now
+                        },
+                        true,
+                        false,
+                        p,
+                        |this, _, inner_cx| this.trigger_manual_sync(inner_cx),
+                        cx,
+                    ))
+                    .child(action_btn(
+                        "tasks-gdrive-signout",
+                        strings.auth_sign_out,
+                        false,
+                        true,
+                        p,
+                        |this, _, inner_cx| this.sign_out_google_tasks(inner_cx),
+                        cx,
+                    )),
+            )
+            .into_any_element()
+    } else {
+        let missing_client = shell.client_config.is_none();
+        div()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(FS_SM))
+                    .text_color(if missing_client {
+                        p.warning()
+                    } else {
+                        p.muted_fg
+                    })
+                    .child(if missing_client {
+                        strings.auth_missing_client_id
+                    } else if is_vi {
+                        "Đăng nhập tài khoản Google của bạn (chỉ xin quyền file do app tạo, không đọc các tệp khác)."
+                    } else {
+                        "Sign in to your own Google account (app-created file scope only)."
+                    }),
+            )
+            .when(!missing_client, |el| {
+                el.child(action_btn(
+                    "tasks-gdrive-signin",
+                    if shell.google_connecting {
+                        strings.auth_waiting_browser
+                    } else {
+                        strings.action_sign_in_google
+                    },
+                    true,
+                    false,
+                    p,
+                    |this, _, inner_cx| this.start_google_tasks_sign_in(inner_cx),
+                    cx,
+                ))
+            })
+            .into_any_element()
+    };
+
+    tauri_section_card("Google Drive", "", Some(badge), body, p)
+}
+
+fn render_sync_pcloud_card(
+    shell: &NotoShell,
+    strings: &DesktopStrings,
+    p: NotoPalette,
+    cx: &mut Context<NotoShell>,
+) -> AnyElement {
+    let badge = if let Some(meta) = shell.pcloud_meta.as_ref() {
+        let reg = if meta.location_id == 2 {
+            strings.pcloud_region_eu
+        } else {
+            strings.pcloud_region_us
+        };
+        tinted_badge(reg, p.success(), p)
+    } else {
+        pill_chip(strings.pcloud_disconnected_badge, p)
+    };
+    let inner = if let Some(meta) = shell.pcloud_meta.as_ref() {
+        render_pcloud_connected_body(
+            meta,
+            shell.sync_state == SyncRunState::Syncing,
+            strings,
+            p,
+            cx,
+        )
+    } else {
+        render_pcloud_disconnected_body(shell, strings, p, cx)
+    };
+    tauri_section_card(strings.tasks_pcloud_section, "", Some(badge), inner, p)
+}
+
+fn render_gtasks_connected_body(
+    shell: &NotoShell,
+    strings: &DesktopStrings,
+    p: NotoPalette,
+    cx: &mut Context<NotoShell>,
+) -> AnyElement {
+    let is_vi = shell.locale == LocaleMode::Vi;
+    let show_signout = shell.prefs.cloud_sync_provider == CloudSyncProvider::PCloud;
+    let mut body = div().flex().flex_col().child(render_toggle_row(
+        "tasks-gtasks-toggle",
+        if is_vi {
+            "Bật đồng bộ 2 chiều Google Tasks"
+        } else {
+            "Enable 2-way Google Tasks Sync"
+        },
+        if is_vi {
+            "Hoạt động độc lập dù bạn lưu dữ liệu chính trên Google Drive hay pCloud"
+        } else {
+            "Runs independently regardless of whether primary storage is Google Drive or pCloud"
+        },
+        shell.google_tasks_config.is_enabled,
+        p,
+        |this, _, inner_cx| this.toggle_google_tasks_enabled(inner_cx),
+        cx,
+    ));
+    if shell.google_tasks_config.is_enabled {
         body = body.child(
             div()
                 .p(px(16.))
@@ -1443,19 +1571,6 @@ fn render_sync_gtasks_subtab(
                 .flex()
                 .flex_wrap()
                 .gap(px(8.))
-                .child(action_btn(
-                    "tasks-gtasks-toggle",
-                    if shell.google_tasks_config.is_enabled {
-                        strings.sync_gtasks_toggle_on
-                    } else {
-                        strings.sync_gtasks_toggle_off
-                    },
-                    shell.google_tasks_config.is_enabled,
-                    false,
-                    p,
-                    |this, _, inner_cx| this.toggle_google_tasks_enabled(inner_cx),
-                    cx,
-                ))
                 .child(action_btn(
                     "tasks-gtasks-refresh",
                     strings.sync_refresh_lists,
@@ -1474,26 +1589,87 @@ fn render_sync_gtasks_subtab(
                     |this, _, inner_cx| this.trigger_force_full_google_tasks_sync(inner_cx),
                     cx,
                 ))
-                .child(action_btn(
-                    "tasks-google-signout",
-                    strings.auth_sign_out,
-                    false,
-                    true,
-                    p,
-                    |this, _, inner_cx| this.sign_out_google_tasks(inner_cx),
-                    cx,
-                )),
+                .when(show_signout, |el| {
+                    el.child(action_btn(
+                        "tasks-google-signout",
+                        strings.auth_sign_out,
+                        false,
+                        true,
+                        p,
+                        |this, _, inner_cx| this.sign_out_google_tasks(inner_cx),
+                        cx,
+                    ))
+                }),
         );
         for m in &shell.google_tasks_config.mappings {
             body = body.child(render_gtasks_mapping_row(shell, m, strings, p, cx));
         }
+    } else if show_signout {
+        body = body.child(div().p(px(16.)).child(action_btn(
+            "tasks-google-signout",
+            strings.auth_sign_out,
+            false,
+            true,
+            p,
+            |this, _, inner_cx| this.sign_out_google_tasks(inner_cx),
+            cx,
+        )));
+    }
+    body.into_any_element()
+}
+
+fn render_sync_gtasks_card(
+    shell: &NotoShell,
+    strings: &DesktopStrings,
+    p: NotoPalette,
+    cx: &mut Context<NotoShell>,
+) -> AnyElement {
+    let is_vi = shell.locale == LocaleMode::Vi;
+    let signed_in = shell
+        .active_account
+        .as_ref()
+        .is_some_and(|a| a.google_sub != LOCAL_PROFILE_SUB);
+    let badge = if signed_in {
+        tinted_badge(
+            shell
+                .active_account
+                .as_ref()
+                .map_or("", |a| a.email.as_str())
+                .to_string(),
+            p.info(),
+            p,
+        )
     } else {
-        body = body.child(
-            div()
-                .p(px(16.))
-                .flex()
-                .gap(px(8.))
-                .child(action_btn(
+        pill_chip(strings.pcloud_disconnected_badge, p)
+    };
+
+    let body = if signed_in {
+        render_gtasks_connected_body(shell, strings, p, cx)
+    } else {
+        let missing_client = shell.client_config.is_none();
+        div()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .text_size(px(FS_SM))
+                    .text_color(if missing_client {
+                        p.warning()
+                    } else {
+                        p.muted_fg
+                    })
+                    .child(if missing_client {
+                        strings.auth_missing_client_id
+                    } else if is_vi {
+                        "Cầu nối API độc lập đồng bộ công việc với Google Tasks / Google Calendar trên tài khoản của bạn."
+                    } else {
+                        "Optional API bridge to sync tasks with Google Tasks / Google Calendar on your own account."
+                    }),
+            )
+            .when(!missing_client, |el| {
+                el.child(action_btn(
                     "tasks-google-signin",
                     if shell.google_connecting {
                         strings.auth_waiting_browser
@@ -1506,31 +1682,11 @@ fn render_sync_gtasks_subtab(
                     |this, _, inner_cx| this.start_google_tasks_sign_in(inner_cx),
                     cx,
                 ))
-                .child(action_btn(
-                    "tasks-toggle-byo-oauth",
-                    strings.oauth_custom_heading,
-                    false,
-                    false,
-                    p,
-                    |this, _, inner_cx| {
-                        this.show_byo_oauth_form = !this.show_byo_oauth_form;
-                        inner_cx.notify();
-                    },
-                    cx,
-                )),
-        );
-    }
-    if shell.show_byo_oauth_form {
-        body = body.child(render_byo_oauth_form(shell, strings, p, cx));
-    }
+            })
+            .into_any_element()
+    };
 
-    tauri_section_card(
-        strings.tasks_gtasks_section,
-        "",
-        Some(badge),
-        body.into_any_element(),
-        p,
-    )
+    tauri_section_card(strings.tasks_gtasks_section, "", Some(badge), body, p)
 }
 
 fn render_sync_local_subtab(
@@ -1643,31 +1799,20 @@ fn render_sync_tab(
         .p(px(3.))
         .child(
             arke_segment_item(
-                "sync-st-pcloud",
+                "sync-st-cloud",
                 Some("icons/cloud.svg"),
-                "pCloud",
-                cur == SettingsSyncSubTab::PCloud,
+                if is_vi {
+                    "Đám mây & Google Tasks"
+                } else {
+                    "Cloud & Google Tasks"
+                },
+                cur == SettingsSyncSubTab::Cloud,
                 p,
             )
             .flex_1()
             .h(px(32.))
             .on_click(cx.listener(|this, _, _, inner_cx| {
-                this.settings_sync_subtab = SettingsSyncSubTab::PCloud;
-                inner_cx.notify();
-            })),
-        )
-        .child(
-            arke_segment_item(
-                "sync-st-gtasks",
-                Some("icons/square-check.svg"),
-                "Google Tasks",
-                cur == SettingsSyncSubTab::GoogleTasks,
-                p,
-            )
-            .flex_1()
-            .h(px(32.))
-            .on_click(cx.listener(|this, _, _, inner_cx| {
-                this.settings_sync_subtab = SettingsSyncSubTab::GoogleTasks;
+                this.settings_sync_subtab = SettingsSyncSubTab::Cloud;
                 inner_cx.notify();
             })),
         )
@@ -1692,8 +1837,20 @@ fn render_sync_tab(
         );
 
     let panel = match cur {
-        SettingsSyncSubTab::PCloud => render_sync_pcloud_subtab(shell, strings, p, cx),
-        SettingsSyncSubTab::GoogleTasks => render_sync_gtasks_subtab(shell, strings, p, cx),
+        SettingsSyncSubTab::Cloud => {
+            let storage_card = match shell.prefs.cloud_sync_provider {
+                CloudSyncProvider::GoogleDrive => render_sync_gdrive_card(shell, strings, p, cx),
+                CloudSyncProvider::PCloud => render_sync_pcloud_card(shell, strings, p, cx),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(render_cloud_provider_card(shell, strings, p, cx))
+                .child(storage_card)
+                .child(render_sync_gtasks_card(shell, strings, p, cx))
+                .into_any_element()
+        }
         SettingsSyncSubTab::LocalFolder => render_sync_local_subtab(shell, strings, p, cx),
     };
 

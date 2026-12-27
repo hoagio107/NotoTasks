@@ -262,6 +262,37 @@ fn pcloud_and_google_oauth_state_csrf_verification_is_enforced() -> TestResult {
     auth.disconnect_pcloud()?;
     assert!(auth.get_pcloud_account().is_none());
 
+    // Google PKCE includes both drive.file (Google Drive storage) and tasks (optional API bridge)
+    let g_start = auth.begin_google_tasks_pkce(
+        "g-cid".to_string(),
+        "nototasks://google-callback".to_string(),
+    )?;
+    assert!(g_start.authorize_url.contains("drive.file"));
+    assert!(g_start.authorize_url.contains("auth%2Ftasks"));
+
+    // Cloud storage provider defaults to PCloud and persists switches to GoogleDrive
+    assert_eq!(
+        auth.get_cloud_provider(),
+        crate::dto_auth::MobileCloudProvider::PCloud
+    );
+    assert_eq!(
+        auth.set_cloud_provider(crate::dto_auth::MobileCloudProvider::GoogleDrive)?,
+        crate::dto_auth::MobileCloudProvider::GoogleDrive
+    );
+    let auth_reloaded = MobileAuthEngine::new(
+        tmp.path().join("data").to_string_lossy().to_string(),
+        tmp.path().join("vault").to_string_lossy().to_string(),
+        Box::new(InMemoryKeystore::new()),
+    )?;
+    assert_eq!(
+        auth_reloaded.get_cloud_provider(),
+        crate::dto_auth::MobileCloudProvider::GoogleDrive
+    );
+    assert_eq!(
+        auth_reloaded.set_cloud_provider(crate::dto_auth::MobileCloudProvider::PCloud)?,
+        crate::dto_auth::MobileCloudProvider::PCloud
+    );
+
     // Google Tasks PKCE rejects empty expected_state
     let g_err = auth.complete_google_tasks_pkce(
         "g-cid".to_string(),
@@ -459,5 +490,322 @@ fn tasks_mobile_soft_delete_trash_and_restore_work() -> TestResult {
     assert_eq!(tasks.soft_delete_task(trash_target, false)?, 1);
     assert_eq!(tasks.empty_trash()?, 1);
     assert!(tasks.list_trashed_tasks("vi".to_string()).is_empty());
+    Ok(())
+}
+
+struct MockGoogleDriveState {
+    legacy_data_json: Option<String>,
+    drive_data_json: Option<String>,
+    uploaded_nototasks_count: usize,
+    gtasks_hits: std::sync::atomic::AtomicUsize,
+    next_gtask_id: usize,
+}
+
+fn read_http_request(stream: &mut std::net::TcpStream) -> Option<(String, String)> {
+    let mut buf = Vec::new();
+    let mut tmp = [0_u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let content_len = head
+        .lines()
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length")
+                .then(|| v.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while buf.len() < header_end + content_len {
+        let n = stream.read(&mut tmp).ok()?;
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let body = String::from_utf8_lossy(&buf[header_end..(header_end + content_len).min(buf.len())])
+        .to_string();
+    Some((head, body))
+}
+
+fn extract_uploaded_json(body: &str) -> String {
+    if !body.contains("--notoplus_boundary_") {
+        return body.to_string();
+    }
+    body.split("\r\n\r\n")
+        .find(|chunk| chunk.contains("\"tasks\""))
+        .map_or_else(
+            || body.to_string(),
+            |chunk| {
+                chunk
+                    .split("\r\n--notoplus_boundary_")
+                    .next()
+                    .unwrap_or(chunk)
+                    .to_string()
+            },
+        )
+}
+
+fn route_mock_google_request(
+    state: &Arc<Mutex<MockGoogleDriveState>>,
+    head: &str,
+    body: &str,
+) -> (&'static str, String) {
+    let mut parts = head.lines().next().unwrap_or("").split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path_q = parts.next().unwrap_or("/");
+
+    if method == "POST" && path_q == "/token" {
+        return (
+            "200 OK",
+            r#"{"access_token":"mob-drive-tok","refresh_token":"mob-ref","expires_in":3600,"token_type":"Bearer"}"#
+                .to_string(),
+        );
+    }
+    if method == "GET" && path_q == "/userinfo" {
+        return (
+            "200 OK",
+            r#"{"sub":"sub-mob-1","email":"mobile@drive.test","name":"Mobile User"}"#.to_string(),
+        );
+    }
+    if path_q.starts_with("/drive/v3/files") && method == "GET" {
+        let g = state.lock();
+        if path_q.contains("alt=media") {
+            let payload = if path_q.contains("drive-nototasks-id") {
+                g.drive_data_json.clone()
+            } else {
+                g.legacy_data_json.clone()
+            };
+            drop(g);
+            return ("200 OK", payload.unwrap_or_else(|| "{}".to_string()));
+        }
+        if path_q.contains("nototasks_data.json") && g.drive_data_json.is_some() {
+            drop(g);
+            return (
+                "200 OK",
+                r#"{"files":[{"id":"drive-nototasks-id","name":"nototasks_data.json"}]}"#
+                    .to_string(),
+            );
+        }
+        if path_q.contains("notoplus_data.json") && g.legacy_data_json.is_some() {
+            drop(g);
+            return (
+                "200 OK",
+                r#"{"files":[{"id":"drive-legacy-id","name":"notoplus_data.json"}]}"#.to_string(),
+            );
+        }
+        drop(g);
+        return ("200 OK", r#"{"files":[]}"#.to_string());
+    }
+    if path_q.starts_with("/upload/drive/v3/files") {
+        let extracted = extract_uploaded_json(body);
+        let mut g = state.lock();
+        if body.contains("nototasks_data.json") || path_q.contains("drive-nototasks-id") {
+            g.uploaded_nototasks_count += 1;
+            g.drive_data_json = Some(extracted);
+        }
+        drop(g);
+        return ("200 OK", r#"{"id":"drive-nototasks-id"}"#.to_string());
+    }
+    if path_q.starts_with("/tasks/v1/") {
+        let g = state.lock();
+        g.gtasks_hits
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        drop(g);
+        if method == "GET" && path_q.starts_with("/tasks/v1/lists/gt-list-1/tasks") {
+            return (
+                "200 OK",
+                r#"{"items":[{"id":"gt-remote-1","title":"From Google Tasks","status":"needsAction","updated":"2026-12-27T10:00:00.000Z"}]}"#
+                    .to_string(),
+            );
+        }
+        if method == "POST" || method == "PATCH" {
+            let assigned_num = {
+                let mut g = state.lock();
+                g.next_gtask_id += 1;
+                g.next_gtask_id
+            };
+            let assigned = format!("gt-pushed-{assigned_num}");
+            let title = serde_json::from_str::<serde_json::Value>(body)
+                .ok()
+                .and_then(|v| v.get("title").and_then(|t| t.as_str()).map(str::to_string))
+                .unwrap_or_else(|| "Pushed".to_string());
+            return (
+                "200 OK",
+                serde_json::json!({
+                    "id": assigned,
+                    "title": title,
+                    "status": "needsAction",
+                    "updated": "2026-12-27T10:01:00.000Z"
+                })
+                .to_string(),
+            );
+        }
+    }
+    ("404 Not Found", "{}".to_string())
+}
+
+fn spawn_mock_google_http(
+    state: Arc<Mutex<MockGoogleDriveState>>,
+) -> std::io::Result<(
+    std::net::SocketAddr,
+    Arc<std::sync::atomic::AtomicBool>,
+    std::thread::JoinHandle<()>,
+)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        while !stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            if stop_bg.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            if let Some((head, body)) = read_http_request(&mut stream) {
+                let (status, resp_body) = route_mock_google_request(&state, &head, &body);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        }
+    });
+    Ok((addr, stop, handle))
+}
+
+#[test]
+fn mobile_google_drive_sync_uses_nototasks_data_json_and_respects_independent_gtasks_toggle()
+-> TestResult {
+    use crate::dto_auth::MobileCloudProvider;
+    use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
+    use notoplus_sync::ManualSyncEndpoints;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let vault_dir = tmp.path().join("vault");
+    let auth = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        vault_dir.to_string_lossy().to_string(),
+        Box::new(InMemoryKeystore::new()),
+    )?);
+
+    let legacy_snap = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 1_760_000_000_000,
+        tasks: vec![TaskRecord {
+            id: "drive-legacy-task".to_string(),
+            title: "Legacy Drive Task".to_string(),
+            created_at: 1_760_000_000_000,
+            updated_at: 1_760_000_000_000,
+            ..TaskRecord::default()
+        }],
+        ..TasksFileSnapshot::default()
+    };
+    let mock_state = Arc::new(Mutex::new(MockGoogleDriveState {
+        legacy_data_json: Some(serde_json::to_string(&legacy_snap)?),
+        drive_data_json: None,
+        uploaded_nototasks_count: 0,
+        gtasks_hits: AtomicUsize::new(0),
+        next_gtask_id: 0,
+    }));
+    let (addr, stop, server_handle) = spawn_mock_google_http(Arc::clone(&mock_state))?;
+    let endpoints = ManualSyncEndpoints::from_mock_origin(&format!("http://{addr}"));
+
+    // 1. Choose Google Drive storage mode and sign in with Google PKCE.
+    assert_eq!(
+        auth.set_cloud_provider(MobileCloudProvider::GoogleDrive)?,
+        MobileCloudProvider::GoogleDrive
+    );
+    let pkce = auth.begin_google_tasks_pkce(
+        "mob-client-id".to_string(),
+        "nototasks://google-callback".to_string(),
+    )?;
+    let cb = format!(
+        "nototasks://google-callback?code=auth-code-1&state={}",
+        pkce.state
+    );
+    let acct = auth.complete_google_tasks_pkce_with_endpoints(
+        "mob-client-id",
+        "nototasks://google-callback",
+        &cb,
+        &pkce.code_verifier,
+        &pkce.state,
+        &endpoints.oauth,
+    )?;
+    assert_eq!(acct.email, "mobile@drive.test");
+    // Google Tasks toggle MUST stay OFF independently when signing into Google Drive mode.
+    assert!(!auth.get_google_tasks_config().is_enabled);
+
+    let tasks = TasksMobileEngine::new(vault_dir.to_string_lossy().to_string(), Arc::clone(&auth))?;
+    let _local_id = tasks.create_task(TaskCreateInputDto {
+        title: "Local Mobile Task".to_string(),
+        description: None,
+        scheduled_date_ms: None,
+        due_date_ms: None,
+        has_time: false,
+        duration_minutes: None,
+        priority: MobilePriority::None,
+        project_id: None,
+        section_id: None,
+        tags: Vec::new(),
+        repeat_config_json: None,
+        reminders: Vec::new(),
+    })?;
+
+    // 2. First sync: migrates legacy Drive `notoplus_data.json` -> `nototasks_data.json` with ZERO Google Tasks calls.
+    let rep1 = tasks.sync_tasks_now_inner(false, &endpoints)?;
+    assert_eq!(rep1.pulled_tasks, 1);
+    assert_eq!(rep1.google_tasks_pulled, 0);
+    assert_eq!(rep1.google_tasks_pushed, 0);
+    {
+        let (hits, uploads, uploaded) = {
+            let g = mock_state.lock();
+            (
+                g.gtasks_hits.load(Ordering::SeqCst),
+                g.uploaded_nototasks_count,
+                g.drive_data_json.clone(),
+            )
+        };
+        assert_eq!(hits, 0);
+        assert_eq!(uploads, 1);
+        let uploaded = uploaded.ok_or("Expected nototasks_data.json uploaded")?;
+        assert!(uploaded.contains("Legacy Drive Task"));
+        assert!(uploaded.contains("Local Mobile Task"));
+    }
+
+    // 3. Enable Google Tasks independently + enable list mapping -> second sync MUST pull Google Task.
+    assert!(auth.set_google_tasks_enabled(true)?.is_enabled);
+    auth.update_google_task_mapping("gt-list-1".to_string(), true, false, None)?;
+    let rep2 = tasks.sync_tasks_now_inner(true, &endpoints)?;
+    assert_eq!(rep2.google_tasks_pulled, 1);
+    {
+        let (hits, uploaded) = {
+            let g = mock_state.lock();
+            (
+                g.gtasks_hits.load(Ordering::SeqCst),
+                g.drive_data_json.clone(),
+            )
+        };
+        assert!(hits > 0);
+        let uploaded = uploaded.ok_or("Expected updated nototasks_data.json")?;
+        assert!(uploaded.contains("From Google Tasks"));
+    }
+
+    stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(addr);
+    let _ = server_handle.join();
     Ok(())
 }

@@ -911,6 +911,10 @@ internal open class UniffiVTableCallbackInterfaceAndroidSecretBridge(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -948,6 +952,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_googl
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_pcloud(
 ): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_cloud_provider(
+): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_google_account(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_google_tasks_config(
@@ -955,6 +961,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_google_tasks
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_pcloud_account(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_refresh_google_task_lists(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_set_cloud_provider(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_set_google_tasks_enabled(
 ): Short
@@ -1160,6 +1168,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_disconnect_google_task
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_disconnect_pcloud(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_cloud_provider(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_google_account(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_google_tasks_config(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1167,6 +1177,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_google_tasks_confi
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_pcloud_account(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_refresh_google_task_lists(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_set_cloud_provider(`ptr`: Pointer,`provider`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_set_google_tasks_enabled(`ptr`: Pointer,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1453,7 +1465,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_func_solar_ms_to_lunar_ymd() != 24154.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_begin_google_tasks_pkce() != 32037.toShort()) {
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_begin_google_tasks_pkce() != 6422.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_begin_pcloud_auth() != 52649.toShort()) {
@@ -1471,6 +1483,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_pcloud() != 63345.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_cloud_provider() != 40710.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_google_account() != 61856.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1481,6 +1496,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_refresh_google_task_lists() != 11869.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_set_cloud_provider() != 35633.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_set_google_tasks_enabled() != 11093.toShort()) {
@@ -1639,7 +1657,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_split_recurring_occurrence() != 4352.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_sync_tasks_now() != 38065.toShort()) {
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_sync_tasks_now() != 42610.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_toggle_archive_habit() != 43923.toShort()) {
@@ -2181,7 +2199,7 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 public interface MobileAuthEngineInterface {
     
     /**
-     * Starts optional Google Tasks-only `OAuth2` PKCE flow (no Google Drive scope).
+     * Starts Google `OAuth2` PKCE flow (`drive.file` for own-file Drive backup + optional `tasks` API).
      *
      * # Errors
      * Returns `MobileError::Auth` if `client_id` is blank or URL fails.
@@ -2228,6 +2246,11 @@ public interface MobileAuthEngineInterface {
      */
     fun `disconnectPcloud`()
     
+    /**
+     * Returns the user's selected primary cloud storage provider (`GoogleDrive` or `PCloud`).
+     */
+    fun `getCloudProvider`(): MobileCloudProvider
+    
     fun `getGoogleAccount`(): GoogleAccountDto?
     
     fun `getGoogleTasksConfig`(): GoogleTasksConfigDto
@@ -2241,6 +2264,14 @@ public interface MobileAuthEngineInterface {
      * Returns `MobileError::Auth` or `MobileError::Sync` if unauthenticated or HTTP fails.
      */
     fun `refreshGoogleTaskLists`(): GoogleTasksConfigDto
+    
+    /**
+     * Persists the user's primary cloud storage provider (`GoogleDrive` or `PCloud`).
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if writing the preference file fails.
+     */
+    fun `setCloudProvider`(`provider`: MobileCloudProvider): MobileCloudProvider
     
     /**
      * Enables or pauses Google Tasks sync without signing out the account.
@@ -2358,7 +2389,7 @@ open class MobileAuthEngine: Disposable, AutoCloseable, MobileAuthEngineInterfac
 
     
     /**
-     * Starts optional Google Tasks-only `OAuth2` PKCE flow (no Google Drive scope).
+     * Starts Google `OAuth2` PKCE flow (`drive.file` for own-file Drive backup + optional `tasks` API).
      *
      * # Errors
      * Returns `MobileError::Auth` if `client_id` is blank or URL fails.
@@ -2468,6 +2499,21 @@ open class MobileAuthEngine: Disposable, AutoCloseable, MobileAuthEngineInterfac
     
     
 
+    
+    /**
+     * Returns the user's selected primary cloud storage provider (`GoogleDrive` or `PCloud`).
+     */override fun `getCloudProvider`(): MobileCloudProvider {
+            return FfiConverterTypeMobileCloudProvider.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_cloud_provider(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
     override fun `getGoogleAccount`(): GoogleAccountDto? {
             return FfiConverterOptionalTypeGoogleAccountDto.lift(
     callWithPointer {
@@ -2517,6 +2563,25 @@ open class MobileAuthEngine: Disposable, AutoCloseable, MobileAuthEngineInterfac
     uniffiRustCallWithError(MobileException) { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_refresh_google_task_lists(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Persists the user's primary cloud storage provider (`GoogleDrive` or `PCloud`).
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if writing the preference file fails.
+     */
+    @Throws(MobileException::class)override fun `setCloudProvider`(`provider`: MobileCloudProvider): MobileCloudProvider {
+            return FfiConverterTypeMobileCloudProvider.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_set_cloud_provider(
+        it, FfiConverterTypeMobileCloudProvider.lower(`provider`),_status)
 }
     }
     )
@@ -3001,7 +3066,8 @@ public interface TasksMobileEngineInterface {
     fun `splitRecurringOccurrence`(`taskId`: kotlin.String): kotlin.String?
     
     /**
-     * Runs two-way sync via pCloud (`/tasks/notoplus_data.json`) and optional Google Tasks.
+     * Runs two-way sync using the active primary storage provider (`GoogleDrive` or `PCloud`,
+     * storing `nototasks_data.json`) plus optional two-way Google Tasks API reconciliation.
      *
      * # Errors
      * Returns `MobileError::Auth` or `MobileError::Sync`.
@@ -4004,7 +4070,8 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
 
     
     /**
-     * Runs two-way sync via pCloud (`/tasks/notoplus_data.json`) and optional Google Tasks.
+     * Runs two-way sync using the active primary storage provider (`GoogleDrive` or `PCloud`,
+     * storing `nototasks_data.json`) plus optional two-way Google Tasks API reconciliation.
      *
      * # Errors
      * Returns `MobileError::Auth` or `MobileError::Sync`.
@@ -6285,6 +6352,36 @@ public object FfiConverterTypeWidgetDashboardDto: FfiConverterRustBuffer<WidgetD
             FfiConverterSequenceTypeTaskRowDto.write(value.`items`, buf)
     }
 }
+
+
+
+
+enum class MobileCloudProvider {
+    
+    P_CLOUD,
+    GOOGLE_DRIVE;
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileCloudProvider: FfiConverterRustBuffer<MobileCloudProvider> {
+    override fun read(buf: ByteBuffer) = try {
+        MobileCloudProvider.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: MobileCloudProvider) = 4UL
+
+    override fun write(value: MobileCloudProvider, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
 
 
 

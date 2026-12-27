@@ -286,4 +286,5 @@ internal fun buildEnStrings(): NotoStrings = NotoStrings(
     parityStrings = buildEnParityStrings(),
     advancedStrings = buildEnAdvancedStrings(),
     pomodoroStrings = buildEnPomodoroStrings(),
+    cloudStrings = buildEnCloudStrings(),
 )

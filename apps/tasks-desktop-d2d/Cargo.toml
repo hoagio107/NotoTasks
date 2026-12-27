@@ -1,0 +1,33 @@
+[package]
+name = "nototasks-d2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "NotoTasks Desktop powered by clean-room MIT Direct2D + DirectComposition frosted-glass UI"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+chrono = { workspace = true }
+env_logger = { workspace = true }
+log = { workspace = true }
+muda = { workspace = true }
+notoplus-auth = { path = "../../crates/notoplus-auth" }
+notoplus-d2d = { path = "../../crates/notoplus-d2d" }
+notoplus-domain = { path = "../../crates/notoplus-domain" }
+notoplus-platform = { path = "../../crates/notoplus-platform" }
+notoplus-storage = { path = "../../crates/notoplus-storage" }
+notoplus-sync = { path = "../../crates/notoplus-sync" }
+parking_lot = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tray-icon = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"

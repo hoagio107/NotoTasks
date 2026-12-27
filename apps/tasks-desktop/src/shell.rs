@@ -159,9 +159,6 @@ pub(crate) struct NotoShell {
     pub(crate) pcloud_cancel_flag: Option<Arc<AtomicBool>>,
     pub(crate) google_connecting: bool,
     pub(crate) oauth_cancel_flag: Option<Arc<AtomicBool>>,
-    pub(crate) show_byo_oauth_form: bool,
-    pub(crate) oauth_client_id_input: Entity<InputState>,
-    pub(crate) oauth_secret_input: Entity<InputState>,
     pub(crate) gtasks_scope_required: bool,
     pub(crate) auto_sync: AutoSyncRuntimeState,
     pub(crate) desktop_tray: Option<DesktopTrayController>,
@@ -380,12 +377,7 @@ fn create_auth_inputs(
     strings: &notoplus_domain::i18n::DesktopStrings,
     window: &mut Window,
     cx: &mut Context<NotoShell>,
-) -> (
-    Entity<InputState>,
-    Entity<InputState>,
-    Entity<InputState>,
-    Entity<InputState>,
-) {
+) -> (Entity<InputState>, Entity<InputState>) {
     let pcloud_client_id_input = cx.new(|c| {
         let mut st = InputState::new(window, c).placeholder(strings.pcloud_client_id_ph);
         if !saved_pcloud_cid.is_empty() {
@@ -395,19 +387,7 @@ fn create_auth_inputs(
     });
     let pcloud_callback_input =
         cx.new(|c| InputState::new(window, c).placeholder(strings.pcloud_paste_url_ph));
-    let oauth_client_id_input =
-        cx.new(|c| InputState::new(window, c).placeholder(strings.oauth_client_id_ph));
-    let oauth_secret_input = cx.new(|c| {
-        InputState::new(window, c)
-            .placeholder(strings.oauth_secret_ph)
-            .masked(true)
-    });
-    (
-        pcloud_client_id_input,
-        pcloud_callback_input,
-        oauth_client_id_input,
-        oauth_secret_input,
-    )
+    (pcloud_client_id_input, pcloud_callback_input)
 }
 
 fn create_update_repo_input(
@@ -464,12 +444,8 @@ impl NotoShell {
             load_pcloud_client_id(&pcloud_dir).unwrap_or_default()
         };
 
-        let (
-            pcloud_client_id_input,
-            pcloud_callback_input,
-            oauth_client_id_input,
-            oauth_secret_input,
-        ) = create_auth_inputs(saved_pcloud_cid, strings, window, cx);
+        let (pcloud_client_id_input, pcloud_callback_input) =
+            create_auth_inputs(saved_pcloud_cid, strings, window, cx);
 
         let mut tasks_ui = TasksUiState::new(window, cx, strings);
         tasks_ui.sync_from_task_view_prefs(&prefs.task_view_prefs);
@@ -506,7 +482,7 @@ impl NotoShell {
             notifications_filter_tab: NotificationsFilterTab::All,
             settings_modal_open: false,
             settings_tab: TasksSettingsTab::General,
-            settings_sync_subtab: SettingsSyncSubTab::PCloud,
+            settings_sync_subtab: SettingsSyncSubTab::Cloud,
             settings_draft_snapshot: None,
             pending_external_prefs: None,
             known_disk_prefs: Box::new(prefs.clone()),
@@ -529,9 +505,6 @@ impl NotoShell {
             pcloud_cancel_flag: None,
             google_connecting: false,
             oauth_cancel_flag: None,
-            show_byo_oauth_form: false,
-            oauth_client_id_input,
-            oauth_secret_input,
             gtasks_scope_required: false,
             auto_sync: AutoSyncRuntimeState::default(),
             desktop_tray,

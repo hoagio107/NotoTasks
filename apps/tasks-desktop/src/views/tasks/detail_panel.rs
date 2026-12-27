@@ -99,7 +99,9 @@ fn render_subtask_title_or_editor(
                 div()
                     .flex_1()
                     .min_w(px(0.))
-                    .child(Input::new(&shell.tasks_ui.editing_subtask_input)),
+                    .text_size(px(FS_SM))
+                    .text_color(p.body_fg())
+                    .child(Input::new(&shell.tasks_ui.editing_subtask_input).appearance(false)),
             )
             .child(
                 arke_primary_btn(SharedString::from(format!("dp-sub-save-{idx}")), p)
@@ -319,7 +321,11 @@ fn render_subtasks_section(
                     .child(
                         div()
                             .flex_1()
-                            .child(Input::new(&shell.tasks_ui.nested_subtask_input)),
+                            .text_size(px(FS_SM))
+                            .text_color(p.body_fg())
+                            .child(
+                                Input::new(&shell.tasks_ui.nested_subtask_input).appearance(false),
+                            ),
                     )
                     .child(
                         arke_standard_btn(
@@ -348,7 +354,9 @@ fn render_subtasks_section(
             .child(
                 div()
                     .flex_1()
-                    .child(Input::new(&shell.tasks_ui.detail_subtask_input)),
+                    .text_size(px(FS_SM))
+                    .text_color(p.body_fg())
+                    .child(Input::new(&shell.tasks_ui.detail_subtask_input).appearance(false)),
             )
             .child(
                 arke_standard_btn("dp-add-sub", false, p)

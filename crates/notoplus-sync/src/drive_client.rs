@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use url::Url;
 
-pub const DRIVE_DATA_FILE_NAME: &str = "notoplus_data.json";
+pub const DRIVE_DATA_FILE_NAME: &str = "nototasks_data.json";
+pub const LEGACY_DATA_FILE_NAME: &str = "notoplus_data.json";
 pub const DRIVE_VAULT_MANIFEST_NAME: &str = "notoplus_vault_manifest.json";
 const DEFAULT_DRIVE_API_BASE: &str = "https://www.googleapis.com/drive/v3";
 const DEFAULT_DRIVE_UPLOAD_BASE: &str = "https://www.googleapis.com/upload/drive/v3";
@@ -284,14 +285,23 @@ impl DriveClient {
         }))
     }
 
-    /// Pulls and parses `notoplus_data.json` from Google Drive, returning `None` if absent.
+    /// Pulls and parses `nototasks_data.json` from Google Drive, falling back to legacy
+    /// `notoplus_data.json` on first pull if `nototasks_data.json` does not exist yet.
+    /// Returns `(snapshot, migrated_from_legacy)`.
     ///
     /// # Errors
     /// Returns `SyncError` on HTTP, auth, or malformed JSON payload failures.
-    pub async fn pull_tasks_snapshot(&self) -> SyncResult<Option<TasksFileSnapshot>> {
-        let Some(meta) = self.find_file(DRIVE_DATA_FILE_NAME).await? else {
-            return Ok(None);
-        };
+    pub async fn pull_tasks_snapshot_with_origin(
+        &self,
+    ) -> SyncResult<(Option<TasksFileSnapshot>, bool)> {
+        let (meta, migrated_from_legacy) =
+            if let Some(found) = self.find_file(DRIVE_DATA_FILE_NAME).await? {
+                (found, false)
+            } else if let Some(legacy) = self.find_file(LEGACY_DATA_FILE_NAME).await? {
+                (legacy, true)
+            } else {
+                return Ok((None, false));
+            };
         let mut url = append_path_segments(&self.endpoints.api_base, &["files", &meta.id])?;
         url.query_pairs_mut().append_pair("alt", "media");
         let res = self
@@ -300,26 +310,37 @@ impl DriveClient {
         let raw = res.text().await?;
         let snap: TasksFileSnapshot =
             serde_json::from_str(&raw).map_err(|source| SyncError::Json {
-                context: "drive notoplus_data.json",
+                context: "drive nototasks_data.json",
                 source,
             })?;
-        Ok(Some(snap))
+        Ok((Some(snap), migrated_from_legacy))
     }
 
-    /// Uploads `notoplus_data.json` to Google Drive via multipart create (`POST`) or media patch (`PATCH`).
+    /// Pulls and parses `nototasks_data.json` from Google Drive (falling back to legacy
+    /// `notoplus_data.json` when absent), returning `None` if neither file exists.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on HTTP, auth, or malformed JSON payload failures.
+    pub async fn pull_tasks_snapshot(&self) -> SyncResult<Option<TasksFileSnapshot>> {
+        self.pull_tasks_snapshot_with_origin()
+            .await
+            .map(|(snap, _)| snap)
+    }
+
+    /// Uploads `nototasks_data.json` to Google Drive via multipart create (`POST`) or media patch (`PATCH`).
     ///
     /// # Errors
     /// Returns `SyncError` on serialization, auth, or Drive upload errors.
     pub async fn push_tasks_snapshot(&self, snapshot: &TasksFileSnapshot) -> SyncResult<()> {
         let json_body = serde_json::to_string(snapshot).map_err(|source| SyncError::Json {
-            context: "serialize notoplus_data.json",
+            context: "serialize nototasks_data.json",
             source,
         })?;
         self.upsert_json_file(DRIVE_DATA_FILE_NAME, &json_body)
             .await
     }
 
-    /// Pushes the independent `notoplus_vault_manifest.json` file without altering `notoplus_data.json`.
+    /// Pushes the independent `notoplus_vault_manifest.json` file without altering `nototasks_data.json`.
     ///
     /// # Errors
     /// Returns `SyncError` on serialization or Drive upload failures.

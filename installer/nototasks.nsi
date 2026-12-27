@@ -9,6 +9,7 @@
 
 !define APP_NAME "NotoTasks"
 !define TASKS_EXE "notoplus-tasks.exe"
+!define TASKS_D2D_EXE "nototasks-d2d.exe"
 !define WIDGET_EXE "notoplus-widget.exe"
 !define DAEMON_EXE "notoplus-reminder-daemon.exe"
 !define STAGE_DIR "..\dist\nototasks-rust-win64"
@@ -28,7 +29,7 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\${TASKS_EXE}"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${TASKS_D2D_EXE}"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -40,15 +41,17 @@ SetCompressor /SOLID lzma
 Section "NotoTasks Core" SecCore
   SetOutPath "$INSTDIR"
   File "${STAGE_DIR}\${TASKS_EXE}"
+  File "${STAGE_DIR}\${TASKS_D2D_EXE}"
   File "${STAGE_DIR}\${WIDGET_EXE}"
   File "${STAGE_DIR}\${DAEMON_EXE}"
   File "${STAGE_DIR}\icon.ico"
   File "${STAGE_DIR}\README.txt"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${TASKS_EXE}" "" "$INSTDIR\icon.ico"
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${TASKS_D2D_EXE}" "" "$INSTDIR\icon.ico"
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME} (Classic GPUI).lnk" "$INSTDIR\${TASKS_EXE}" "" "$INSTDIR\icon.ico"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\NotoTasks Widget.lnk" "$INSTDIR\${WIDGET_EXE}" "" "$INSTDIR\icon.ico"
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${TASKS_EXE}" "" "$INSTDIR\icon.ico"
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${TASKS_D2D_EXE}" "" "$INSTDIR\icon.ico"
 
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UNINSTALL_REG_KEY}" "DisplayName" "${APP_NAME} (Pure Rust)"
@@ -66,6 +69,7 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
   Delete "$INSTDIR\${TASKS_EXE}"
+  Delete "$INSTDIR\${TASKS_D2D_EXE}"
   Delete "$INSTDIR\${WIDGET_EXE}"
   Delete "$INSTDIR\${DAEMON_EXE}"
   Delete "$INSTDIR\icon.ico"

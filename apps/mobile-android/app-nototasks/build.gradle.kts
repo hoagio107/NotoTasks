@@ -38,7 +38,11 @@ val pcloudClientId = readDotEnvValue(
 )
 val googleTasksClientId = readDotEnvValue(
     envCandidates,
-    listOf("EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID", "NOTOPLUS_GOOGLE_ANDROID_CLIENT_ID"),
+    listOf(
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID",
+        "NOTOPLUS_GOOGLE_ANDROID_CLIENT_ID",
+        "NOTOPLUS_GOOGLE_CLIENT_ID",
+    ),
 )
 val releaseStoreFile = readDotEnvValue(envCandidates, listOf("NOTOPLUS_KEYSTORE_FILE"))
 val releaseStorePassword = readDotEnvValue(envCandidates, listOf("NOTOPLUS_KEYSTORE_PASSWORD"))

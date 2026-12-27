@@ -119,11 +119,36 @@ pub fn write_active_workspace_manifest(input: &WorkspaceManifestInput<'_>) -> St
     crate::persistence::atomic_write_bytes(&resolved.manifest_path, json.as_bytes())
 }
 
+/// Falls back to `default_nototasks_tasks` if the resolved manifest points to a non-existent
+/// file whose parent directory also does not exist (e.g., stale/deleted path), while `default_nototasks_tasks` exists.
+#[must_use]
+pub fn recover_stale_workspace_tasks_path(
+    mut resolved: ResolvedWorkspace,
+    default_nototasks_tasks: &Path,
+) -> ResolvedWorkspace {
+    let tasks_missing = !resolved.tasks_path.exists();
+    let parent_missing = resolved.tasks_path.parent().is_none_or(|p| !p.exists());
+    if tasks_missing && parent_missing && default_nototasks_tasks.is_file() {
+        resolved.tasks_path = default_nototasks_tasks.to_path_buf();
+    }
+    resolved
+}
+
 /// Resolves the active workspace using `default_local_data_root()`.
 ///
 /// # Errors
 /// Returns `StorageError::MissingLocalDataDir` when the local app data root cannot be resolved.
 pub fn resolve_default_workspace() -> StorageResult<ResolvedWorkspace> {
     let root = default_local_data_root()?;
-    Ok(resolve_workspace_from_root(&root))
+    let resolved = resolve_workspace_from_root(&root);
+    let fallback_tasks = root.parent().map(|base| {
+        base.join("NotoTasks")
+            .join("vault")
+            .join("task")
+            .join("tasks.json")
+    });
+    Ok(match fallback_tasks {
+        Some(path) => recover_stale_workspace_tasks_path(resolved, &path),
+        None => resolved,
+    })
 }

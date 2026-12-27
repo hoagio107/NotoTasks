@@ -1,4 +1,5 @@
 use crate::auth_engine::MobileAuthEngine;
+use crate::dto_auth::MobileCloudProvider;
 use crate::dto_habits::{HabitDetailDto, HabitRowDto, HabitUpsertInputDto};
 use crate::dto_tasks::{
     FilteredTasksViewDto, FocusSessionDto, MatrixViewDto, MobileMatrixQuadrant, MobileStatsRange,
@@ -23,7 +24,7 @@ use notoplus_domain::habits_ops::{
 };
 use notoplus_domain::i18n::strings_for;
 use notoplus_domain::lunar::format_lunar_badge;
-use notoplus_domain::models::TasksFileSnapshot;
+use notoplus_domain::models::{LocaleMode, TasksFileSnapshot, ThemeMode};
 use notoplus_domain::nlp_parser::{KnownProjectRef, parse_natural_task_command};
 use notoplus_domain::recurrence::{
     auto_spawn_missed_tasks, cancel_task_with_recurrence, delete_task_with_cascade,
@@ -47,8 +48,8 @@ use notoplus_domain::tasks_ops::{
 };
 use notoplus_storage::{ensure_vault_structure, load_tasks_snapshot, save_tasks_snapshot};
 use notoplus_sync::{
-    DirtyTracker, PCloudClient, SyncSingleFlight, reconcile_tasks_sync_data,
-    sync_tasks_via_pcloud_and_gtasks,
+    DirtyTracker, ManualSyncEndpoints, ManualSyncParams, PCloudClient, SyncSingleFlight,
+    reconcile_tasks_sync_data, run_manual_sync_async, sync_tasks_via_pcloud_and_gtasks,
 };
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
@@ -985,42 +986,81 @@ impl TasksMobileEngine {
         }
     }
 
-    /// Runs two-way sync via pCloud (`/tasks/notoplus_data.json`) and optional Google Tasks.
+    /// Runs two-way sync using the active primary storage provider (`GoogleDrive` or `PCloud`,
+    /// storing `nototasks_data.json`) plus optional two-way Google Tasks API reconciliation.
     ///
     /// # Errors
     /// Returns `MobileError::Auth` or `MobileError::Sync`.
     pub fn sync_tasks_now(&self, force_full_gtasks: bool) -> MobileResult<TasksSyncReportDto> {
+        self.sync_tasks_now_inner(force_full_gtasks, &ManualSyncEndpoints::default())
+    }
+}
+
+impl TasksMobileEngine {
+    pub(crate) fn sync_tasks_now_inner(
+        &self,
+        force_full_gtasks: bool,
+        endpoints: &ManualSyncEndpoints,
+    ) -> MobileResult<TasksSyncReportDto> {
         let rt = shared_mobile_runtime()?;
-        let pcloud_client = if let Some(meta) = self.auth.pcloud_meta() {
-            let bearer = self
-                .auth
-                .load_pcloud_token()?
-                .ok_or_else(|| MobileError::Auth {
-                    detail: "pCloud token missing in Android Keystore".to_string(),
-                })?;
-            Some(PCloudClient::new(&meta.api_hostname, bearer)?)
-        } else {
-            None
-        };
-        let gtasks_client = self.auth.build_google_tasks_client();
-        if pcloud_client.is_none() && gtasks_client.is_none() {
-            return Err(MobileError::Auth {
-                detail: "No cloud sync provider connected".to_string(),
-            });
-        }
         let rev_before = self.dirty_tracker.current_revision();
-        let gt_ref = gtasks_client
-            .as_ref()
-            .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
-        let (mut merged, report) = rt.block_on(sync_tasks_via_pcloud_and_gtasks(
-            &self.vault_dir,
-            pcloud_client.as_ref(),
-            gt_ref,
-            &self.dirty_tracker,
-            &self.single_flight,
-            None,
-            force_full_gtasks,
-        ))?;
+        let (mut merged, report) = match self.auth.get_cloud_provider() {
+            MobileCloudProvider::GoogleDrive => {
+                let (auth_manager, client_cfg) =
+                    self.auth
+                        .google_drive_sync_context()
+                        .ok_or_else(|| MobileError::Auth {
+                            detail: "Google account not connected for Google Drive sync"
+                                .to_string(),
+                        })?;
+                let rep = rt.block_on(run_manual_sync_async(ManualSyncParams {
+                    vault_dir: &self.vault_dir,
+                    auth_manager,
+                    client_cfg: &client_cfg,
+                    endpoints,
+                    dirty_tracker: &self.dirty_tracker,
+                    single_flight: &self.single_flight,
+                    widget_root_override: Some(self.auth.data_dir_path()),
+                    theme: ThemeMode::System,
+                    locale: LocaleMode::Vi,
+                    now_ms: None,
+                    force_full_google_tasks_sync: force_full_gtasks,
+                }))?;
+                let snap = load_tasks_snapshot(&self.tasks_path)?;
+                (snap, rep)
+            }
+            MobileCloudProvider::PCloud => {
+                let pcloud_client = if let Some(meta) = self.auth.pcloud_meta() {
+                    let bearer =
+                        self.auth
+                            .load_pcloud_token()?
+                            .ok_or_else(|| MobileError::Auth {
+                                detail: "pCloud token missing in Android Keystore".to_string(),
+                            })?;
+                    Some(PCloudClient::new(&meta.api_hostname, bearer)?)
+                } else {
+                    None
+                };
+                let gtasks_client = self.auth.build_google_tasks_client();
+                if pcloud_client.is_none() && gtasks_client.is_none() {
+                    return Err(MobileError::Auth {
+                        detail: "No cloud sync provider connected".to_string(),
+                    });
+                }
+                let gt_ref = gtasks_client
+                    .as_ref()
+                    .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
+                rt.block_on(sync_tasks_via_pcloud_and_gtasks(
+                    &self.vault_dir,
+                    pcloud_client.as_ref(),
+                    gt_ref,
+                    &self.dirty_tracker,
+                    &self.single_flight,
+                    None,
+                    force_full_gtasks,
+                ))?
+            }
+        };
         let now = now_epoch_ms();
         let mut snap_guard = self.snapshot.write();
         let had_concurrent_edit = self.dirty_tracker.current_revision() > rev_before;
@@ -1043,7 +1083,10 @@ impl TasksMobileEngine {
             synced_at_ms: report.synced_at_ms,
         })
     }
+}
 
+#[uniffi::export]
+impl TasksMobileEngine {
     #[must_use]
     pub fn list_habits_for_date(&self, date_ms: i64, include_archived: bool) -> Vec<HabitRowDto> {
         let date = if date_ms > 0 {

@@ -10,17 +10,19 @@ Push-Location $RepoRoot
 try {
     if (-not $SkipBuild) {
         Write-Host "[1/5] Building NotoTasks workspace in release profile..." -ForegroundColor Cyan
-        cargo build -p notoplus-tasks -p notoplus-widget -p notoplus-reminder-daemon --release
+        cargo build -p notoplus-tasks -p nototasks-d2d -p notoplus-widget -p notoplus-reminder-daemon --release
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build release failed with exit code $LASTEXITCODE"
         }
     }
 
     $tasksBin = Join-Path $RepoRoot "target\release\notoplus-tasks.exe"
+    $tasksD2dBin = Join-Path $RepoRoot "target\release\nototasks-d2d.exe"
     $widgetBin = Join-Path $RepoRoot "target\release\notoplus-widget.exe"
     $daemonBin = Join-Path $RepoRoot "target\release\notoplus-reminder-daemon.exe"
     $iconSrc = Join-Path $RepoRoot "apps\tasks-desktop\assets\icon.ico"
     if (-not (Test-Path $tasksBin)) { throw "Missing release binary: $tasksBin" }
+    if (-not (Test-Path $tasksD2dBin)) { throw "Missing release binary: $tasksD2dBin" }
     if (-not (Test-Path $widgetBin)) { throw "Missing release binary: $widgetBin" }
     if (-not (Test-Path $daemonBin)) { throw "Missing release binary: $daemonBin" }
 
@@ -34,6 +36,7 @@ try {
 
     Write-Host "[2/5] Staging release bundle at $stageDir..." -ForegroundColor Cyan
     Copy-Item -Force $tasksBin (Join-Path $stageDir "notoplus-tasks.exe")
+    Copy-Item -Force $tasksD2dBin (Join-Path $stageDir "nototasks-d2d.exe")
     Copy-Item -Force $widgetBin (Join-Path $stageDir "notoplus-widget.exe")
     Copy-Item -Force $daemonBin (Join-Path $stageDir "notoplus-reminder-daemon.exe")
     Copy-Item -Force $iconSrc (Join-Path $stageDir "icon.ico")
@@ -43,7 +46,8 @@ NotoTasks Rust Desktop v$Version (Win64)
 ========================================
 
 Files:
-- notoplus-tasks.exe           : NotoTasks Desktop (Tasks, Habits, Calendar, Gantt, Kanban, Pomodoro, pCloud & Google Tasks)
+- nototasks-d2d.exe            : NotoTasks Desktop (Direct2D + DirectComposition Frosted Glass UI)
+- notoplus-tasks.exe           : NotoTasks Desktop (Legacy GPUI build)
 - notoplus-widget.exe          : Companion Tasks & Habits desktop widget
 - notoplus-reminder-daemon.exe : Headless background reminder & alarm daemon
 "@
@@ -60,6 +64,7 @@ Files:
     )
 
     $artifacts = @(
+        (Join-Path $stageDir "nototasks-d2d.exe"),
         (Join-Path $stageDir "notoplus-tasks.exe"),
         (Join-Path $stageDir "notoplus-widget.exe"),
         (Join-Path $stageDir "notoplus-reminder-daemon.exe"),

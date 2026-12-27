@@ -352,7 +352,8 @@ fn relogin_preserves_existing_refresh_token_and_vault_dir() {
     let custom_vault = tmp.path().join("CustomUserVault");
     let store = Arc::new(MemoryCredentialStore::default());
     let cred_dyn: Arc<dyn CredentialStore> = Arc::clone(&store) as Arc<dyn CredentialStore>;
-    let manager = AuthSessionManager::with_paths(data_dir, None, cred_dyn);
+    let manager =
+        AuthSessionManager::with_paths(data_dir, Some(tmp.path().join("WidgetData")), cred_dyn);
 
     let user = GoogleUserInfo {
         sub: "sub-preserve".to_string(),
@@ -430,7 +431,8 @@ fn per_account_workspace_creation_listing_and_selection_isolate_owners() {
     };
     let data_dir = tmp.path().join("NotoPlus");
     let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
-    let manager = AuthSessionManager::with_paths(data_dir, None, store);
+    let manager =
+        AuthSessionManager::with_paths(data_dir, Some(tmp.path().join("WidgetData")), store);
 
     let tokens = StoredOAuthTokens {
         access_token: "acc-tok".to_string(),
@@ -550,7 +552,11 @@ fn workspace_update_delete_and_vault_sync_preserve_files() -> Result<(), Box<dyn
     let tmp = tempdir()?;
     let store = Arc::new(MemoryCredentialStore::default());
     let cred_dyn: Arc<dyn CredentialStore> = Arc::clone(&store) as Arc<dyn CredentialStore>;
-    let manager = AuthSessionManager::with_paths(tmp.path().join("NotoPlus"), None, cred_dyn);
+    let manager = AuthSessionManager::with_paths(
+        tmp.path().join("NotoPlus"),
+        Some(tmp.path().join("WidgetData")),
+        cred_dyn,
+    );
 
     let tokens_a = StoredOAuthTokens {
         access_token: "acc-a".to_string(),
@@ -621,7 +627,11 @@ fn multi_account_switching_and_byo_oauth_facade_preserve_tokens()
     let tmp = tempdir()?;
     let store = Arc::new(MemoryCredentialStore::default());
     let cred_dyn: Arc<dyn CredentialStore> = Arc::clone(&store) as Arc<dyn CredentialStore>;
-    let manager = AuthSessionManager::with_paths(tmp.path().join("NotoPlus"), None, cred_dyn);
+    let manager = AuthSessionManager::with_paths(
+        tmp.path().join("NotoPlus"),
+        Some(tmp.path().join("WidgetData")),
+        cred_dyn,
+    );
 
     let tokens_a = StoredOAuthTokens {
         access_token: "acc-a".to_string(),
@@ -760,6 +770,234 @@ fn pcloud_connect_from_redirect_stores_token_in_keyring_not_json()
         crate::disconnect_pcloud(&data_dir, &store)?;
         assert!(crate::load_pcloud_account_meta(&data_dir).is_none());
         assert!(crate::load_pcloud_bearer(&store)?.is_none());
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn google_pkce_loopback_full_e2e_and_cancel_flow_work() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("NotoPlus");
+    let store = Arc::new(MemoryCredentialStore::default());
+    let manager = AuthSessionManager::with_paths(
+        data_dir,
+        Some(tmp.path().join("WidgetData")),
+        Arc::clone(&store) as Arc<dyn CredentialStore>,
+    );
+    let cfg = GoogleOAuthClientConfig {
+        client_id: "google-cid-e2e".to_string(),
+        client_secret: None,
+    };
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let mock_addr = mock_listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut s, _)) = mock_listener.accept().await {
+                    let mut buf = [0_u8; 4096];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.starts_with("POST /token") {
+                        assert!(req.contains("code_verifier="));
+                        r#"{"access_token":"tok-e2e-1","refresh_token":"ref-e2e-1","expires_in":3600}"#
+                    } else {
+                        r#"{"sub":"sub-e2e","email":"e2e@google.test","name":"E2E User"}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = s.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let endpoints = GoogleOAuthEndpoints {
+            auth_url: "https://accounts.google.com/o/oauth2/v2/auth".to_string(),
+            token_url: format!("http://{mock_addr}/token"),
+            userinfo_url: format!("http://{mock_addr}/userinfo"),
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let account = crate::run_google_pkce_sign_in_with_launcher_async(
+            crate::GoogleSignInParams {
+                manager: &manager,
+                cfg: &cfg,
+                endpoints: &endpoints,
+                preferred_vault_dir: None,
+                locale: LocaleMode::Vi,
+                theme: ThemeMode::Dark,
+                cancel_flag: cancel,
+            },
+            |auth_url| {
+                let parsed = url::Url::parse(auth_url).map_err(AuthError::Url)?;
+                let mut redirect_uri = String::new();
+                let mut state = String::new();
+                for (k, v) in parsed.query_pairs() {
+                    if k == "redirect_uri" {
+                        redirect_uri = v.into_owned();
+                    } else if k == "state" {
+                        state = v.into_owned();
+                    }
+                }
+                tokio::spawn(async move {
+                    let cb_url = format!("{redirect_uri}?code=auth-code-ok&state={state}");
+                    let _ = reqwest::get(&cb_url).await;
+                });
+                Ok(())
+            },
+        )
+        .await?;
+        let _ = server.await;
+        assert_eq!(account.email, "e2e@google.test");
+        assert!(manager.load_offline_active_session()?.is_some());
+
+        // Cancel path returns AuthError::Cancelled promptly
+        let pre_cancel = Arc::new(AtomicBool::new(true));
+        let cancelled = crate::run_google_pkce_sign_in_with_launcher_async(
+            crate::GoogleSignInParams {
+                manager: &manager,
+                cfg: &cfg,
+                endpoints: &endpoints,
+                preferred_vault_dir: None,
+                locale: LocaleMode::En,
+                theme: ThemeMode::Dark,
+                cancel_flag: pre_cancel,
+            },
+            |_| Ok(()),
+        )
+        .await;
+        assert!(matches!(cancelled, Err(AuthError::Cancelled)));
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    Ok(())
+}
+
+#[test]
+fn pcloud_loopback_bridge_full_e2e_csrf_and_cancel_work() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("NotoPlus");
+    let store = MemoryCredentialStore::default();
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let userinfo_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let userinfo_addr = userinfo_listener.local_addr()?;
+        let api_server = tokio::spawn(async move {
+            if let Ok((mut s, _)) = userinfo_listener.accept().await {
+                let mut buf = [0_u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let json = r#"{"result":0,"userid":9001,"email":"loop@pcloud.test"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cb_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cb_port = cb_listener.local_addr()?.port();
+        let redirect_uri = format!("http://127.0.0.1:{cb_port}/pcloud/callback");
+        let api_base = format!("http://{userinfo_addr}");
+
+        let meta = crate::run_pcloud_token_sign_in_with_listener_async(
+            cb_listener,
+            crate::PCloudLoopbackParams {
+                data_dir: &data_dir,
+                creds: &store,
+                client_id: "pc-loop-cid",
+                redirect_uri: &redirect_uri,
+                api_base_override: Some(&api_base),
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            },
+            move |auth_url| {
+                let parsed = url::Url::parse(auth_url).map_err(AuthError::Url)?;
+                let state = parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .map_or_else(String::new, |(_, v)| v.into_owned());
+                tokio::spawn(async move {
+                    let client = reqwest::Client::new();
+                    let html_res = client
+                        .get(format!("http://127.0.0.1:{cb_port}/pcloud/callback"))
+                        .send()
+                        .await;
+                    if let Ok(r) = html_res {
+                        let body = r.text().await.unwrap_or_default();
+                        assert!(body.contains("/pcloud/token"));
+                    }
+                    let frag = format!(
+                        "#access_token=pc-loop-secret&locationid=1&hostname=api.pcloud.com&state={state}"
+                    );
+                    let _ = client
+                        .post(format!("http://127.0.0.1:{cb_port}/pcloud/token"))
+                        .json(&serde_json::json!({ "fragment": frag }))
+                        .send()
+                        .await;
+                });
+                Ok(())
+            },
+        )
+        .await?;
+        let _ = api_server.await;
+        assert_eq!(meta.uid, 9001);
+        assert_eq!(meta.email, "loop@pcloud.test");
+        assert_eq!(
+            crate::load_pcloud_bearer(&store)?.as_deref(),
+            Some("pc-loop-secret")
+        );
+
+        // Wrong CSRF state over loopback bridge is rejected with 400 + InvalidState
+        let bad_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let bad_port = bad_listener.local_addr()?.port();
+        let bad_res = crate::run_pcloud_token_sign_in_with_listener_async(
+            bad_listener,
+            crate::PCloudLoopbackParams {
+                data_dir: &data_dir,
+                creds: &store,
+                client_id: "pc-loop-cid",
+                redirect_uri: &format!("http://127.0.0.1:{bad_port}/pcloud/callback"),
+                api_base_override: Some(&api_base),
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+            },
+            move |_| {
+                tokio::spawn(async move {
+                    let client = reqwest::Client::new();
+                    let resp = client
+                        .post(format!("http://127.0.0.1:{bad_port}/pcloud/token"))
+                        .json(&serde_json::json!({
+                            "fragment": "#access_token=evil&locationid=1&hostname=api.pcloud.com&state=forged"
+                        }))
+                        .send()
+                        .await;
+                    if let Ok(r) = resp {
+                        assert_eq!(r.status().as_u16(), 400);
+                    }
+                });
+                Ok(())
+            },
+        )
+        .await;
+        assert!(matches!(bad_res, Err(AuthError::InvalidState)));
+
+        // Cancel path returns AuthError::Cancelled cleanly
+        let cancel_listener = TcpListener::bind("127.0.0.1:0").await?;
+        let cancel_res = crate::run_pcloud_token_sign_in_with_listener_async(
+            cancel_listener,
+            crate::PCloudLoopbackParams {
+                data_dir: &data_dir,
+                creds: &store,
+                client_id: "pc-loop-cid",
+                redirect_uri: &redirect_uri,
+                api_base_override: Some(&api_base),
+                cancel_flag: Arc::new(AtomicBool::new(true)),
+            },
+            |_| Ok(()),
+        )
+        .await;
+        assert!(matches!(cancel_res, Err(AuthError::Cancelled)));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
     Ok(())

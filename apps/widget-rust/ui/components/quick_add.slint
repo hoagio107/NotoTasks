@@ -149,6 +149,53 @@ component PropBtn inherits Rectangle {
     }
 }
 
+/// Shared borderless single-line field used for both Description and Subtask inputs in Quick Add.
+component BorderlessQaField inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    in property <color> text-color: Theme.text-muted;
+    callback edited(string);
+    callback accepted(string);
+
+    height: 28px;
+    background: transparent;
+
+    if root.text == "": Text {
+        x: 2px;
+        width: parent.width - 4px;
+        height: parent.height;
+        text: root.placeholder;
+        font-family: Theme.font-sans;
+        font-size: Theme.fs-sm;
+        color: Theme.text-dim;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    field-in := TextInput {
+        x: 2px;
+        width: parent.width - 4px;
+        height: parent.height;
+        text <=> root.text;
+        font-family: Theme.font-sans;
+        font-size: Theme.fs-sm;
+        color: root.text-color;
+        selection-background-color: Theme.bg-selected;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+
+    if field-in.has-focus: Rectangle {
+        x: 0px;
+        y: parent.height - 1.5px;
+        width: parent.width;
+        height: 1.5px;
+        background: Theme.accent;
+        opacity: 0.65;
+    }
+}
+
 /// Exact replica of main app's `render_rich_quick_add_modal_overlay`:
 /// Borderless Title + `#tag`/`@project` hints + NLP chips + Description + Subtasks + Properties Bar + Footer
 /// + compact sub-popovers anchored directly above each clicked button.
@@ -409,34 +456,11 @@ export component QuickAddPopoverOverlay inherits Rectangle {
             }
 
             // 3. Borderless Description Input
-            Rectangle {
-                height: 28px;
-                background: transparent;
-
-                if root.draft-desc == "": Text {
-                    x: 2px;
-                    width: parent.width - 4px;
-                    height: parent.height;
-                    text: root.qa-strings.desc-placeholder;
-                    font-family: Theme.font-sans;
-                    font-size: Theme.fs-sm;
-                    color: Theme.text-dim;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                TextInput {
-                    x: 2px;
-                    width: parent.width - 4px;
-                    height: parent.height;
-                    text <=> root.draft-desc;
-                    font-family: Theme.font-sans;
-                    font-size: Theme.fs-sm;
-                    color: Theme.text-muted;
-                    selection-background-color: Theme.bg-selected;
-                    vertical-alignment: center;
-                    edited => { root.desc-changed(self.text); }
-                }
+            BorderlessQaField {
+                text <=> root.draft-desc;
+                placeholder: root.qa-strings.desc-placeholder;
+                text-color: Theme.text-muted;
+                edited(val) => { root.desc-changed(val); }
             }
 
             // 4. Collapsible Subtasks Draft Area
@@ -510,37 +534,15 @@ export component QuickAddPopoverOverlay inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 6px;
-                    Rectangle {
+                    alignment: stretch;
+
+                    BorderlessQaField {
                         horizontal-stretch: 1;
                         height: 30px;
-                        border-radius: Theme.r-md;
-                        border-width: sub-in.has-focus ? 1.5px : 0px;
-                        border-color: Theme.accent;
-                        background: Theme.bg-subtle;
-
-                        if root.new-subtask-title == "": Text {
-                            x: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height;
-                            text: root.qa-strings.subtask-placeholder;
-                            font-family: Theme.font-sans;
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-dim;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        sub-in := TextInput {
-                            x: 8px;
-                            width: parent.width - 16px;
-                            height: parent.height;
-                            text <=> root.new-subtask-title;
-                            font-family: Theme.font-sans;
-                            font-size: Theme.fs-xs;
-                            color: Theme.text-primary;
-                            vertical-alignment: center;
-                            accepted => { root.add-subtask-draft(self.text); }
-                        }
+                        text <=> root.new-subtask-title;
+                        placeholder: root.qa-strings.subtask-placeholder;
+                        text-color: Theme.text-primary;
+                        accepted(val) => { root.add-subtask-draft(val); }
                     }
 
                     PillBtn {

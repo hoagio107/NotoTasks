@@ -177,7 +177,7 @@ fn handle_mock_request(
     }
     if path_and_q.starts_with("/upload/drive/v3/files") {
         let mut g = state.lock();
-        if body.contains("\"schemaVersion\"") || body.contains("notoplus_data.json") {
+        if body.contains("\"schemaVersion\"") || body.contains(DRIVE_DATA_FILE_NAME) {
             let extracted = extract_json_part(body, "\"tasks\"");
             g.drive_data_json = Some(extracted.unwrap_or_else(|| body.to_string()));
         } else {
@@ -576,7 +576,7 @@ async fn transient_429_and_503_retry_backoff_recovers_or_surfaces_limit() -> Tes
         Arc::new(StaticTokenSource("tok")),
     )?
     .with_retry_delays([5, 10]);
-    assert!(drive.find_file("notoplus_data.json").await?.is_none());
+    assert!(drive.find_file(DRIVE_DATA_FILE_NAME).await?.is_none());
 
     let exhausted_origin = spawn_sequence_status_server(vec![
         (

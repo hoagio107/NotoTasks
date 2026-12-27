@@ -5,13 +5,14 @@ use gpui::{Context, Window};
 use notoplus_auth::{
     AuthError, GoogleOAuthClientConfig, GoogleOAuthEndpoints, LOCAL_PROFILE_SUB, PCloudAccountMeta,
     connect_pcloud_from_redirect_url_async, disconnect_pcloud, has_embedded_pcloud_client_id,
-    load_client_config, load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id,
+    load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id,
     run_google_pkce_sign_in_async, run_pcloud_token_sign_in_async, save_pcloud_client_id,
 };
 use notoplus_domain::filters::active_projects;
 use notoplus_domain::i18n::desktop_strings_for;
 use notoplus_domain::models::{
-    LocaleMode, NotificationKind, StoredNotification, TasksFileSnapshot, ThemeMode,
+    CloudSyncProvider, LocaleMode, NotificationKind, StoredNotification, TasksFileSnapshot,
+    ThemeMode,
 };
 use notoplus_domain::tasks_ops::create_or_link_project_for_google_list_in_snapshot;
 use notoplus_platform::{
@@ -103,8 +104,21 @@ fn format_sync_alert_ok(report: &SyncReport, locale: LocaleMode) -> (String, Str
     }
 }
 
+fn has_cloud_connection_for(
+    provider: CloudSyncProvider,
+    has_pcloud: bool,
+    has_google: bool,
+    gtasks_enabled: bool,
+) -> bool {
+    match provider {
+        CloudSyncProvider::GoogleDrive => has_google,
+        CloudSyncProvider::PCloud => has_pcloud || (has_google && gtasks_enabled),
+    }
+}
+
 struct TasksSyncJob {
     vault_dir: PathBuf,
+    cloud_provider: CloudSyncProvider,
     pcloud_meta: Option<PCloudAccountMeta>,
     manager: Arc<notoplus_auth::AuthSessionManager>,
     google_cfg: Option<GoogleOAuthClientConfig>,
@@ -122,63 +136,73 @@ fn execute_tasks_sync_job(job: &TasksSyncJob) -> Result<CompletedTasksSync, Sync
     if let Some(w) = job.tasks_watcher.as_ref() {
         w.mark_self_write();
     }
-    let pcloud_client = if let Some(meta) = job.pcloud_meta.as_ref() {
-        let bearer = load_pcloud_bearer(&OsCredentialStore)
-            .map_err(|_cred_err| SyncError::Unauthorized)?
-            .ok_or(SyncError::Unauthorized)?;
-        Some(PCloudClient::new(&meta.api_hostname, bearer)?)
-    } else {
-        None
-    };
-    let gtasks_client: Option<GoogleTasksHttpClient> = if job.has_google_session
-        && let Some(cfg) = job.google_cfg.as_ref()
-    {
-        let adapter = Arc::new(AuthTokenSourceAdapter::new(
-            Arc::clone(&job.manager),
-            cfg.clone(),
-            GoogleOAuthEndpoints::default(),
-        )?);
-        let token_dyn: Arc<dyn AccessTokenSource> = adapter;
-        Some(GoogleTasksHttpClient::new(
-            GoogleTasksEndpoints::default(),
-            token_dyn,
-        )?)
-    } else {
-        None
-    };
 
-    let (snapshot, report) = if pcloud_client.is_some() {
-        let gt_ref = gtasks_client
-            .as_ref()
-            .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
-        rt.block_on(sync_tasks_via_pcloud_and_gtasks(
-            &job.vault_dir,
-            pcloud_client.as_ref(),
-            gt_ref,
-            &job.dirty_tracker,
-            &job.single_flight,
-            None,
-            job.force_full_gtasks,
-        ))?
-    } else if let Some(cfg) = job.google_cfg.as_ref() {
-        let endpoints = ManualSyncEndpoints::default();
-        let rep = rt.block_on(run_manual_sync_async(ManualSyncParams {
-            vault_dir: &job.vault_dir,
-            auth_manager: Arc::clone(&job.manager),
-            client_cfg: cfg,
-            endpoints: &endpoints,
-            dirty_tracker: &job.dirty_tracker,
-            single_flight: &job.single_flight,
-            widget_root_override: None,
-            theme: job.theme,
-            locale: job.locale,
-            now_ms: None,
-            force_full_google_tasks_sync: job.force_full_gtasks,
-        }))?;
-        let snap = notoplus_storage::load_tasks_snapshot(&job.vault_dir.join("task/tasks.json"))?;
-        (snap, rep)
-    } else {
-        return Err(SyncError::Unauthorized);
+    let (snapshot, report) = match job.cloud_provider {
+        CloudSyncProvider::GoogleDrive => {
+            let cfg = job
+                .google_cfg
+                .as_ref()
+                .filter(|_| job.has_google_session)
+                .ok_or(SyncError::Unauthorized)?;
+            let endpoints = ManualSyncEndpoints::default();
+            let rep = rt.block_on(run_manual_sync_async(ManualSyncParams {
+                vault_dir: &job.vault_dir,
+                auth_manager: Arc::clone(&job.manager),
+                client_cfg: cfg,
+                endpoints: &endpoints,
+                dirty_tracker: &job.dirty_tracker,
+                single_flight: &job.single_flight,
+                widget_root_override: None,
+                theme: job.theme,
+                locale: job.locale,
+                now_ms: None,
+                force_full_google_tasks_sync: job.force_full_gtasks,
+            }))?;
+            let snap =
+                notoplus_storage::load_tasks_snapshot(&job.vault_dir.join("task/tasks.json"))?;
+            (snap, rep)
+        }
+        CloudSyncProvider::PCloud => {
+            let pcloud_client = if let Some(meta) = job.pcloud_meta.as_ref() {
+                let bearer = load_pcloud_bearer(&OsCredentialStore)
+                    .map_err(|_cred_err| SyncError::Unauthorized)?
+                    .ok_or(SyncError::Unauthorized)?;
+                Some(PCloudClient::new(&meta.api_hostname, bearer)?)
+            } else {
+                None
+            };
+            let gtasks_client: Option<GoogleTasksHttpClient> = if job.has_google_session
+                && let Some(cfg) = job.google_cfg.as_ref()
+            {
+                let adapter = Arc::new(AuthTokenSourceAdapter::new(
+                    Arc::clone(&job.manager),
+                    cfg.clone(),
+                    GoogleOAuthEndpoints::default(),
+                )?);
+                let token_dyn: Arc<dyn AccessTokenSource> = adapter;
+                Some(GoogleTasksHttpClient::new(
+                    GoogleTasksEndpoints::default(),
+                    token_dyn,
+                )?)
+            } else {
+                None
+            };
+            if pcloud_client.is_none() && gtasks_client.is_none() {
+                return Err(SyncError::Unauthorized);
+            }
+            let gt_ref = gtasks_client
+                .as_ref()
+                .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
+            rt.block_on(sync_tasks_via_pcloud_and_gtasks(
+                &job.vault_dir,
+                pcloud_client.as_ref(),
+                gt_ref,
+                &job.dirty_tracker,
+                &job.single_flight,
+                None,
+                job.force_full_gtasks,
+            ))?
+        }
     };
 
     let gtasks_config = load_google_tasks_sync_config(&job.vault_dir).unwrap_or_default();
@@ -411,7 +435,14 @@ impl NotoShell {
                         shell.active_account = Some(acc);
                         shell.gtasks_scope_required = false;
                         shell.clear_status();
-                        shell.refresh_google_task_lists(inner_cx);
+                        if shell.prefs.cloud_sync_provider == CloudSyncProvider::GoogleDrive {
+                            shell.trigger_manual_sync(inner_cx);
+                        }
+                        if shell.google_tasks_config.is_enabled
+                            || shell.prefs.cloud_sync_provider == CloudSyncProvider::PCloud
+                        {
+                            shell.refresh_google_task_lists(inner_cx);
+                        }
                     }
                     Err(AuthError::Cancelled) => {}
                     Err(err) => {
@@ -431,66 +462,18 @@ impl NotoShell {
         cx.notify();
     }
 
-    pub(crate) fn save_custom_oauth_client_async(
+    pub(crate) fn set_cloud_sync_provider(
         &mut self,
-        window: &mut Window,
+        provider: CloudSyncProvider,
         cx: &mut Context<Self>,
     ) {
-        let cid = self
-            .oauth_client_id_input
-            .read(cx)
-            .value()
-            .trim()
-            .to_string();
-        let sec = self.oauth_secret_input.read(cx).value().trim().to_string();
-        if cid.is_empty() {
-            self.set_status_error(desktop_strings_for(self.locale).oauth_client_id_ph);
-            cx.notify();
+        if self.prefs.cloud_sync_provider == provider {
             return;
         }
-        self.oauth_secret_input
-            .update(cx, |s, c| s.set_value("", window, c));
-        let manager = Arc::clone(&self.auth_manager);
-        let sec_opt = (!sec.is_empty()).then_some(sec);
-        cx.spawn(async move |this, async_cx| {
-            let res = async_cx
-                .background_executor()
-                .spawn(async move { manager.configure_oauth_client(&cid, sec_opt.as_deref()) })
-                .await;
-            let _ = this.update(async_cx, |shell, inner_cx| {
-                match res {
-                    Ok(cfg) => {
-                        shell.client_config = Some(cfg);
-                        shell.show_byo_oauth_form = false;
-                        shell.set_status_info(desktop_strings_for(shell.locale).oauth_source_user);
-                    }
-                    Err(err) => shell.set_status_error(err.to_string()),
-                }
-                inner_cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(crate) fn clear_custom_oauth_client_async(&mut self, cx: &mut Context<Self>) {
-        let manager = Arc::clone(&self.auth_manager);
-        cx.spawn(async move |this, async_cx| {
-            let res = async_cx
-                .background_executor()
-                .spawn(async move {
-                    manager.clear_oauth_client()?;
-                    load_client_config(manager.data_dir(), manager.credential_store())
-                })
-                .await;
-            let _ = this.update(async_cx, |shell, inner_cx| {
-                if let Ok(cfg) = res {
-                    shell.client_config = cfg;
-                    shell.clear_status();
-                }
-                inner_cx.notify();
-            });
-        })
-        .detach();
+        self.prefs.cloud_sync_provider = provider;
+        self.clear_status();
+        self.persist_prefs_async(cx);
+        cx.notify();
     }
 
     pub(crate) fn has_any_cloud_connection(&self) -> bool {
@@ -499,7 +482,12 @@ impl NotoShell {
             .as_ref()
             .is_some_and(|a| a.google_sub != LOCAL_PROFILE_SUB)
             && self.client_config.is_some();
-        self.pcloud_meta.is_some() || has_google
+        has_cloud_connection_for(
+            self.prefs.cloud_sync_provider,
+            self.pcloud_meta.is_some(),
+            has_google,
+            self.google_tasks_config.is_enabled,
+        )
     }
 
     pub(crate) fn trigger_manual_sync(&mut self, cx: &mut Context<Self>) {
@@ -544,6 +532,7 @@ impl NotoShell {
 
         let job = TasksSyncJob {
             vault_dir: self.active_vault_path(),
+            cloud_provider: self.prefs.cloud_sync_provider,
             pcloud_meta: self.pcloud_meta.clone(),
             manager: Arc::clone(&self.auth_manager),
             google_cfg: self.client_config.clone(),
@@ -899,5 +888,44 @@ impl NotoShell {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_connection_routing_respects_active_provider_and_independent_gtasks() {
+        assert!(!has_cloud_connection_for(
+            CloudSyncProvider::GoogleDrive,
+            true,
+            false,
+            false
+        ));
+        assert!(has_cloud_connection_for(
+            CloudSyncProvider::GoogleDrive,
+            false,
+            true,
+            false
+        ));
+        assert!(has_cloud_connection_for(
+            CloudSyncProvider::PCloud,
+            true,
+            false,
+            false
+        ));
+        assert!(!has_cloud_connection_for(
+            CloudSyncProvider::PCloud,
+            false,
+            true,
+            false
+        ));
+        assert!(has_cloud_connection_for(
+            CloudSyncProvider::PCloud,
+            false,
+            true,
+            true
+        ));
     }
 }

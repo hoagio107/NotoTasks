@@ -1,6 +1,13 @@
 use notoplus_auth::PCloudAccountMeta;
 use notoplus_sync::{GoogleTaskListMapping, GoogleTaskTargetType};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, uniffi::Enum)]
+pub enum MobileCloudProvider {
+    #[default]
+    PCloud,
+    GoogleDrive,
+}
+
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct PCloudAuthStartDto {
     pub authorize_url: String,

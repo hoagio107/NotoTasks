@@ -1,14 +1,15 @@
 use crate::dto_auth::{
     GoogleAccountDto, GooglePkceStartDto, GoogleTaskListMappingDto, GoogleTasksConfigDto,
-    PCloudAccountDto, PCloudAuthStartDto,
+    MobileCloudProvider, PCloudAccountDto, PCloudAuthStartDto,
 };
 use crate::error::{MobileError, MobileResult};
 use crate::keystore_bridge::{AndroidCredentialStoreAdapter, AndroidSecretBridge};
 use crate::runtime::shared_mobile_runtime;
 use notoplus_auth::{
-    AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints, LOCAL_PROFILE_SUB,
-    PCloudAccountMeta, build_pcloud_auth_url, connect_pcloud_from_redirect_url_verified_async,
-    disconnect_pcloud, exchange_code_for_tokens_async, generate_oauth_state, generate_pkce_pair,
+    AuthSessionManager, GOOGLE_OAUTH_SCOPES, GoogleOAuthClientConfig, GoogleOAuthEndpoints,
+    LOCAL_PROFILE_SUB, PCloudAccountMeta, build_pcloud_auth_url,
+    connect_pcloud_from_redirect_url_verified_async, disconnect_pcloud,
+    exchange_code_for_tokens_async, generate_oauth_state, generate_pkce_pair,
     load_pcloud_account_meta, load_pcloud_bearer,
 };
 use notoplus_platform::CredentialStore;
@@ -22,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use url::Url;
 
-const GOOGLE_TASKS_ONLY_SCOPES: &str = "openid email profile https://www.googleapis.com/auth/tasks";
 const GOOGLE_CLIENT_ID_FILE: &str = "google_mobile_client_id.txt";
+const CLOUD_PROVIDER_FILE: &str = "cloud_provider.txt";
 
 fn extract_code_and_state(redirect_url: &str) -> MobileResult<(String, String)> {
     let parsed = Url::parse(redirect_url.trim()).map_err(|err| MobileError::Auth {
@@ -98,6 +99,84 @@ impl MobileAuthEngine {
         GoogleTasksHttpClient::new(GoogleTasksEndpoints::default(), token_src).ok()
     }
 
+    #[must_use]
+    pub(crate) fn google_drive_sync_context(
+        &self,
+    ) -> Option<(Arc<AuthSessionManager>, GoogleOAuthClientConfig)> {
+        let acct = self.session_manager.active_account().ok()??;
+        if acct.google_sub == LOCAL_PROFILE_SUB {
+            return None;
+        }
+        let client_id = load_saved_google_client_id(&self.data_dir)?;
+        Some((
+            Arc::clone(&self.session_manager),
+            GoogleOAuthClientConfig {
+                client_id,
+                client_secret: None,
+            },
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn complete_google_tasks_pkce_with_endpoints(
+        &self,
+        client_id: &str,
+        expected_redirect: &str,
+        callback_url: &str,
+        code_verifier: &str,
+        expected_state: &str,
+        endpoints: &GoogleOAuthEndpoints,
+    ) -> MobileResult<GoogleAccountDto> {
+        let (code, got_state) = extract_code_and_state(callback_url)?;
+        if expected_state.trim().is_empty() || got_state != expected_state {
+            return Err(MobileError::Auth {
+                detail: "Google OAuth state mismatch".to_string(),
+            });
+        }
+        let trimmed_id = client_id.trim().to_string();
+        let cfg = GoogleOAuthClientConfig {
+            client_id: trimmed_id.clone(),
+            client_secret: None,
+        };
+        let rt = shared_mobile_runtime()?;
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .map_err(|err| MobileError::Auth {
+                detail: err.to_string(),
+            })?;
+        let (tokens, info) = rt.block_on(exchange_code_for_tokens_async(
+            &http,
+            &cfg,
+            &code,
+            code_verifier,
+            expected_redirect,
+            endpoints,
+        ))?;
+        notoplus_storage::atomic_write_bytes(
+            &self.data_dir.join(GOOGLE_CLIENT_ID_FILE),
+            trimmed_id.as_bytes(),
+        )?;
+        self.session_manager.complete_login(
+            &info,
+            &tokens,
+            Some(&self.vault_dir),
+            notoplus_domain::models::ThemeMode::System,
+            notoplus_domain::models::LocaleMode::Vi,
+        )?;
+        let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
+        if self.get_cloud_provider() == MobileCloudProvider::PCloud && !gcfg.is_enabled {
+            gcfg.is_enabled = true;
+            save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
+        }
+        Ok(GoogleAccountDto {
+            sub: info.sub,
+            email: info.email,
+            name: info.name,
+            picture_url: info.picture_url,
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn complete_pcloud_auth_with_api_base(
         &self,
@@ -116,6 +195,9 @@ impl MobileAuthEngine {
             api_base_override,
         ))?;
         Ok(PCloudAccountDto::from(&meta))
+    }
+    pub(crate) fn data_dir_path(&self) -> &std::path::Path {
+        &self.data_dir
     }
 }
 
@@ -148,7 +230,7 @@ impl MobileAuthEngine {
             Arc::new(AndroidCredentialStoreAdapter::new(bridge_arc));
         let session_manager = Arc::new(AuthSessionManager::with_paths(
             data_path.clone(),
-            None,
+            Some(data_path.clone()),
             Arc::clone(&cred_store),
         ));
         Ok(Self {
@@ -229,7 +311,39 @@ impl MobileAuthEngine {
         Ok(())
     }
 
-    /// Starts optional Google Tasks-only `OAuth2` PKCE flow (no Google Drive scope).
+    /// Returns the user's selected primary cloud storage provider (`GoogleDrive` or `PCloud`).
+    #[must_use]
+    pub fn get_cloud_provider(&self) -> MobileCloudProvider {
+        match std::fs::read_to_string(self.data_dir.join(CLOUD_PROVIDER_FILE))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("gdrive" | "googledrive") => MobileCloudProvider::GoogleDrive,
+            _ => MobileCloudProvider::PCloud,
+        }
+    }
+
+    /// Persists the user's primary cloud storage provider (`GoogleDrive` or `PCloud`).
+    ///
+    /// # Errors
+    /// Returns `MobileError::Storage` if writing the preference file fails.
+    pub fn set_cloud_provider(
+        &self,
+        provider: MobileCloudProvider,
+    ) -> MobileResult<MobileCloudProvider> {
+        let wire = match provider {
+            MobileCloudProvider::GoogleDrive => "gdrive",
+            MobileCloudProvider::PCloud => "pcloud",
+        };
+        notoplus_storage::atomic_write_bytes(
+            &self.data_dir.join(CLOUD_PROVIDER_FILE),
+            wire.as_bytes(),
+        )?;
+        Ok(provider)
+    }
+
+    /// Starts Google `OAuth2` PKCE flow (`drive.file` for own-file Drive backup + optional `tasks` API).
     ///
     /// # Errors
     /// Returns `MobileError::Auth` if `client_id` is blank or URL fails.
@@ -258,7 +372,7 @@ impl MobileAuthEngine {
             .append_pair("client_id", trimmed)
             .append_pair("redirect_uri", redirect_uri.trim())
             .append_pair("response_type", "code")
-            .append_pair("scope", GOOGLE_TASKS_ONLY_SCOPES)
+            .append_pair("scope", GOOGLE_OAUTH_SCOPES)
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256")
             .append_pair("access_type", "offline")
@@ -324,9 +438,12 @@ impl MobileAuthEngine {
             notoplus_domain::models::ThemeMode::System,
             notoplus_domain::models::LocaleMode::Vi,
         )?;
+        // Keep Google Tasks sync independent: only auto-enable on initial connect when in pCloud mode.
         let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
-        gcfg.is_enabled = true;
-        save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
+        if self.get_cloud_provider() == MobileCloudProvider::PCloud && !gcfg.is_enabled {
+            gcfg.is_enabled = true;
+            save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
+        }
         Ok(GoogleAccountDto {
             sub: info.sub,
             email: info.email,

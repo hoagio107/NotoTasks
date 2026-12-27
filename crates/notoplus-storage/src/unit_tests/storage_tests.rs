@@ -718,3 +718,68 @@ fn hlc_preserves_causality_under_60s_cross_device_clock_skew_and_deserializes_le
     assert_ne!(id1, "");
     assert_eq!(id1, id2);
 }
+
+#[test]
+fn recover_stale_workspace_tasks_path_falls_back_only_when_manifest_target_missing() {
+    use crate::manifest::recover_stale_workspace_tasks_path;
+
+    let Ok(temp) = tempfile::tempdir() else {
+        return;
+    };
+    let manifest_root = temp.path().join("com.localnote.app");
+    let live_tasks = temp
+        .path()
+        .join("NotoTasks")
+        .join("vault")
+        .join("task")
+        .join("tasks.json");
+    assert!(
+        live_tasks
+            .parent()
+            .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+    );
+    assert!(std::fs::write(&live_tasks, "{}").is_ok());
+
+    // Case 1: manifest points to deleted temp directory -> recovers to live NotoTasks tasks.json
+    let stale_tasks = temp
+        .path()
+        .join("deleted_tmp")
+        .join("task")
+        .join("tasks.json");
+    assert!(std::fs::create_dir_all(&manifest_root).is_ok());
+    let manifest_json = format!(
+        "{{\"accountId\":\"local-offline\",\"accountName\":\"Local\",\"workspaceDir\":\"deleted_tmp\",\"tasksPath\":{},\"theme\":\"dark\",\"locale\":\"vi\",\"updatedAt\":1}}",
+        serde_json::to_string(&stale_tasks.display().to_string()).unwrap_or_default()
+    );
+    assert!(std::fs::write(manifest_root.join("active_workspace.json"), manifest_json).is_ok());
+
+    let resolved_stale = recover_stale_workspace_tasks_path(
+        resolve_workspace_from_root(&manifest_root),
+        &live_tasks,
+    );
+    assert_eq!(resolved_stale.tasks_path, live_tasks);
+
+    // Case 2: manifest points to an existing valid custom vault -> stays untouched
+    let custom_tasks = temp
+        .path()
+        .join("custom_vault")
+        .join("task")
+        .join("tasks.json");
+    assert!(
+        custom_tasks
+            .parent()
+            .is_some_and(|p| std::fs::create_dir_all(p).is_ok())
+    );
+    assert!(std::fs::write(&custom_tasks, "{}").is_ok());
+    let valid_json = format!(
+        "{{\"accountId\":\"local-offline\",\"accountName\":\"Local\",\"workspaceDir\":\"custom_vault\",\"tasksPath\":{},\"theme\":\"dark\",\"locale\":\"vi\",\"updatedAt\":2}}",
+        serde_json::to_string(&custom_tasks.display().to_string()).unwrap_or_default()
+    );
+    assert!(std::fs::write(manifest_root.join("active_workspace.json"), valid_json).is_ok());
+
+    let resolved_valid = recover_stale_workspace_tasks_path(
+        resolve_workspace_from_root(&manifest_root),
+        &live_tasks,
+    );
+    assert_eq!(resolved_valid.tasks_path, custom_tasks);
+}

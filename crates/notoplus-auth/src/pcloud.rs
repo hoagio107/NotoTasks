@@ -521,28 +521,39 @@ async fn handle_pcloud_loopback_conn(
     None
 }
 
-/// Executes the interactive browser `OAuth2` Token Flow for pCloud on Desktop (`127.0.0.1:43821`).
+/// Parameters for running the pCloud `OAuth2` loopback flow with an injected listener & launcher.
+pub struct PCloudLoopbackParams<'a> {
+    pub data_dir: &'a Path,
+    pub creds: &'a dyn CredentialStore,
+    pub client_id: &'a str,
+    pub redirect_uri: &'a str,
+    pub api_base_override: Option<&'a str>,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+/// Executes the pCloud `OAuth2` Token Flow on a provided loopback `TcpListener` and browser launcher.
 ///
 /// # Errors
-/// Returns `AuthError` if port binding fails, browser launch fails, user cancels, timeout expires, or `/userinfo` fails.
-pub async fn run_pcloud_token_sign_in_async(
-    data_dir: &Path,
-    creds: &dyn CredentialStore,
-    client_id: &str,
-    cancel_flag: Arc<AtomicBool>,
-) -> AuthResult<PCloudAccountMeta> {
-    let trimmed_id = client_id.trim();
+/// Returns `AuthError` if client ID is empty, browser launch fails, user cancels, timeout expires, CSRF state fails, or `/userinfo` fails.
+pub async fn run_pcloud_token_sign_in_with_listener_async<F>(
+    listener: TcpListener,
+    params: PCloudLoopbackParams<'_>,
+    launch_browser: F,
+) -> AuthResult<PCloudAccountMeta>
+where
+    F: FnOnce(&str) -> AuthResult<()>,
+{
+    let trimmed_id = params.client_id.trim();
     if trimmed_id.is_empty() {
         return Err(AuthError::MissingClientId);
     }
     let state = generate_oauth_state();
-    let listener = TcpListener::bind(("127.0.0.1", PCLOUD_LOOPBACK_PORT)).await?;
-    let auth_url = build_pcloud_auth_url(trimmed_id, PCLOUD_DESKTOP_REDIRECT_URI, &state)?;
-    open_external_url(&auth_url).map_err(AuthError::Platform)?;
+    let auth_url = build_pcloud_auth_url(trimmed_id, params.redirect_uri, &state)?;
+    launch_browser(&auth_url)?;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(PCLOUD_CALLBACK_TIMEOUT_SECS);
     let payload = loop {
-        if cancel_flag.load(Ordering::Relaxed) {
+        if params.cancel_flag.load(Ordering::Relaxed) {
             return Err(AuthError::Cancelled);
         }
         let now = tokio::time::Instant::now();
@@ -564,7 +575,10 @@ pub async fn run_pcloud_token_sign_in_async(
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()?;
-    let api_base = format!("https://{}", payload.api_hostname);
+    let api_base = params.api_base_override.map_or_else(
+        || format!("https://{}", payload.api_hostname),
+        str::to_string,
+    );
     let (uid, email) = fetch_pcloud_userinfo_async(&http, &api_base, &payload.bearer_token).await?;
     let meta = PCloudAccountMeta {
         client_id: trimmed_id.to_string(),
@@ -578,6 +592,35 @@ pub async fn run_pcloud_token_sign_in_async(
         api_hostname: payload.api_hostname,
         connected_at_ms: Utc::now().timestamp_millis(),
     };
-    save_pcloud_session(data_dir, creds, &meta, &payload.bearer_token)?;
+    save_pcloud_session(params.data_dir, params.creds, &meta, &payload.bearer_token)?;
     Ok(meta)
+}
+
+/// Executes the interactive browser `OAuth2` Token Flow for pCloud on Desktop (`127.0.0.1:43821`).
+///
+/// # Errors
+/// Returns `AuthError` if port binding fails, browser launch fails, user cancels, timeout expires, or `/userinfo` fails.
+pub async fn run_pcloud_token_sign_in_async(
+    data_dir: &Path,
+    creds: &dyn CredentialStore,
+    client_id: &str,
+    cancel_flag: Arc<AtomicBool>,
+) -> AuthResult<PCloudAccountMeta> {
+    if client_id.trim().is_empty() {
+        return Err(AuthError::MissingClientId);
+    }
+    let listener = TcpListener::bind(("127.0.0.1", PCLOUD_LOOPBACK_PORT)).await?;
+    run_pcloud_token_sign_in_with_listener_async(
+        listener,
+        PCloudLoopbackParams {
+            data_dir,
+            creds,
+            client_id,
+            redirect_uri: PCLOUD_DESKTOP_REDIRECT_URI,
+            api_base_override: None,
+            cancel_flag,
+        },
+        |url| open_external_url(url).map_err(AuthError::Platform),
+    )
+    .await
 }

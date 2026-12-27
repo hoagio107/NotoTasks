@@ -54,13 +54,16 @@ fn collect_active_rust_sources() -> Vec<(PathBuf, String)> {
 #[test]
 fn windows_api_is_isolated_to_platform_crate() {
     for (abs, rel) in collect_active_rust_sources() {
-        if rel.starts_with("crates/notoplus-platform/") || rel.contains("/unit_tests/") {
+        if rel.starts_with("crates/notoplus-platform/")
+            || rel.starts_with("crates/notoplus-d2d/src/backend/")
+            || rel.contains("/unit_tests/")
+        {
             continue;
         }
         let content = std::fs::read_to_string(&abs).unwrap_or_default();
         assert!(
             !content.contains("windows::") && !content.contains("windows_core::"),
-            "Win32 crate import leaked outside crates/notoplus-platform/: {rel}"
+            "Win32 crate import leaked outside crates/notoplus-platform/ or crates/notoplus-d2d/src/backend/: {rel}"
         );
     }
 }
@@ -159,7 +162,9 @@ fn workspace_never_logs_oauth_secrets() {
                 "PublicGoogleAccount metadata must never store OAuth tokens"
             );
         }
-        if rel.starts_with("apps/tasks-desktop/src/") {
+        if rel.starts_with("apps/tasks-desktop/src/")
+            || rel.starts_with("apps/tasks-desktop-d2d/src/")
+        {
             for forbidden in [
                 "GOCSPX",
                 "apps.googleusercontent.com",

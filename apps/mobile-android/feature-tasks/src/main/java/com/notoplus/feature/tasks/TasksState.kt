@@ -17,6 +17,7 @@ import uniffi.notoplus_mobile_ffi.GoogleTasksConfigDto
 import uniffi.notoplus_mobile_ffi.HabitDetailDto
 import uniffi.notoplus_mobile_ffi.HabitRowDto
 import uniffi.notoplus_mobile_ffi.MatrixViewDto
+import uniffi.notoplus_mobile_ffi.MobileCloudProvider
 import uniffi.notoplus_mobile_ffi.MobilePriority
 import uniffi.notoplus_mobile_ffi.MobileStatsRange
 import uniffi.notoplus_mobile_ffi.MobileTaskSort
@@ -121,6 +122,7 @@ data class TasksUiState(
     val isSelectionMode: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
     val expandedTaskSubtasks: Map<String, List<uniffi.notoplus_mobile_ffi.SubtaskDto>> = emptyMap(),
+    val cloudProvider: MobileCloudProvider = MobileCloudProvider.P_CLOUD,
     val pcloudAccount: PCloudAccountDto? = null,
     val googleAccount: GoogleAccountDto? = null,
     val googleConfig: GoogleTasksConfigDto? = null,
@@ -142,6 +144,7 @@ internal data class TasksLoadedPayload(
     val matrix: MatrixViewDto,
     val stats: TasksStatisticsDto?,
     val habits: List<HabitRowDto>,
+    val cloudProvider: MobileCloudProvider,
     val pcloud: PCloudAccountDto?,
     val google: GoogleAccountDto?,
     val googleCfg: GoogleTasksConfigDto?,

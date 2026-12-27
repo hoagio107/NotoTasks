@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.notoplus_mobile_ffi.MobileCloudProvider
 import uniffi.notoplus_mobile_ffi.MobileMatrixQuadrant
 import uniffi.notoplus_mobile_ffi.MobilePriority
 import uniffi.notoplus_mobile_ffi.MobileStatsRange
@@ -285,6 +286,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     fun bulkMoveToProject(projectId: String?) = mutations.bulkMoveToProject(projectId)
     fun bulkSetPriority(priority: MobilePriority) = mutations.bulkSetPriority(priority)
 
+    fun setCloudProvider(provider: MobileCloudProvider) = syncDelegate.setCloudProvider(provider)
     fun connectPCloudBrowser(clientId: String, redirectUri: String, isEmbedded: Boolean) =
         syncDelegate.connectPCloudBrowser(clientId, redirectUri, isEmbedded)
     fun handlePCloudCallback(uri: Uri, embeddedClientId: String) = syncDelegate.handlePCloudCallback(uri, embeddedClientId)

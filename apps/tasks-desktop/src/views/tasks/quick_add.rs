@@ -1913,7 +1913,13 @@ fn render_subtasks_area(
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(div().flex_1().child(Input::new(&qr.subtask_input)))
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(FS_SM))
+                    .text_color(p.body_fg())
+                    .child(Input::new(&qr.subtask_input).appearance(false)),
+            )
             .child(
                 arke_standard_btn("rqa-sub-add-btn", false, p)
                     .on_click(cx.listener(|this, _, w, c| {

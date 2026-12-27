@@ -1,4 +1,4 @@
-use crate::drive_client::DRIVE_DATA_FILE_NAME;
+use crate::drive_client::{DRIVE_DATA_FILE_NAME, LEGACY_DATA_FILE_NAME};
 use crate::error::SyncResult;
 use crate::google_tasks_client::GoogleTasksApi;
 use crate::google_tasks_sync::{
@@ -42,27 +42,39 @@ fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
 
 async fn pull_remote_pcloud_tasks(
     pc: &PCloudClient,
-) -> SyncResult<(u64, Option<TasksFileSnapshot>)> {
+) -> SyncResult<(u64, Option<TasksFileSnapshot>, bool)> {
     let folder_id = pc.ensure_subfolder(0, PCLOUD_TASKS_FOLDER).await?;
-    let remote = if let Some(entry) = pc
+    let (entry, migrated_from_legacy) = if let Some(found) = pc
         .find_file_in_folder(folder_id, DRIVE_DATA_FILE_NAME)
         .await?
+    {
+        (Some(found), false)
+    } else if let Some(legacy) = pc
+        .find_file_in_folder(folder_id, LEGACY_DATA_FILE_NAME)
+        .await?
+    {
+        (Some(legacy), true)
+    } else {
+        (None, false)
+    };
+    let remote = if let Some(entry) = entry
         && let Some(fid) = entry.file_id
     {
         let raw = pc.download_text(fid).await?;
         Some(
             serde_json::from_str(&raw).map_err(|source| crate::error::SyncError::Json {
-                context: "pcloud notoplus_data.json",
+                context: "pcloud nototasks_data.json",
                 source,
             })?,
         )
     } else {
         None
     };
-    Ok((folder_id, remote))
+    Ok((folder_id, remote, migrated_from_legacy))
 }
 
-/// Syncs `task/tasks.json` two-way via pCloud App Folder (`/tasks/notoplus_data.json`)
+/// Syncs `task/tasks.json` two-way via pCloud App Folder (`/tasks/nototasks_data.json`,
+/// migrating from legacy `/tasks/notoplus_data.json` on first pull if present)
 /// and optionally runs two-way Google Tasks reconciliation in the same pass.
 ///
 /// # Errors
@@ -88,11 +100,11 @@ pub async fn sync_tasks_via_pcloud_and_gtasks(
         ..SyncReport::default()
     };
 
-    let (tasks_folder_id, remote_opt) = if let Some(pc) = pcloud {
-        let (fid, rem) = pull_remote_pcloud_tasks(pc).await?;
-        (Some(fid), rem)
+    let (tasks_folder_id, remote_opt, migrated_from_legacy) = if let Some(pc) = pcloud {
+        let (fid, rem, migrated) = pull_remote_pcloud_tasks(pc).await?;
+        (Some(fid), rem, migrated)
     } else {
-        (None, None)
+        (None, None, false)
     };
 
     let first_rec = reconcile_tasks_sync_data(&initial_local, remote_opt.as_ref(), now);
@@ -100,7 +112,8 @@ pub async fn sync_tasks_via_pcloud_and_gtasks(
     report.deduplicated_count = first_rec.deduplicated_count;
 
     let mut working_snap = first_rec.merged;
-    let mut should_push = first_rec.should_push_remote || remote_opt.is_none();
+    let mut should_push =
+        first_rec.should_push_remote || remote_opt.is_none() || migrated_from_legacy;
 
     if let Some(gt_api) = gtasks_client {
         let mut gt_cfg = load_google_tasks_sync_config(vault_dir).unwrap_or_default();
@@ -148,7 +161,7 @@ pub async fn sync_tasks_via_pcloud_and_gtasks(
         report.pushed_tasks = count_changed_tasks(remote_before, &final_snap.tasks);
         let json_bytes =
             serde_json::to_vec(&final_snap).map_err(|source| crate::error::SyncError::Json {
-                context: "serialize notoplus_data.json for pcloud",
+                context: "serialize nototasks_data.json for pcloud",
                 source,
             })?;
         let _ = pc

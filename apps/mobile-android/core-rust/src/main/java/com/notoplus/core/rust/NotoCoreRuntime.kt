@@ -56,7 +56,6 @@ object NotoCoreRuntime {
     private const val KEY_SYNC_INTERVAL_MINS = "sync_interval_minutes"
     private const val KEY_TASKS_LAST_SYNC = "tasks_last_sync_ms"
     private const val KEY_PCLOUD_CLIENT_OVERRIDE = "pcloud_client_id_override"
-    private const val KEY_GOOGLE_CLIENT_OVERRIDE = "google_client_id_override"
 
     private val lock = Any()
 
@@ -191,12 +190,5 @@ object NotoCoreRuntime {
 
     fun savePCloudClientIdOverride(context: Context, id: String) {
         prefs(context).edit().putString(KEY_PCLOUD_CLIENT_OVERRIDE, id.trim()).apply()
-    }
-
-    fun readGoogleClientIdOverride(context: Context): String =
-        prefs(context).getString(KEY_GOOGLE_CLIENT_OVERRIDE, "")?.trim().orEmpty()
-
-    fun saveGoogleClientIdOverride(context: Context, id: String) {
-        prefs(context).edit().putString(KEY_GOOGLE_CLIENT_OVERRIDE, id.trim()).apply()
     }
 }

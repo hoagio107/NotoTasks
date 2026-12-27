@@ -7,8 +7,10 @@ members = [
     "crates/notoplus-sync",
     "crates/notoplus-mobile-ffi",
     "crates/notoplus-ui",
+    "crates/notoplus-d2d",
     "apps/widget-rust",
     "apps/tasks-desktop",
+    "apps/tasks-desktop-d2d",
     "apps/reminder-daemon",
 ]
 resolver = "2"

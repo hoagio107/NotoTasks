@@ -22,17 +22,18 @@ pub use oauth::{
 pub use pcloud::{
     PCLOUD_AUTHORIZE_URL, PCLOUD_CRED_ACCOUNT, PCLOUD_CRED_SERVICE, PCLOUD_DESKTOP_REDIRECT_URI,
     PCLOUD_EU_HOST, PCLOUD_LOOPBACK_PORT, PCLOUD_US_HOST, PCloudAccountMeta, PCloudCallbackPayload,
-    build_pcloud_auth_url, connect_pcloud_from_redirect_url_async,
+    PCloudLoopbackParams, build_pcloud_auth_url, connect_pcloud_from_redirect_url_async,
     connect_pcloud_from_redirect_url_verified_async, disconnect_pcloud,
     fetch_pcloud_userinfo_async, has_embedded_pcloud_client_id, load_embedded_pcloud_client_id,
     load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id, normalize_pcloud_hostname,
     parse_pcloud_callback_fragment, pcloud_meta_path, run_pcloud_token_sign_in_async,
-    save_pcloud_client_id, save_pcloud_session,
+    run_pcloud_token_sign_in_with_listener_async, save_pcloud_client_id, save_pcloud_session,
 };
 pub use pkce::{PkcePair, compute_s256_challenge, generate_oauth_state, generate_pkce_pair};
 pub use session::{
-    AccountSummary, AccountsMetadataFile, AuthSessionManager, LOCAL_PROFILE_SUB,
-    PublicGoogleAccount, run_google_pkce_sign_in_async,
+    AccountSummary, AccountsMetadataFile, AuthSessionManager, GoogleSignInParams,
+    LOCAL_PROFILE_SUB, PublicGoogleAccount, run_google_pkce_sign_in_async,
+    run_google_pkce_sign_in_with_launcher_async,
 };
 pub use workspace::{
     DEFAULT_WORKSPACE_COLORS, DEFAULT_WORKSPACE_ICONS, UserWorkspace, sanitize_workspace_slug,

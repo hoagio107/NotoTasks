@@ -21,7 +21,6 @@ object GoogleTasksAuthCoordinator {
         val cleanId = clientId.trim()
         require(cleanId.isNotEmpty()) { "Missing Google OAuth Client ID" }
         val start = NotoCoreRuntime.onIo {
-            NotoCoreRuntime.saveGoogleClientIdOverride(context, cleanId)
             val begun = NotoCoreRuntime.authEngine(context).beginGoogleTasksPkce(cleanId, redirectUri)
             OAuthPendingStore.saveGooglePending(context, cleanId, redirectUri, begun.state, begun.codeVerifier)
             begun

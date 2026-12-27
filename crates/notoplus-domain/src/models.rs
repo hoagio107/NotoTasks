@@ -4,7 +4,8 @@ pub mod tasks;
 
 pub use config::{
     AccentPreset, ActiveWorkspaceManifest, CloudSyncProvider, DarkShade, DateFormatMode,
-    DesktopPrefs, FocusPresetRecord, FocusSessionRecord, HlcStamp, LocaleMode, NotificationKind,
+    DesktopPrefs, FocusPresetRecord, FocusSessionRecord, GLASS_TINT_DEFAULT, GLASS_TINT_MAX,
+    GLASS_TINT_MIN, GlassMode, HlcStamp, LocaleMode, MotionMode, NotificationKind,
     NotificationSettings, NotificationSoundKind, PersistedSavedTabGroup, PersistedTabGroup,
     PersistedTabItem, PersistedTabKind, PersistedWindowBounds, PersistedWorkspaceTabs,
     StoredNotification, TaskSortOption, TaskViewPrefs, ThemeMode, ThemePreset, UI_ZOOM_DEFAULT,

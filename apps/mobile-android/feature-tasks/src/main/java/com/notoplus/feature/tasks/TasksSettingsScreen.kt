@@ -156,6 +156,7 @@ private fun SettingsHubContent(
     }
     val localeSummary = if (state.locale == AppLocale.EN) "EN" else "VI"
     val syncConnected = state.pcloudAccount != null || state.googleAccount != null
+    val syncProviderName = if (state.cloudProvider == uniffi.notoplus_mobile_ffi.MobileCloudProvider.GOOGLE_DRIVE) s.cloudProviderGoogleDrive else s.cloudProviderPCloud
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -219,7 +220,7 @@ private fun SettingsHubContent(
                 NotoSettingsDivider()
                 NotoSettingsRow(
                     title = s.settingsCatSync,
-                    subtitle = s.settingsCatSyncDesc,
+                    subtitle = "$syncProviderName · ${s.settingsCatSyncDesc}",
                     icon = Icons.Rounded.Cloud,
                     iconTint = c.info,
                     trailingContent = {

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import uniffi.notoplus_mobile_ffi.MobileCloudProvider
 
 /**
  * Orchestrates pCloud and optional Google Tasks OAuth + 2-way sync state for [TasksViewModel].
@@ -19,6 +20,16 @@ internal class TasksSyncDelegate(
     private val onRefreshAll: () -> Unit,
     private val onRefreshEditingIfOpen: (String) -> Unit,
 ) {
+    fun setCloudProvider(provider: MobileCloudProvider) {
+        scope.launch {
+            NotoCoreRuntime.onIo {
+                runCatching { NotoCoreRuntime.authEngine(appCtx).setCloudProvider(provider) }
+            }.onSuccess { saved ->
+                state.update { it.copy(cloudProvider = saved, syncStatusMessage = null, isSyncError = false) }
+            }.onFailure { reportError(it.message) }
+        }
+    }
+
     fun connectPCloudBrowser(clientId: String, redirectUri: String, isEmbedded: Boolean) {
         scope.launch {
             TasksCloudCoordinator.launchPCloud(appCtx, clientId, redirectUri, isEmbedded)
@@ -72,8 +83,22 @@ internal class TasksSyncDelegate(
             state.update { it.copy(isSyncing = true, syncStatusMessage = null, isSyncError = false) }
             TasksCloudCoordinator.handleGoogleCallback(appCtx, uri)
                 .onSuccess { acct ->
-                    state.update { it.copy(googleAccount = acct, isSyncing = false) }
-                    refreshGoogleTaskLists()
+                    val cfg = NotoCoreRuntime.onIo {
+                        runCatching { NotoCoreRuntime.authEngine(appCtx).getGoogleTasksConfig() }.getOrNull()
+                    }
+                    state.update {
+                        it.copy(
+                            googleAccount = acct,
+                            googleConfig = cfg ?: it.googleConfig,
+                            isSyncing = false,
+                        )
+                    }
+                    if (state.value.cloudProvider == MobileCloudProvider.GOOGLE_DRIVE) {
+                        syncNow(forceFullGtasks = false)
+                    }
+                    if (cfg?.isEnabled == true || state.value.cloudProvider == MobileCloudProvider.P_CLOUD) {
+                        refreshGoogleTaskLists()
+                    }
                 }
                 .onFailure { reportError(it.message) }
         }

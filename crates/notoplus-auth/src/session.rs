@@ -1030,6 +1030,86 @@ async fn cache_google_avatar_async(
     Some(path.to_string_lossy().to_string())
 }
 
+/// Parameters for running the Google `OAuth2` Authorization Code + PKCE loopback flow.
+pub struct GoogleSignInParams<'a> {
+    pub manager: &'a AuthSessionManager,
+    pub cfg: &'a GoogleOAuthClientConfig,
+    pub endpoints: &'a GoogleOAuthEndpoints,
+    pub preferred_vault_dir: Option<&'a Path>,
+    pub locale: LocaleMode,
+    pub theme: ThemeMode,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+/// Runs the Google `OAuth2` Authorization Code + PKCE loopback flow with injectable endpoints & browser launcher.
+///
+/// # Errors
+/// Returns `AuthError` on missing client ID, browser launch failure, cancellation, timeout, state mismatch, or token exchange error.
+pub async fn run_google_pkce_sign_in_with_launcher_async<F>(
+    params: GoogleSignInParams<'_>,
+    launch_browser: F,
+) -> AuthResult<PublicGoogleAccount>
+where
+    F: FnOnce(&str) -> AuthResult<()>,
+{
+    let (listener, port) = start_loopback_listener().await?;
+    let redirect_uri = format!("http://127.0.0.1:{port}/oauth2callback");
+    let pkce = generate_pkce_pair();
+    let state = generate_oauth_state();
+    let auth_url = build_google_auth_url(
+        &params.cfg.client_id,
+        &redirect_uri,
+        &state,
+        &pkce.challenge,
+        params.endpoints,
+    )?;
+    launch_browser(&auth_url)?;
+
+    let code = await_loopback_callback_async(
+        listener,
+        &state,
+        Duration::from_secs(OAUTH_TIMEOUT_SECS),
+        &params.cancel_flag,
+        params.locale,
+    )
+    .await?;
+
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let (tokens, userinfo) = exchange_code_for_tokens_async(
+        &http,
+        params.cfg,
+        &code,
+        &pkce.verifier,
+        &redirect_uri,
+        params.endpoints,
+    )
+    .await?;
+
+    let account = params.manager.complete_login(
+        &userinfo,
+        &tokens,
+        params.preferred_vault_dir,
+        params.theme,
+        params.locale,
+    )?;
+    if let Some(cache_path) = cache_google_avatar_async(
+        &http,
+        params.manager.data_dir(),
+        &account.google_sub,
+        account.picture_url.as_deref(),
+    )
+    .await
+        && let Ok(updated) = params
+            .manager
+            .update_avatar_cache_path(&account.google_sub, &cache_path)
+    {
+        return Ok(updated);
+    }
+    Ok(account)
+}
+
 /// Runs the full interactive Google `OAuth2` Authorization Code + PKCE flow via system browser and loopback listener.
 ///
 /// # Errors
@@ -1043,52 +1123,17 @@ pub async fn run_google_pkce_sign_in_async(
     cancel_flag: Arc<AtomicBool>,
 ) -> AuthResult<PublicGoogleAccount> {
     let endpoints = GoogleOAuthEndpoints::default();
-    let (listener, port) = start_loopback_listener().await?;
-    let redirect_uri = format!("http://127.0.0.1:{port}/oauth2callback");
-    let pkce = generate_pkce_pair();
-    let state = generate_oauth_state();
-    let auth_url = build_google_auth_url(
-        &cfg.client_id,
-        &redirect_uri,
-        &state,
-        &pkce.challenge,
-        &endpoints,
-    )?;
-    open_external_url(&auth_url)?;
-
-    let code = await_loopback_callback_async(
-        listener,
-        &state,
-        Duration::from_secs(OAUTH_TIMEOUT_SECS),
-        &cancel_flag,
-        locale,
-    )
-    .await?;
-
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()?;
-    let (tokens, userinfo) = exchange_code_for_tokens_async(
-        &http,
-        cfg,
-        &code,
-        &pkce.verifier,
-        &redirect_uri,
-        &endpoints,
-    )
-    .await?;
-
-    let account = manager.complete_login(&userinfo, &tokens, preferred_vault_dir, theme, locale)?;
-    if let Some(cache_path) = cache_google_avatar_async(
-        &http,
-        manager.data_dir(),
-        &account.google_sub,
-        account.picture_url.as_deref(),
+    run_google_pkce_sign_in_with_launcher_async(
+        GoogleSignInParams {
+            manager,
+            cfg,
+            endpoints: &endpoints,
+            preferred_vault_dir,
+            locale,
+            theme,
+            cancel_flag,
+        },
+        |url| open_external_url(url).map_err(AuthError::Platform),
     )
     .await
-        && let Ok(updated) = manager.update_avatar_cache_path(&account.google_sub, &cache_path)
-    {
-        return Ok(updated);
-    }
-    Ok(account)
 }

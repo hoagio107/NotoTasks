@@ -13,6 +13,8 @@ mod win32_audio;
 mod win32_creds;
 #[cfg(target_os = "windows")]
 mod win32_daemon;
+#[cfg(target_os = "windows")]
+mod win32_wallpaper;
 
 pub use credentials::{CredentialStore, OsCredentialStore};
 pub use dialogs::{pick_attachment_file, pick_export_save_file, pick_vault_folder};
@@ -29,6 +31,76 @@ use std::path::{Component, Path, PathBuf};
 pub enum SingleInstanceState {
     Primary,
     ExistingActivated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WallpaperSample {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Encodes `value` as NUL-terminated UTF-16 using the workspace's single canonical helper.
+#[must_use]
+pub fn to_wide_null(value: &str) -> Vec<u16> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::wide(value)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+}
+
+/// Reads and downscales the active OS desktop wallpaper to `<= max_dim` pixels in RGBA format.
+#[must_use]
+pub fn read_wallpaper_sample(max_dim: u32) -> Option<WallpaperSample> {
+    read_wallpaper_sample_for_monitor(max_dim, None)
+}
+
+/// Reads and downscales the active wallpaper for a specific monitor rectangle `(left, top, right, bottom)`
+/// via `IDesktopWallpaper` COM on Windows, falling back to the primary desktop wallpaper.
+#[must_use]
+pub fn read_wallpaper_sample_for_monitor(
+    max_dim: u32,
+    monitor_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<WallpaperSample> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_wallpaper::read_wallpaper_sample_for_monitor(max_dim, monitor_rect)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (max_dim, monitor_rect);
+        None
+    }
+}
+
+/// Returns whether OS desktop translucency / glass effects are enabled in system settings.
+#[must_use]
+pub fn system_transparency_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_wallpaper::system_transparency_enabled()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
+}
+
+/// Returns whether OS client-area UI animations are enabled in system settings.
+#[must_use]
+pub fn system_animations_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_wallpaper::system_animations_enabled()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +164,30 @@ pub fn acquire_tasks_single_instance() -> SingleInstanceState {
     #[cfg(not(target_os = "windows"))]
     {
         SingleInstanceState::Primary
+    }
+}
+
+#[must_use]
+pub fn acquire_tasks_d2d_single_instance() -> SingleInstanceState {
+    #[cfg(target_os = "windows")]
+    {
+        win32::acquire_tasks_d2d_single_instance()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SingleInstanceState::Primary
+    }
+}
+
+#[must_use]
+pub fn is_gpui_tasks_app_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::is_gpui_tasks_app_running()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
     }
 }
 
