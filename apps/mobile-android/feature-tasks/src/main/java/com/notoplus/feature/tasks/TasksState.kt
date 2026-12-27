@@ -51,8 +51,17 @@ enum class TasksTab {
     SETTINGS,
 }
 
+enum class SettingsPage {
+    HUB,
+    APPEARANCE,
+    ALARMS,
+    RELIABILITY,
+    SYNC,
+}
+
 data class TasksUiState(
     val activeTab: TasksTab = TasksTab.TODAY,
+    val settingsPage: SettingsPage = SettingsPage.HUB,
     val selectedDateMs: Long = TaskDateHelpers.localMidnightMs(),
     val calendarMonthMs: Long = TaskDateHelpers.localMidnightMs(),
     val selectedProjectId: String? = null,

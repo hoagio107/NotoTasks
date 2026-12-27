@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -51,8 +52,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notoplus.core.ui.components.NotoBadge
+import com.notoplus.core.ui.components.NotoCard
 import com.notoplus.core.ui.components.NotoDivider
-import com.notoplus.core.ui.components.NotoListItem
+import com.notoplus.core.ui.components.NotoSettingsDivider
+import com.notoplus.core.ui.components.NotoSettingsGroup
+import com.notoplus.core.ui.components.NotoSettingsRow
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
 
@@ -136,7 +140,8 @@ internal fun WorkspaceHubScreen(
     val s = LocalNotoStrings.current
     val context = LocalContext.current
     val versionName = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("2.0.0")
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull().orEmpty().ifBlank { "2.0.0" }
     }
     val syncSubtitle = remember(state.lastSyncedAtMs, state.dateFormat, state.isSyncing, s) {
         when {
@@ -151,148 +156,141 @@ internal fun WorkspaceHubScreen(
             .fillMaxSize()
             .statusBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(bottom = 36.dp),
+            .padding(top = 14.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_brand_nototasks),
-                contentDescription = s.appTasksName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(68.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .border(1.dp, c.border, RoundedCornerShape(18.dp)),
-            )
-            Text(s.appTasksName, color = c.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            Text("v$versionName", color = c.textMuted, fontSize = 13.sp)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+            NotoCard(contentPadding = PaddingValues(14.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_brand_nototasks),
+                        contentDescription = s.appTasksName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, c.border, RoundedCornerShape(12.dp)),
+                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(s.appTasksName, color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                        Text(syncSubtitle ?: "v$versionName", color = c.textMuted, fontSize = 12.sp)
+                    }
+                    NotoBadge("v$versionName", c.primary)
+                }
+            }
         }
 
-        NotoDivider()
-        NotoListItem(
-            title = s.tabOverdue,
-            subtitle = s.workspaceOverdueDesc,
-            leadingIcon = Icons.Rounded.ErrorOutline,
-            leadingTint = c.destructive,
-            hasChevron = true,
-            trailingContent = if (state.overdueCount > 0) {
-                { NotoBadge("${state.overdueCount}", c.destructive) }
-            } else {
-                null
-            },
-            onClick = { vm.selectTab(TasksTab.OVERDUE) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabUpcoming,
-            subtitle = s.workspaceUpcomingDesc,
-            leadingIcon = Icons.Rounded.Schedule,
-            leadingTint = c.primary,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.UPCOMING) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabTags,
-            subtitle = s.workspaceTagsDesc,
-            leadingIcon = Icons.AutoMirrored.Rounded.Label,
-            leadingTint = c.info,
-            hasChevron = true,
-            trailingContent = if (state.tags.isNotEmpty()) {
-                { NotoBadge("${state.tags.size}", c.info) }
-            } else {
-                null
-            },
-            onClick = { vm.selectTab(TasksTab.TAGS) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabRecurring,
-            subtitle = s.workspaceRecurringDesc,
-            leadingIcon = Icons.Rounded.Repeat,
-            leadingTint = c.primary,
-            hasChevron = true,
-            trailingContent = if (state.recurring.active.isNotEmpty()) {
-                { NotoBadge("${state.recurring.active.size}", c.primary) }
-            } else {
-                null
-            },
-            onClick = { vm.selectTab(TasksTab.RECURRING) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabMatrix,
-            subtitle = s.workspaceMatrixDesc,
-            leadingIcon = Icons.Rounded.GridView,
-            leadingTint = c.warning,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.MATRIX) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabPomodoro,
-            subtitle = s.workspacePomodoroDesc,
-            leadingIcon = Icons.Rounded.Timer,
-            leadingTint = c.priorityHigh,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.POMODORO) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabTrash,
-            subtitle = s.workspaceTrashDesc,
-            leadingIcon = Icons.Rounded.DeleteOutline,
-            leadingTint = c.textMuted,
-            hasChevron = true,
-            trailingContent = if (state.trashCount > 0) {
-                { NotoBadge("${state.trashCount}", c.textMuted) }
-            } else {
-                null
-            },
-            onClick = { vm.selectTab(TasksTab.TRASH) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabStats,
-            subtitle = s.workspaceStatsDesc,
-            leadingIcon = Icons.Rounded.BarChart,
-            leadingTint = c.success,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.STATS) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabWidgets,
-            subtitle = s.workspaceWidgetsDesc,
-            leadingIcon = Icons.Rounded.Widgets,
-            leadingTint = c.accent,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.WIDGETS) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.pcloudSyncNow,
-            subtitle = syncSubtitle,
-            leadingIcon = Icons.Rounded.Sync,
-            leadingTint = c.info,
-            trailingContent = if (state.isSyncing) {
-                { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.primary) }
-            } else {
-                null
-            },
-            onClick = { if (!state.isSyncing) vm.syncNow(false) },
-        )
-        NotoDivider()
-        NotoListItem(
-            title = s.tabSettings,
-            subtitle = s.workspaceSettingsDesc,
-            leadingIcon = Icons.Rounded.Settings,
-            leadingTint = c.textMuted,
-            hasChevron = true,
-            onClick = { vm.selectTab(TasksTab.SETTINGS) },
-        )
+        NotoSettingsGroup(title = s.workspaceGroupPlanning) {
+            NotoSettingsRow(
+                title = s.tabOverdue,
+                subtitle = s.workspaceOverdueDesc,
+                icon = Icons.Rounded.ErrorOutline,
+                iconTint = c.destructive,
+                hasChevron = true,
+                trailingContent = if (state.overdueCount > 0) ({ NotoBadge("${state.overdueCount}", c.destructive) }) else null,
+                onClick = { vm.selectTab(TasksTab.OVERDUE) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabUpcoming,
+                subtitle = s.workspaceUpcomingDesc,
+                icon = Icons.Rounded.Schedule,
+                iconTint = c.primary,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.UPCOMING) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabRecurring,
+                subtitle = s.workspaceRecurringDesc,
+                icon = Icons.Rounded.Repeat,
+                iconTint = c.primary,
+                hasChevron = true,
+                trailingContent = if (state.recurring.active.isNotEmpty()) ({ NotoBadge("${state.recurring.active.size}", c.primary) }) else null,
+                onClick = { vm.selectTab(TasksTab.RECURRING) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabTags,
+                subtitle = s.workspaceTagsDesc,
+                icon = Icons.AutoMirrored.Rounded.Label,
+                iconTint = c.info,
+                hasChevron = true,
+                trailingContent = if (state.tags.isNotEmpty()) ({ NotoBadge("${state.tags.size}", c.info) }) else null,
+                onClick = { vm.selectTab(TasksTab.TAGS) },
+            )
+        }
+
+        NotoSettingsGroup(title = s.workspaceGroupFocus) {
+            NotoSettingsRow(
+                title = s.tabPomodoro,
+                subtitle = s.workspacePomodoroDesc,
+                icon = Icons.Rounded.Timer,
+                iconTint = c.priorityHigh,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.POMODORO) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabMatrix,
+                subtitle = s.workspaceMatrixDesc,
+                icon = Icons.Rounded.GridView,
+                iconTint = c.warning,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.MATRIX) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabStats,
+                subtitle = s.workspaceStatsDesc,
+                icon = Icons.Rounded.BarChart,
+                iconTint = c.success,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.STATS) },
+            )
+        }
+
+        NotoSettingsGroup(title = s.workspaceGroupSystem) {
+            NotoSettingsRow(
+                title = s.tabWidgets,
+                subtitle = s.workspaceWidgetsDesc,
+                icon = Icons.Rounded.Widgets,
+                iconTint = c.accent,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.WIDGETS) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabTrash,
+                subtitle = s.workspaceTrashDesc,
+                icon = Icons.Rounded.DeleteOutline,
+                iconTint = c.textMuted,
+                hasChevron = true,
+                trailingContent = if (state.trashCount > 0) ({ NotoBadge("${state.trashCount}", c.textMuted) }) else null,
+                onClick = { vm.selectTab(TasksTab.TRASH) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.pcloudSyncNow,
+                subtitle = syncSubtitle,
+                icon = Icons.Rounded.Sync,
+                iconTint = c.info,
+                trailingContent = if (state.isSyncing) ({ CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = c.primary) }) else null,
+                onClick = { if (!state.isSyncing) vm.syncNow(false) },
+            )
+            NotoSettingsDivider()
+            NotoSettingsRow(
+                title = s.tabSettings,
+                subtitle = s.workspaceSettingsDesc,
+                icon = Icons.Rounded.Settings,
+                iconTint = c.textMuted,
+                hasChevron = true,
+                onClick = { vm.selectTab(TasksTab.SETTINGS) },
+            )
+        }
     }
 }

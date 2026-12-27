@@ -50,6 +50,31 @@ interface NotoPomodoroStrings {
     val reliabilityAutoStartTitle: String
     val reliabilityAutoStartDesc: String
     val kanbanMoveColumnTitle: String
+    val settingsCatAppearance: String
+    val settingsCatAppearanceDesc: String
+    val settingsCatAlarms: String
+    val settingsCatAlarmsDesc: String
+    val settingsCatReliability: String
+    val settingsCatReliabilityDesc: String
+    val settingsCatSync: String
+    val settingsCatSyncDesc: String
+    val settingsGroupGeneral: String
+    val settingsGroupSystem: String
+    val settingsGroupCalendarDisplay: String
+    val settingsGroupQuickTests: String
+    val settingsGroupPermissions: String
+    val settingsThemeLabel: String
+    val settingsLanguageLabel: String
+    val settingsDateFormatLabel: String
+    val settingsStatusConnected: String
+    val settingsStatusNotConnected: String
+    val settingsHealthOkTitle: String
+    val settingsHealthOkDesc: String
+    val settingsHealthWarnTitle: String
+    val settingsHealthWarnDesc: String
+    val workspaceGroupPlanning: String
+    val workspaceGroupFocus: String
+    val workspaceGroupSystem: String
 }
 
 @Immutable
@@ -100,6 +125,31 @@ private data class NotoPomodoroStringsData(
     override val reliabilityAutoStartTitle: String,
     override val reliabilityAutoStartDesc: String,
     override val kanbanMoveColumnTitle: String,
+    override val settingsCatAppearance: String,
+    override val settingsCatAppearanceDesc: String,
+    override val settingsCatAlarms: String,
+    override val settingsCatAlarmsDesc: String,
+    override val settingsCatReliability: String,
+    override val settingsCatReliabilityDesc: String,
+    override val settingsCatSync: String,
+    override val settingsCatSyncDesc: String,
+    override val settingsGroupGeneral: String,
+    override val settingsGroupSystem: String,
+    override val settingsGroupCalendarDisplay: String,
+    override val settingsGroupQuickTests: String,
+    override val settingsGroupPermissions: String,
+    override val settingsThemeLabel: String,
+    override val settingsLanguageLabel: String,
+    override val settingsDateFormatLabel: String,
+    override val settingsStatusConnected: String,
+    override val settingsStatusNotConnected: String,
+    override val settingsHealthOkTitle: String,
+    override val settingsHealthOkDesc: String,
+    override val settingsHealthWarnTitle: String,
+    override val settingsHealthWarnDesc: String,
+    override val workspaceGroupPlanning: String,
+    override val workspaceGroupFocus: String,
+    override val workspaceGroupSystem: String,
 ) : NotoPomodoroStrings
 
 internal fun buildViPomodoroStrings(): NotoPomodoroStrings = NotoPomodoroStringsData(
@@ -149,6 +199,31 @@ internal fun buildViPomodoroStrings(): NotoPomodoroStrings = NotoPomodoroStrings
     reliabilityAutoStartTitle = "Quyền tự khởi chạy (Xiaomi / Oppo / Samsung)",
     reliabilityAutoStartDesc = "Mở cài đặt hãng để cho phép chạy nền và nhận báo thức sau khi khởi động lại",
     kanbanMoveColumnTitle = "Chuyển sang cột ưu tiên",
+    settingsCatAppearance = "Giao diện & Hiển thị",
+    settingsCatAppearanceDesc = "Chủ đề sáng/tối, ngôn ngữ, định dạng ngày & lịch âm",
+    settingsCatAlarms = "Báo thức & Thanh tạo nhanh",
+    settingsCatAlarmsDesc = "Nhạc chuông, báo lại, thanh thông báo ghim & thử chuông",
+    settingsCatReliability = "Chạy nền & Quyền hệ thống",
+    settingsCatReliabilityDesc = "Chống tối ưu pin khi dùng Widget, tự khởi chạy & nạp lịch 14 ngày",
+    settingsCatSync = "Đồng bộ Đám mây",
+    settingsCatSyncDesc = "pCloud, Google Tasks & lịch tự động đồng bộ",
+    settingsGroupGeneral = "Chung",
+    settingsGroupSystem = "Hệ thống & Đồng bộ",
+    settingsGroupCalendarDisplay = "Lịch & Danh sách việc",
+    settingsGroupQuickTests = "Kiểm thử nhanh",
+    settingsGroupPermissions = "Quyền Android",
+    settingsThemeLabel = "Chủ đề",
+    settingsLanguageLabel = "Ngôn ngữ",
+    settingsDateFormatLabel = "Định dạng ngày",
+    settingsStatusConnected = "Đã kết nối",
+    settingsStatusNotConnected = "Chưa kết nối",
+    settingsHealthOkTitle = "Báo thức chạy nền đã sẵn sàng",
+    settingsHealthOkDesc = "Hệ thống không giới hạn pin và đã cấp đủ quyền nhắc nhở",
+    settingsHealthWarnTitle = "Cần cấp quyền để tránh lỡ báo thức",
+    settingsHealthWarnDesc = "Hãy tắt tối ưu pin và bật đủ quyền bên dưới khi bạn chủ yếu dùng Widget",
+    workspaceGroupPlanning = "Kế hoạch",
+    workspaceGroupFocus = "Tập trung & Phân tích",
+    workspaceGroupSystem = "Tiện ích & Hệ thống",
 )
 
 internal fun buildEnPomodoroStrings(): NotoPomodoroStrings = NotoPomodoroStringsData(
@@ -198,4 +273,29 @@ internal fun buildEnPomodoroStrings(): NotoPomodoroStrings = NotoPomodoroStrings
     reliabilityAutoStartTitle = "OEM Auto-Start (Xiaomi / Oppo / Samsung)",
     reliabilityAutoStartDesc = "Open manufacturer background/auto-start manager so alarms survive reboots",
     kanbanMoveColumnTitle = "Move to priority column",
+    settingsCatAppearance = "Appearance & Display",
+    settingsCatAppearanceDesc = "Theme, language, date format & lunar calendar",
+    settingsCatAlarms = "Alarms & Quick-Add Bar",
+    settingsCatAlarmsDesc = "Default ringtone, snooze, pinned quick-add bar & tests",
+    settingsCatReliability = "Background & Permissions",
+    settingsCatReliabilityDesc = "Widget Doze protection, battery optimization & 14-day schedule",
+    settingsCatSync = "Cloud Sync",
+    settingsCatSyncDesc = "pCloud, Google Tasks & sync interval",
+    settingsGroupGeneral = "General",
+    settingsGroupSystem = "System & Cloud",
+    settingsGroupCalendarDisplay = "Calendar & Task List",
+    settingsGroupQuickTests = "Diagnostics",
+    settingsGroupPermissions = "Android Permissions",
+    settingsThemeLabel = "Theme",
+    settingsLanguageLabel = "Language",
+    settingsDateFormatLabel = "Date format",
+    settingsStatusConnected = "Connected",
+    settingsStatusNotConnected = "Not connected",
+    settingsHealthOkTitle = "Background alarms ready",
+    settingsHealthOkDesc = "Battery is unrestricted and alarm permissions are granted",
+    settingsHealthWarnTitle = "Action needed for reliable alarms",
+    settingsHealthWarnDesc = "Disable battery optimization and grant permissions below for widget-only use",
+    workspaceGroupPlanning = "Planning",
+    workspaceGroupFocus = "Focus & Insights",
+    workspaceGroupSystem = "Tools & System",
 )

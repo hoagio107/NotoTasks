@@ -64,6 +64,7 @@ fun NotoTasksRootScreen(
         when {
             searchDrawerOpen -> searchDrawerOpen = false
             state.isSelectionMode || state.selectedIds.isNotEmpty() -> vm.clearSelection()
+            state.activeTab == TasksTab.SETTINGS && state.settingsPage != SettingsPage.HUB -> vm.selectSettingsPage(SettingsPage.HUB)
             state.activeTab == TasksTab.PROJECTS && state.selectedProjectId != null -> vm.selectTab(TasksTab.PROJECTS)
             state.activeTab == TasksTab.TAGS && state.selectedTagName != null -> vm.selectTab(TasksTab.TAGS)
             isWorkspaceSub -> vm.selectTab(TasksTab.WORKSPACE)

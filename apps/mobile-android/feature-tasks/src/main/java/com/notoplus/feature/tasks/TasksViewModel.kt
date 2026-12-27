@@ -86,6 +86,8 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
 
     fun reloadFromDiskAndRefresh() = queryDelegate.reloadFromDiskAndRefresh()
     fun clearSnackbar() = _state.update { it.copy(snackbarMessage = null) }
+    fun selectSettingsPage(page: SettingsPage) = _state.update { it.copy(settingsPage = page) }
+    fun openReliabilitySettings() = _state.update { it.copy(activeTab = TasksTab.SETTINGS, settingsPage = SettingsPage.RELIABILITY) }
 
     fun selectTab(tab: TasksTab, projectId: String? = null, tagName: String? = null, resetDateToToday: Boolean = false) {
         val nextDate = if (resetDateToToday) TaskDateHelpers.localMidnightMs() else _state.value.selectedDateMs
@@ -93,6 +95,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 activeTab = tab,
+                settingsPage = if (tab == TasksTab.SETTINGS) it.settingsPage else SettingsPage.HUB,
                 selectedDateMs = nextDate,
                 selectedProjectId = projectId,
                 selectedTagName = tagName,

@@ -1,56 +1,55 @@
 package com.notoplus.feature.tasks
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NightsStay
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.notoplus.core.auth.PCloudSyncSection
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.notoplus.core.rust.AppDateFormat
 import com.notoplus.core.rust.AppLocale
 import com.notoplus.core.rust.AppThemeMode
 import com.notoplus.core.rust.NotoCoreRuntime
-import com.notoplus.core.ui.components.NotoCard
-import com.notoplus.core.ui.components.NotoChip
-import com.notoplus.core.ui.components.NotoConfirmDialog
-import com.notoplus.core.ui.components.NotoDangerButton
-import com.notoplus.core.ui.components.NotoDivider
-import com.notoplus.core.ui.components.NotoInputField
-import com.notoplus.core.ui.components.NotoListItem
-import com.notoplus.core.ui.components.NotoPrimaryButton
-import com.notoplus.core.ui.components.NotoSecondaryButton
+import com.notoplus.core.ui.components.NotoBadge
+import com.notoplus.core.ui.components.NotoBanner
 import com.notoplus.core.ui.components.NotoSegmentedControl
-import com.notoplus.core.ui.components.NotoV1SectionHeader
+import com.notoplus.core.ui.components.NotoSettingsControlBlock
+import com.notoplus.core.ui.components.NotoSettingsDivider
+import com.notoplus.core.ui.components.NotoSettingsGroup
+import com.notoplus.core.ui.components.NotoSettingsRow
 import com.notoplus.core.ui.components.NotoV1SubHeader
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
+import com.notoplus.feature.alarm.AlarmReliabilityHelper
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 
 @Composable
@@ -63,173 +62,250 @@ fun TasksSettingsScreen(
     googleRedirectUri: String,
 ) {
     val context = LocalContext.current
-    val c = NotoThemeTokens.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
     val s = LocalNotoStrings.current
-    var googleClientInput by remember { mutableStateOf(embeddedGoogleClientId) }
-    var confirmDisconnectGoogle by remember { mutableStateOf(false) }
     var scheduledAlarms by remember { mutableIntStateOf(0) }
+    var needsReliability by remember { mutableStateOf(AlarmReliabilityHelper.needsReliabilityAttention(context)) }
     val versionName = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("2.0.0")
-    }
-    val lastSyncLabel = remember(state.lastSyncedAtMs, state.dateFormat) {
-        if (state.lastSyncedAtMs > 0L) {
-            "${TaskDateHelpers.formatDate(state.lastSyncedAtMs, state.dateFormat)} ${TaskDateHelpers.formatTimeHm(state.lastSyncedAtMs)}"
-        } else {
-            null
-        }
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
+            .getOrNull().orEmpty().ifBlank { "2.0.0" }
     }
 
     LaunchedEffect(Unit) {
-        val savedG = NotoCoreRuntime.onIo { NotoCoreRuntime.readGoogleClientIdOverride(context) }
-        if (googleClientInput.isBlank() && savedG.isNotBlank()) googleClientInput = savedG
         scheduledAlarms = NotoCoreRuntime.onIo { AlarmSyncCoordinator.scheduledCount(context) }
     }
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            if (ev == Lifecycle.Event.ON_RESUME) {
+                needsReliability = AlarmReliabilityHelper.needsReliabilityAttention(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
-    val intervals = listOf(15, 30, 60, 0)
-    val themeModes = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK)
+    val pageTitle = when (state.settingsPage) {
+        SettingsPage.HUB -> s.tabSettings
+        SettingsPage.APPEARANCE -> s.settingsCatAppearance
+        SettingsPage.ALARMS -> s.settingsCatAlarms
+        SettingsPage.RELIABILITY -> s.settingsCatReliability
+        SettingsPage.SYNC -> s.settingsCatSync
+    }
+    val pageSubtitle = when (state.settingsPage) {
+        SettingsPage.HUB -> s.settingsSubtitle
+        else -> null
+    }
+    val onBack: () -> Unit = {
+        if (state.settingsPage == SettingsPage.HUB) {
+            vm.selectTab(TasksTab.WORKSPACE)
+        } else {
+            vm.selectSettingsPage(SettingsPage.HUB)
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
-        NotoV1SubHeader(title = s.tabSettings, subtitle = s.settingsSubtitle, onBack = { vm.selectTab(TasksTab.WORKSPACE) })
-        NotoDivider(inset = 0.dp)
-        LazyColumn(
+        NotoV1SubHeader(title = pageTitle, subtitle = pageSubtitle, onBack = onBack)
+        AnimatedContent(
+            targetState = state.settingsPage,
+            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            label = "settings_page",
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
-        ) {
+        ) { page ->
+            when (page) {
+                SettingsPage.HUB -> SettingsHubContent(
+                    state = state,
+                    needsReliability = needsReliability,
+                    scheduledAlarms = scheduledAlarms,
+                    versionName = versionName,
+                    onOpenPage = { vm.selectSettingsPage(it) },
+                )
+                SettingsPage.APPEARANCE -> SettingsAppearancePage(state = state, vm = vm)
+                SettingsPage.ALARMS -> SettingsAlarmsPage(onToast = { vm.showToast(it) })
+                SettingsPage.RELIABILITY -> SettingsReliabilityPage(
+                    scheduledAlarms = scheduledAlarms,
+                    onAlarmsResynced = { scheduledAlarms = it },
+                    onToast = { vm.showToast(it) },
+                )
+                SettingsPage.SYNC -> SettingsSyncPage(
+                    state = state,
+                    vm = vm,
+                    embeddedPCloudClientId = embeddedPCloudClientId,
+                    embeddedGoogleClientId = embeddedGoogleClientId,
+                    pcloudRedirectUri = pcloudRedirectUri,
+                    googleRedirectUri = googleRedirectUri,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsHubContent(
+    state: TasksUiState,
+    needsReliability: Boolean,
+    scheduledAlarms: Int,
+    versionName: String,
+    onOpenPage: (SettingsPage) -> Unit,
+) {
+    val c = NotoThemeTokens.colors
+    val s = LocalNotoStrings.current
+    val themeSummary = when (state.themeMode) {
+        AppThemeMode.SYSTEM -> s.themeSystem
+        AppThemeMode.LIGHT -> s.themeLight
+        AppThemeMode.DARK -> s.themeDark
+    }
+    val localeSummary = if (state.locale == AppLocale.EN) "EN" else "VI"
+    val syncConnected = state.pcloudAccount != null || state.googleAccount != null
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        if (needsReliability) {
             item {
-                NotoV1SectionHeader(s.appearanceSection, dotColor = c.primary)
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                    NotoBanner(
+                        text = s.reliabilityBannerText,
+                        toneColor = c.warning,
+                        icon = Icons.Rounded.BatteryAlert,
+                        actionLabel = s.reliabilityBannerAction,
+                        onAction = { onOpenPage(SettingsPage.RELIABILITY) },
+                    )
+                }
+            }
+        }
+
+        item {
+            NotoSettingsGroup(title = s.settingsGroupGeneral) {
+                NotoSettingsRow(
+                    title = s.settingsCatAppearance,
+                    subtitle = s.settingsCatAppearanceDesc,
+                    icon = Icons.Rounded.Palette,
+                    iconTint = c.primary,
+                    valueText = "$themeSummary · $localeSummary",
+                    hasChevron = true,
+                    onClick = { onOpenPage(SettingsPage.APPEARANCE) },
+                )
+                NotoSettingsDivider()
+                NotoSettingsRow(
+                    title = s.settingsCatAlarms,
+                    subtitle = s.settingsCatAlarmsDesc,
+                    icon = Icons.Rounded.Alarm,
+                    iconTint = c.warning,
+                    hasChevron = true,
+                    onClick = { onOpenPage(SettingsPage.ALARMS) },
+                )
+            }
+        }
+
+        item {
+            NotoSettingsGroup(title = s.settingsGroupSystem) {
+                NotoSettingsRow(
+                    title = s.settingsCatReliability,
+                    subtitle = s.settingsCatReliabilityDesc,
+                    icon = Icons.Rounded.Shield,
+                    iconTint = if (needsReliability) c.destructive else c.success,
+                    trailingContent = {
+                        if (needsReliability) {
+                            NotoBadge("!", c.destructive)
+                        } else {
+                            NotoBadge("$scheduledAlarms", c.success)
+                        }
+                    },
+                    hasChevron = true,
+                    onClick = { onOpenPage(SettingsPage.RELIABILITY) },
+                )
+                NotoSettingsDivider()
+                NotoSettingsRow(
+                    title = s.settingsCatSync,
+                    subtitle = s.settingsCatSyncDesc,
+                    icon = Icons.Rounded.Cloud,
+                    iconTint = c.info,
+                    trailingContent = {
+                        NotoBadge(
+                            text = if (syncConnected) s.settingsStatusConnected else s.settingsStatusNotConnected,
+                            toneColor = if (syncConnected) c.success else c.textMuted,
+                        )
+                    },
+                    hasChevron = true,
+                    onClick = { onOpenPage(SettingsPage.SYNC) },
+                )
+                NotoSettingsDivider()
+                NotoSettingsRow(
+                    title = s.appVersionLabel,
+                    icon = Icons.Rounded.Info,
+                    iconTint = c.textMuted,
+                    valueText = "v$versionName",
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsAppearancePage(
+    state: TasksUiState,
+    vm: TasksViewModel,
+) {
+    val c = NotoThemeTokens.colors
+    val s = LocalNotoStrings.current
+    val themeModes = listOf(AppThemeMode.SYSTEM, AppThemeMode.LIGHT, AppThemeMode.DARK)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        item {
+            NotoSettingsGroup(title = s.appearanceSection) {
+                NotoSettingsControlBlock(label = s.settingsThemeLabel) {
                     NotoSegmentedControl(
                         labels = listOf(s.themeSystem, s.themeLight, s.themeDark),
                         selectedIndex = themeModes.indexOf(state.themeMode).coerceAtLeast(0),
                         onSelect = { vm.setThemeMode(themeModes[it]) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                NotoSettingsDivider(insetStart = 14.dp)
+                NotoSettingsControlBlock(label = s.settingsLanguageLabel) {
                     NotoSegmentedControl(
                         labels = listOf("Tiếng Việt", "English"),
                         selectedIndex = if (state.locale == AppLocale.EN) 1 else 0,
                         onSelect = { vm.setLocale(if (it == 1) AppLocale.EN else AppLocale.VI) },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                }
+                NotoSettingsDivider(insetStart = 14.dp)
+                NotoSettingsControlBlock(label = s.settingsDateFormatLabel) {
                     NotoSegmentedControl(
                         labels = listOf("DD/MM/YYYY", "MM/DD/YYYY"),
                         selectedIndex = if (state.dateFormat == AppDateFormat.MDY) 1 else 0,
                         onSelect = { vm.setDateFormat(if (it == 1) AppDateFormat.MDY else AppDateFormat.DMY) },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Text(s.syncIntervalLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    NotoSegmentedControl(
-                        labels = intervals.map { if (it == 0) s.syncManualOnly else "${it}m" },
-                        selectedIndex = intervals.indexOf(state.syncIntervalMinutes).coerceAtLeast(0),
-                        onSelect = { vm.setSyncInterval(intervals[it]) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
-                NotoDivider()
-                NotoListItem(
+            }
+        }
+
+        item {
+            NotoSettingsGroup(title = s.settingsGroupCalendarDisplay) {
+                NotoSettingsRow(
                     title = s.showLunarLabel,
-                    leadingIcon = Icons.Rounded.NightsStay,
+                    icon = Icons.Rounded.NightsStay,
+                    iconTint = c.primary,
                     trailingContent = { Switch(checked = state.showLunar, onCheckedChange = { vm.setShowLunar(it) }) },
                     onClick = { vm.setShowLunar(!state.showLunar) },
                 )
-                NotoDivider()
-                NotoListItem(
+                NotoSettingsDivider()
+                NotoSettingsRow(
                     title = s.groupTimeBlocksLabel,
-                    leadingIcon = Icons.Rounded.Schedule,
+                    icon = Icons.Rounded.Schedule,
+                    iconTint = c.info,
                     trailingContent = { Switch(checked = state.groupTimeBlocks, onCheckedChange = { vm.setGroupTimeBlocks(it) }) },
                     onClick = { vm.setGroupTimeBlocks(!state.groupTimeBlocks) },
                 )
-                NotoDivider(inset = 0.dp)
-            }
-
-            item {
-                SettingsBackgroundReliabilitySection(onAlarmsResynced = { scheduledAlarms = it }, onToast = { vm.showToast(it) })
-                NotoDivider(inset = 0.dp)
-                SettingsAlarmAndVoiceSection(scheduledAlarms = scheduledAlarms, onToast = { vm.showToast(it) })
-                NotoDivider(inset = 0.dp)
-            }
-
-            item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PCloudSyncSection(
-                        account = state.pcloudAccount,
-                        embeddedClientId = embeddedPCloudClientId,
-                        redirectUri = pcloudRedirectUri,
-                        isSyncing = state.isSyncing,
-                        statusMessage = state.syncStatusMessage,
-                        isStatusError = state.isSyncError,
-                        lastSyncedLabel = lastSyncLabel,
-                        onConnectBrowser = { id -> vm.connectPCloudBrowser(id, pcloudRedirectUri, embeddedPCloudClientId.isNotBlank()) },
-                        onConnectPastedUrl = { id, url -> vm.connectPCloudPastedUrl(id, url) },
-                        onSyncNow = { vm.syncNow(false) },
-                        onDisconnect = { vm.disconnectPCloud() },
-                    )
-                    NotoCard {
-                        Text(s.gtasksSection, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(Modifier.height(8.dp))
-                        if (state.googleAccount != null) {
-                            Text(state.googleAccount.email, color = c.textMuted, fontSize = 13.sp)
-                            Spacer(Modifier.height(6.dp))
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(s.activeLabel, color = c.textPrimary, fontSize = 14.sp)
-                                Switch(checked = state.googleConfig?.isEnabled ?: true, onCheckedChange = { vm.setGoogleTasksEnabled(it) })
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                NotoSecondaryButton(s.gtasksRefreshLists, { vm.refreshGoogleTaskLists() }, icon = Icons.Rounded.Refresh)
-                                NotoSecondaryButton(s.gtasksForceResync, { vm.syncNow(forceFullGtasks = true) }, icon = Icons.Rounded.Sync)
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            NotoDangerButton(s.gtasksDisconnect, { confirmDisconnectGoogle = true }, modifier = Modifier.fillMaxWidth())
-                            state.googleConfig?.mappings?.forEach { m ->
-                                val isProj = m.targetIsProject
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(m.googleTaskListTitle, color = c.textPrimary, fontSize = 13.sp)
-                                        NotoChip(
-                                            label = if (isProj) s.gtasksTargetProject else s.gtasksTargetInbox,
-                                            selected = isProj,
-                                            onClick = { vm.toggleGoogleMapping(m.googleTaskListId, m.isEnabled, !isProj, m.projectId) },
-                                        )
-                                    }
-                                    Switch(checked = m.isEnabled, onCheckedChange = { vm.toggleGoogleMapping(m.googleTaskListId, it, isProj, m.projectId) })
-                                }
-                            }
-                        } else {
-                            if (embeddedGoogleClientId.isBlank()) {
-                                NotoInputField(googleClientInput, { googleClientInput = it }, s.gtasksClientIdHint, showClearButton = true)
-                                Spacer(Modifier.height(8.dp))
-                            }
-                            val effGoogle = embeddedGoogleClientId.ifBlank { googleClientInput.trim() }
-                            NotoPrimaryButton(
-                                text = s.gtasksConnect,
-                                enabled = effGoogle.isNotBlank(),
-                                icon = Icons.Rounded.Cloud,
-                                onClick = { vm.connectGoogleTasksBrowser(effGoogle, googleRedirectUri) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                NotoDivider(inset = 0.dp)
-                NotoListItem(title = s.appVersionLabel, rightText = "v$versionName", leadingIcon = Icons.Rounded.Info)
             }
         }
-    }
-
-    if (confirmDisconnectGoogle) {
-        NotoConfirmDialog(
-            title = s.confirmDisconnectTitle,
-            message = s.confirmDisconnectMsg,
-            confirmText = s.gtasksDisconnect,
-            cancelText = s.cancel,
-            onConfirm = { confirmDisconnectGoogle = false; vm.disconnectGoogleTasks() },
-            onDismiss = { confirmDisconnectGoogle = false },
-        )
     }
 }

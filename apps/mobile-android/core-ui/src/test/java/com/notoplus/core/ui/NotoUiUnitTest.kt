@@ -53,5 +53,8 @@ class NotoUiUnitTest {
         assertNotEquals(vi.reliabilityBatteryTitle, en.reliabilityBatteryTitle)
         assertNotEquals(vi.reliabilityAutoStartTitle, en.reliabilityAutoStartTitle)
         assertNotEquals(vi.kanbanMoveColumnTitle, en.kanbanMoveColumnTitle)
+        assertNotEquals(vi.settingsCatAppearance, en.settingsCatAppearance)
+        assertNotEquals(vi.settingsCatReliability, en.settingsCatReliability)
+        assertNotEquals(vi.workspaceGroupPlanning, en.workspaceGroupPlanning)
     }
 }

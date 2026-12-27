@@ -132,7 +132,7 @@ fun TasksListScreen(
                             text = s.reliabilityBannerText,
                             toneColor = c.warning,
                             actionLabel = s.reliabilityBannerAction,
-                            onAction = { vm.selectTab(TasksTab.SETTINGS) },
+                            onAction = { vm.openReliabilitySettings() },
                         )
                     }
                 }
