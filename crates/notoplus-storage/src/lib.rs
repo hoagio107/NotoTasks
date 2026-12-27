@@ -1,39 +1,24 @@
-pub mod diary_fs;
 pub mod error;
 pub mod manifest;
-pub mod markdown_vault;
-pub mod notes_fs;
 pub mod persistence;
-pub mod search_index;
 pub mod watcher;
 
 #[cfg(test)]
 mod unit_tests;
 
-pub use diary_fs::{
-    clear_diary_pin, delete_diary_entry, is_diary_pin_configured, list_diary_entries,
-    save_diary_entry_atomic, set_diary_pin, verify_diary_pin,
-};
 pub use error::{StorageError, StorageResult};
 pub use manifest::{
-    ResolvedWorkspace, default_local_data_root, resolve_default_workspace,
-    resolve_workspace_from_root,
-};
-pub use markdown_vault::{
-    extract_inline_tags, extract_plain_text_from_blocknote, extract_wiki_links,
-    parse_markdown_note, serialize_markdown_note,
-};
-pub use notes_fs::{
-    VaultIndexFile, create_markdown_note, create_note_from_template, create_vault_backup,
-    create_workspace_folder, delete_markdown_note_permanently, ensure_vault_structure,
-    import_attachment, list_templates, load_all_vault_documents, move_workspace_entry,
-    read_note_document, rename_workspace_entry, save_markdown_note_atomic, save_markdown_template,
-    scan_workspace_tree, set_markdown_note_trashed, summarize_vault, toggle_markdown_note_favorite,
-    update_markdown_note_content,
+    ResolvedWorkspace, WorkspaceManifestInput, default_local_data_root, resolve_default_workspace,
+    resolve_workspace_from_root, write_active_workspace_manifest,
 };
 pub use persistence::{
-    atomic_write_bytes, load_tasks_snapshot, load_widget_config, save_tasks_snapshot,
-    save_widget_config,
+    atomic_write_bytes, ensure_vault_structure, load_desktop_prefs, load_tasks_snapshot,
+    load_widget_config, merge_desktop_prefs_three_way, merge_desktop_prefs_three_way_at,
+    merge_desktop_prefs_three_way_hlc, merge_local_desktop_prefs_onto_disk,
+    resolve_local_hlc_node_id, save_desktop_prefs, save_desktop_prefs_merged_locked,
+    save_desktop_prefs_three_way_locked, save_desktop_prefs_three_way_locked_at,
+    save_desktop_prefs_three_way_locked_hlc, save_tasks_snapshot, save_widget_config,
+    stamp_changed_desktop_prefs_fields, stamp_changed_desktop_prefs_fields_hlc,
+    update_desktop_prefs_locked,
 };
-pub use search_index::{VaultSearchIndex, normalize_search_text};
 pub use watcher::{WatchSignal, WorkspaceWatcher};

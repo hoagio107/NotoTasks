@@ -2,11 +2,29 @@ use crate::drive_client::AccessTokenSource;
 use crate::error::{SyncError, SyncResult, sanitize_http_error_detail};
 use reqwest::Method;
 use reqwest::header::HeaderMap;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 pub(crate) const HTTP_TIMEOUT_SECS: u64 = 20;
 pub(crate) const DEFAULT_BACKOFF_DELAYS_MS: [u64; 2] = [400, 1200];
 pub(crate) const MAX_RETRY_AFTER_MS: u64 = 5_000;
+
+static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+/// Returns a process-wide pooled `reqwest::Client` reusing TLS sessions and keep-alive sockets.
+///
+/// # Errors
+/// Returns `SyncError::Http` only if building the initial client fails.
+pub(crate) fn shared_http_client() -> SyncResult<reqwest::Client> {
+    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let built = reqwest::Client::builder()
+        .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .pool_max_idle_per_host(6)
+        .build()?;
+    Ok(SHARED_HTTP_CLIENT.get_or_init(|| built).clone())
+}
 
 pub(crate) fn map_reqwest_err(err: reqwest::Error) -> SyncError {
     if err.is_connect() || err.is_timeout() {

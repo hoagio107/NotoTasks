@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<lint>
+    <issue id="MissingTranslation" severity="warning" />
+    <issue id="ExtraTranslation" severity="warning" />
+    <issue id="HardcodedText" severity="warning" />
+    <issue id="ObsoleteSdkInt" severity="error" />
+    <issue id="NewApi" severity="error">
+        <!-- UniFFI 0.29 generated bindings guard java.lang.ref.Cleaner (API 33+) at runtime -->
+        <ignore path="**/uniffi/**" />
+    </issue>
+    <issue id="InlinedApi" severity="warning" />
+    <issue id="ExportedReceiver" severity="error" />
+    <issue id="ExportedService" severity="error" />
+    <issue id="ExportedContentProvider" severity="error" />
+    <issue id="TrustAllX509TrustManager" severity="error" />
+    <issue id="SetJavaScriptEnabled" severity="error" />
+    <issue id="AllowBackup" severity="error" />
+    <issue id="StopShip" severity="error" />
+</lint>

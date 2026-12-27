@@ -1,12 +1,11 @@
 use crate::drive_client::AccessTokenSource;
 use crate::error::{SyncError, SyncResult};
 use crate::http_retry::{
-    AuthedBody, DEFAULT_BACKOFF_DELAYS_MS, HTTP_TIMEOUT_SECS, send_authed_with_retry,
+    AuthedBody, DEFAULT_BACKOFF_DELAYS_MS, send_authed_with_retry, shared_http_client,
 };
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
 use url::Url;
 
 const DEFAULT_TASKS_API_BASE: &str = "https://tasks.googleapis.com/tasks/v1";
@@ -182,9 +181,7 @@ impl GoogleTasksHttpClient {
         endpoints: GoogleTasksEndpoints,
         token_source: Arc<dyn AccessTokenSource>,
     ) -> SyncResult<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build()?;
+        let http = shared_http_client()?;
         Ok(Self {
             http,
             endpoints,

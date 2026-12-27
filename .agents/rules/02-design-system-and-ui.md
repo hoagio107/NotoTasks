@@ -4,40 +4,44 @@ trigger: always_on
 
 # Unified Design System & Strict Component UI Contract
 
-UI in `apps/mobile` MUST be assembled strictly from standardized, reusable Design System bricks under `apps/mobile/src/components/ui/`. Ad-hoc UI authoring in screens or feature modals is prohibited.
+All user-facing UI across the workspace MUST be assembled from standardized, centralized Design System primitives and semantic theme tokens rather than ad-hoc styling inside feature screens:
 
-## 1. Forbidden UI Patterns (Mechanically Blocked by ESLint)
+- **Desktop Rust (`apps/desktop-rust`, `apps/tasks-desktop`, `apps/widget-rust`)**: centralized palette/typography/icons in `crates/notoplus-ui` and `ui/theme.slint` (`04-rust-standards.md`).
+- **Mobile Android (`apps/mobile-android`)**: pure Jetpack Compose Design System under `:core-ui` (`NotoThemeTokens.colors`, `NotoPaletteSwatches`, `NotoBricks`, `NotoDialogs`, `NotoStringsVi`/`NotoStringsEn` — `05-android-kotlin-uniffi.md`).
+- **Web / TypeScript Packages (`packages/editor`, `apps/gas-web`)**: centralized UI bricks + semantic Tailwind tokens mechanically checked by ESLint below.
 
-Outside `apps/mobile/src/components/ui/**` (and provider setup in `App.tsx`):
+## 1. Forbidden TypeScript / React UI Patterns (Mechanically Blocked by ESLint)
 
-1. **No Raw React Native Primitives** (`local-rules/forbid-native-rn-elements`):
-   - NEVER import or render raw `View`, `Text`, `TextInput`, `TouchableOpacity`, `Pressable`, `TouchableHighlight`, `TouchableWithoutFeedback`, `Switch`, `Modal`, `ScrollView`, `FlatList`, `SectionList`, `ActivityIndicator`, `Button`, `Image`, `SafeAreaView`, or `KeyboardAvoidingView`.
-2. **No Inline Styles or `StyleSheet.create`** (`local-rules/forbid-explicit-css`):
-   - `style={...}` and `StyleSheet.create(...)` are only allowed inside `src/components/ui/` primitives when animated or platform-required.
+Outside designated `components/ui/**` primitives:
+
+1. **No Raw Unwrapped Primitives** (`local-rules/forbid-native-rn-elements`):
+   - NEVER import or render raw ad-hoc primitives where a Design System brick exists.
+2. **No Inline Styles or Ad-hoc StyleSheets** (`local-rules/forbid-explicit-css`):
+   - Inline `style={...}` is only allowed inside core UI primitives when dynamic/animated or platform-required.
 3. **No Hardcoded Colors or Undefined Tokens** (`local-rules/strict-tailwind-tokens`, `local-rules/forbid-hardcoded-color-prop`):
-   - NEVER use Tailwind palette colors (`bg-blue-600`, `text-indigo-700`, `bg-white`, `text-black`, `border-red-500`, `text-emerald-600`, etc.) or undefined tokens (`text-md`, `text-display-sm`, `border-tertiary`).
-   - NEVER pass raw color hex/rgb/named strings (`color="#18181b"`, `placeholderTextColor="#9ca3af"`) in JSX props outside `src/components/ui/` and `src/constants/theme.ts`.
-   - Allowed Tailwind color tokens match `apps/mobile/tailwind.config.js`: `background`, `foreground`, `card`, `card-foreground`, `popover`, `popover-foreground`, `primary`, `primary-foreground`, `secondary`, `secondary-foreground`, `muted`, `muted-foreground`, `accent`, `accent-foreground`, `destructive`, `destructive-foreground`, `success`, `success-foreground`, `warning`, `warning-foreground`, `info`, `info-foreground`, `border`, `input`, `ring`.
-   - Allowed Tailwind font sizes match `apps/mobile/tailwind.config.js`: `xs`, `sm`, `base`, `lg`, `xl`, `2xl`, `3xl`, `4xl`.
+   - NEVER use raw Tailwind palette classes (`bg-blue-600`, `text-indigo-700`, `bg-white`, `text-black`, `border-red-500`) or raw hex/rgb color props in feature JSX.
+   - Always use semantic tokens (`background`, `foreground`, `card`, `popover`, `primary`, `secondary`, `muted`, `accent`, `destructive`, `success`, `warning`, `info`, `border`, `input`, `ring`) and standard font sizes (`xs`, `sm`, `base`, `lg`, `xl`, `2xl`, `3xl`, `4xl`).
 4. **No Arbitrary Brackets or Ad-hoc Dimensions** (`local-rules/forbid-arbitrary-tailwind-values`, `local-rules/forbid-custom-hw-classes`):
-   - NEVER write `w-[18px]`, `border-[1.5px]`, `bg-[#...]`, or scatter `w-10 h-10` / `h-14` across screens. Expose `size="xs" | "sm" | "md" | "lg"` props on UI components instead.
-5. **No Ad-hoc Class Concatenation or Icons** (`local-rules/forbid-template-literal-classname`, `local-rules/forbid-ad-hoc-icon`):
+   - NEVER write `w-[18px]`, `border-[1.5px]`, `bg-[#...]`, or scatter custom `w-10 h-10` across feature screens. Expose semantic `size` props on UI bricks instead.
+5. **No Ad-hoc Class Concatenation or Unwrapped Icons** (`local-rules/forbid-template-literal-classname`, `local-rules/forbid-ad-hoc-icon`):
    - Always use `cn(...)` instead of ``className={`... ${...}`}``.
-   - Always render icons via `<AppIcon name="..." size="..." tone="..." />` instead of raw `lucide-react-native` imports in feature code.
+   - Always render icons via the platform icon brick / semantic tint tokens.
 
-## 2. Canonical `@/components/ui` Component Catalog
+## 2. UI Authoring Decision Rule (All Platforms)
 
-All screens and feature components compose from this unified brick API:
+When building a new feature or screen (TypeScript, Rust GPUI/Slint, or Android Compose):
+1. Inspect the canonical UI library FIRST (`crates/notoplus-ui`, `:core-ui`, or `components/ui`).
+2. If an existing brick covers 80%+ of the requirement, add a clean semantic variant prop (`variant`, `size`, `tone`) inside the UI library — NEVER copy-paste raw markup or invent parallel `CustomXxx` primitives in feature modules.
+3. Keep feature components focused, typed, free of duplicated branches, and within file/component line budgets (`<= 300` code lines/file).
 
-- **Layout & Structure**: `Screen` (SafeArea + scroll/fixed modes), `Stack`, `Row`, `Box`, `Surface`, `Card`, `Divider`, `SectionHeader`
-- **Typography**: `AppText` (`variant`: `title | heading | subheading | body | caption | label`, `tone`: `default | muted | primary | destructive`)
-- **Actions & Inputs**: `AppButton` (`variant`: `primary | secondary | outline | ghost | destructive`, `size`: `sm | md | lg`), `IconButton`, `Fab`, `AppInput`, `AppSwitch`, `Checkbox`, `Badge`, `Chip`
-- **Overlays & Lists**: `BottomSheetModal`, `ConfirmDialog`, `PopoverMenu`, `ListItem`, `EmptyState`, `AppList`, `AppSectionList`, `AppSpinner`, `AppIcon`
+## 3. Cross-Platform Visual Craft & Interaction Invariants
 
-## 3. UI Authoring Decision Rule
+Synthesized from `ui-ux-pro-max` and `Astryx` (see `.agents/skills/notoplus-ui-craft/SKILL.md` for full runbook):
 
-When building a new feature or screen:
-1. Check `src/components/ui/index.ts` FIRST.
-2. If an existing brick covers 80%+ of the requirement, add a clean semantic variant prop (`variant`, `size`, `tone`) inside `src/components/ui/` — NEVER copy-paste raw markup or create a parallel `CustomXxx` component.
-3. Extract reusable domain patterns (`TaskRow`, `TimeBlockSection`, `OptionPickerSheet`, `DateCalendarGrid`) into shared feature components with typed props, zero duplicated branches, and <= 150 lines per component.
-
+1. **Distinct 4-Tier Surface Hierarchy**: Maintain measurable contrast across `canvas -> surface -> card -> popover` in BOTH Light and Dark modes. Never collapse `hover == selected == border` or `bg == card == popover`.
+2. **Semantic Priority & Accessible Contrast**: Use the unified priority heat ramp across Desktop & Mobile (`Urgent = Red`, `High = Orange`, `Medium = Amber`, `Low = Blue`, `None = Slate`). Every badge/chip/text pair MUST meet `>= 4.5:1` contrast in both Light and Dark modes (never draw bright amber/cyan directly on light backgrounds).
+3. **Rows Over Card-Soup & Bounded Reading Width**: Render dense task/tag lists as scannable rows with hairline dividers inside a clean `Section` (capped at readable width `<= 960px` on wide desktop monitors). Reserve `Card` for Kanban cards, KPI tiles, and self-contained widgets.
+4. **Zero Structural Emojis or ASCII Icons**: Always render vector icons (`Tabler SVG` in Rust, `Icons.Rounded` in Compose) with uniform sizing and tooltips on icon-only controls. Never use raw emojis (`⏰`, `🔔`) or `<` / `>` / `x` text as UI icons.
+5. **Complete Interactive States & Real Overlays**: Every clickable control MUST define hover + active/pressed + focus states without layout shift; drag-and-drop targets MUST highlight via `.drag_over(...)`; secondary row actions MUST reveal progressively via `.group_hover(...)`; popovers MUST float above content instead of pushing layout down.
+6. **Reuse Platform Component Libraries First**: In Rust GPUI, prefer `gpui-component` primitives (`ScrollableElement`, `Popover`, `Resizable`, `Button`, `Switch`, `TabBar`, `Spinner`, `Kbd`, `BarChart`/`AreaChart`/`PieChart`) over hand-rolled divs, keep `apply_notoplus_theme` synchronized with `ThemeColor`, and calibrate `BoxShadow::blur_radius` for GPUI Gaussian sigma (`CSS blur / 2`).
+7. **Typography & Tabular Precision**: Set explicit line-height on multi-line copy, `.text_ellipsis()` on truncated text (never raw `.chars().take(N)`), and `tnum` tabular numerals for dates, times, badges, KPIs, and chart axes.

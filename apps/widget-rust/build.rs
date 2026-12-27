@@ -1,4 +1,6 @@
 fn main() {
+    println!("cargo:rerun-if-changed=assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/notoplus-widget.rc");
     if let Err(err) = slint_build::compile("ui/widget.slint") {
         #[expect(
             clippy::panic,

@@ -9,6 +9,14 @@ const OAUTH_CLIENT_FILE: &str = "oauth_client.json";
 const CRED_CLIENT_SERVICE: &str = "notoplus-oauth-client";
 const CRED_CLIENT_ACCOUNT: &str = "desktop-secret";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientConfigSource {
+    RuntimeEnv,
+    UserStored,
+    EmbeddedBuild,
+    Unconfigured,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct GoogleOAuthClientConfig {
     pub client_id: String,
@@ -154,5 +162,38 @@ pub fn save_client_config(
     } else {
         store.delete_secret(CRED_CLIENT_SERVICE, CRED_CLIENT_ACCOUNT)?;
     }
+    Ok(())
+}
+
+/// Detects where the effective Google OAuth client configuration originates.
+///
+/// # Errors
+/// Returns `AuthError` if reading `oauth_client.json` or the OS credential store fails.
+pub fn detect_client_config_source(
+    data_dir: &Path,
+    store: &dyn CredentialStore,
+) -> AuthResult<ClientConfigSource> {
+    if read_runtime_env_config().is_some() {
+        return Ok(ClientConfigSource::RuntimeEnv);
+    }
+    if load_stored_client_config(data_dir, store)?.is_some() {
+        return Ok(ClientConfigSource::UserStored);
+    }
+    if read_embedded_backend_config().is_some() {
+        return Ok(ClientConfigSource::EmbeddedBuild);
+    }
+    Ok(ClientConfigSource::Unconfigured)
+}
+
+/// Removes user-stored `oauth_client.json` and deletes any OS-stored desktop OAuth secret.
+///
+/// # Errors
+/// Returns `AuthError` if removing the metadata file or clearing the credential store fails.
+pub fn clear_client_config(data_dir: &Path, store: &dyn CredentialStore) -> AuthResult<()> {
+    let path = data_dir.join(OAUTH_CLIENT_FILE);
+    if path.is_file() {
+        std::fs::remove_file(&path)?;
+    }
+    store.delete_secret(CRED_CLIENT_SERVICE, CRED_CLIENT_ACCOUNT)?;
     Ok(())
 }

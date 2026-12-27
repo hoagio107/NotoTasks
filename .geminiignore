@@ -1,0 +1,105 @@
+# ==============================================================================
+# .geminiignore - Protect environment variables, security keys & sensitive data
+# ==============================================================================
+
+# --- Environment Variables ---
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+
+# --- Certificates, Private Keys & Keystores ---
+*.pem
+*.key
+*.p12
+*.pfx
+*.p8
+*.jks
+*.keystore
+*.crt
+*.cer
+*.der
+*.ppk
+*.gpg
+*.asc
+*.sig
+id_rsa*
+id_ed25519*
+id_ecdsa*
+id_dsa*
+
+# --- Credentials, OAuth, Tokens & Cloud Secrets ---
+credentials.json
+*credential*.json
+client_secret*.json
+*serviceAccount*.json
+*service-account*.json
+*service_account*.json
+firebase-adminsdk*.json
+google-services.json
+GoogleService-Info.plist
+gen-lang-client-*.json
+secrets.json
+secret.json
+secrets.yaml
+secrets.yml
+secrets.toml
+.secrets
+.secrets.*
+*.secret.json
+*.secret.yaml
+*.secret.yml
+*token*.txt
+*token*.json
+refresh-token*
+.clasprc.json
+.npmrc
+.pypirc
+.netrc
+.htpasswd
+.dockercfg
+appsettings.Production.json
+appsettings.*.local.json
+
+# --- Infrastructure / Terraform Secrets ---
+*.tfvars
+*.tfvars.json
+*.tfstate
+*.tfstate.*
+
+# --- Databases, Dumps & Backups ---
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.mdb
+*.accdb
+*.dump
+*.bak
+*.backup
+*dump*.sql
+*backup*.sql
+Thumbs.db
+
+# --- Logs, Browser/MCP Snapshots & Caches ---
+*.log
+logs/
+.playwright-mcp/
+*.har
+*.pcap
+
+# --- Build & Dependencies ---
+node_modules/
+.pnpm-store/
+target/
+dist/
+build/
+.next/
+.turbo/
+__pycache__/
+.venv/
+venv/
+.code-review-graph/

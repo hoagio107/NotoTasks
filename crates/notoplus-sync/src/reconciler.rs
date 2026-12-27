@@ -1,6 +1,7 @@
 use notoplus_domain::dedup::sanitize_and_deduplicate_tasks_at;
 use notoplus_domain::models::{
-    ProjectRecord, TagRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord,
+    FocusSessionRecord, HabitLogRecord, HabitRecord, ProjectRecord, ProjectSectionRecord,
+    TagRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -121,6 +122,94 @@ impl SyncEntity for TagRecord {
     fn merge_with_loser(&mut self, _loser: &Self) {}
 }
 
+impl SyncEntity for ProjectSectionRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        self.updated_at.or(self.created_at).unwrap_or(0)
+    }
+
+    fn entity_order(&self) -> f64 {
+        self.order.unwrap_or(f64::MAX)
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at.unwrap_or(0)
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
+impl SyncEntity for HabitRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        if self.updated_at > 0 {
+            self.updated_at
+        } else {
+            self.created_at
+        }
+    }
+
+    fn entity_order(&self) -> f64 {
+        self.order.unwrap_or(f64::MAX)
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
+impl SyncEntity for HabitLogRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        if self.updated_at > 0 {
+            self.updated_at
+        } else {
+            self.created_at
+        }
+    }
+
+    fn entity_order(&self) -> f64 {
+        f64::MAX
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.created_at
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
+impl SyncEntity for FocusSessionRecord {
+    fn entity_id(&self) -> &str {
+        &self.id
+    }
+
+    fn entity_ts(&self) -> i64 {
+        self.ended_at_ms.max(self.started_at_ms)
+    }
+
+    fn entity_order(&self) -> f64 {
+        f64::MAX
+    }
+
+    fn entity_created(&self) -> i64 {
+        self.started_at_ms
+    }
+
+    fn merge_with_loser(&mut self, _loser: &Self) {}
+}
+
 fn canonicalize_json_value(value: Value) -> Value {
     match value {
         Value::Array(items) => {
@@ -226,25 +315,50 @@ fn normalized_signature(snap: &TasksFileSnapshot, cutoff_ms: i64) -> String {
     );
     let mut t_tags =
         merge_tombstone_map(snap.tombstones.as_ref().map(|t| &t.tags), None, cutoff_ms);
+    let mut t_sections = merge_tombstone_map(
+        snap.tombstones.as_ref().map(|t| &t.sections),
+        None,
+        cutoff_ms,
+    );
+    let mut t_habits =
+        merge_tombstone_map(snap.tombstones.as_ref().map(|t| &t.habits), None, cutoff_ms);
+    let mut t_habit_logs = merge_tombstone_map(
+        snap.tombstones.as_ref().map(|t| &t.habit_logs),
+        None,
+        cutoff_ms,
+    );
+    let mut t_focus_sessions = merge_tombstone_map(
+        snap.tombstones.as_ref().map(|t| &t.focus_sessions),
+        None,
+        cutoff_ms,
+    );
 
     let tasks = reconcile_collection(&snap.tasks, &[], &mut t_tasks);
     let projects = reconcile_collection(&snap.projects, &[], &mut t_proj);
     let tags = reconcile_collection(&snap.tags, &[], &mut t_tags);
+    let sections = reconcile_collection(&snap.sections, &[], &mut t_sections);
+    let habits = reconcile_collection(&snap.habits, &[], &mut t_habits);
+    let habit_logs = reconcile_collection(&snap.habit_logs, &[], &mut t_habit_logs);
+    let focus_sessions = reconcile_collection(&snap.focus_sessions, &[], &mut t_focus_sessions);
 
     let normalized = TasksFileSnapshot {
         schema_version: 2,
         tasks,
         projects,
         tags,
+        sections,
+        habits,
+        habit_logs,
+        focus_sessions,
         tombstones: Some(TombstonesRecord {
             tasks: t_tasks,
             projects: t_proj,
             tags: t_tags,
-            extra: snap
-                .tombstones
-                .as_ref()
-                .map(|t| t.extra.clone())
-                .unwrap_or_default(),
+            sections: t_sections,
+            habits: t_habits,
+            habit_logs: t_habit_logs,
+            focus_sessions: t_focus_sessions,
+            extra: snap.tombstones.as_ref().map_or_default(|t| t.extra.clone()),
         }),
         updated_at: 0,
         extra: snap.extra.clone(),
@@ -302,10 +416,34 @@ pub fn reconcile_tasks_sync_data(
         remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.tags)),
         cutoff_ms,
     );
+    let mut merged_sections_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.sections),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.sections)),
+        cutoff_ms,
+    );
+    let mut merged_habits_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.habits),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.habits)),
+        cutoff_ms,
+    );
+    let mut merged_habit_logs_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.habit_logs),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.habit_logs)),
+        cutoff_ms,
+    );
+    let mut merged_focus_tomb = merge_tombstone_map(
+        local.tombstones.as_ref().map(|t| &t.focus_sessions),
+        remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.focus_sessions)),
+        cutoff_ms,
+    );
 
     let remote_tasks = remote.map_or(&[][..], |r| r.tasks.as_slice());
     let remote_proj = remote.map_or(&[][..], |r| r.projects.as_slice());
     let remote_tags = remote.map_or(&[][..], |r| r.tags.as_slice());
+    let remote_sections = remote.map_or(&[][..], |r| r.sections.as_slice());
+    let remote_habits = remote.map_or(&[][..], |r| r.habits.as_slice());
+    let remote_habit_logs = remote.map_or(&[][..], |r| r.habit_logs.as_slice());
+    let remote_focus = remote.map_or(&[][..], |r| r.focus_sessions.as_slice());
 
     let raw_tasks = reconcile_collection(&local.tasks, remote_tasks, &mut merged_tasks_tomb);
     let pre_dedup_len = raw_tasks.len();
@@ -315,10 +453,26 @@ pub fn reconcile_tasks_sync_data(
         tasks: raw_tasks,
         projects: reconcile_collection(&local.projects, remote_proj, &mut merged_proj_tomb),
         tags: reconcile_collection(&local.tags, remote_tags, &mut merged_tags_tomb),
+        sections: reconcile_collection(&local.sections, remote_sections, &mut merged_sections_tomb),
+        habits: reconcile_collection(&local.habits, remote_habits, &mut merged_habits_tomb),
+        habit_logs: reconcile_collection(
+            &local.habit_logs,
+            remote_habit_logs,
+            &mut merged_habit_logs_tomb,
+        ),
+        focus_sessions: reconcile_collection(
+            &local.focus_sessions,
+            remote_focus,
+            &mut merged_focus_tomb,
+        ),
         tombstones: Some(TombstonesRecord {
             tasks: merged_tasks_tomb,
             projects: merged_proj_tomb,
             tags: merged_tags_tomb,
+            sections: merged_sections_tomb,
+            habits: merged_habits_tomb,
+            habit_logs: merged_habit_logs_tomb,
+            focus_sessions: merged_focus_tomb,
             extra: merge_extra_maps(
                 local.tombstones.as_ref().map(|t| &t.extra),
                 remote.and_then(|r| r.tombstones.as_ref().map(|t| &t.extra)),

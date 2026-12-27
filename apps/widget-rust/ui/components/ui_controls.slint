@@ -6,22 +6,17 @@ export component PillBtn inherits Rectangle {
     in property <bool> danger: false;
     in property <bool> primary: false;
     in property <bool> ghost: false;
-    in property <length> btn-height: 32px;
-    in property <length> h-pad: 12px;
+    in property <length> btn-height: 30px;
+    in property <length> h-pad: 11px;
     callback clicked;
 
     height: root.btn-height;
     horizontal-stretch: 0;
     min-width: label-txt.preferred-width + root.h-pad * 2;
     border-radius: Theme.r-sm;
-    border-width: (root.ghost && !root.selected) ? 0px : 1px;
-    border-color: root.danger ? Theme.danger
-        : root.primary ? Theme.accent
-        : root.selected ? Theme.border-strong
-        : Theme.border;
     background: root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
         : root.danger ? (touch.has-hover ? Theme.danger : Theme.danger-soft)
-        : root.selected ? Theme.bg-selected
+        : root.selected ? Theme.accent-soft
         : touch.pressed ? Theme.bg-pressed
         : touch.has-hover ? Theme.bg-hover
         : root.ghost ? transparent
@@ -33,11 +28,12 @@ export component PillBtn inherits Rectangle {
         height: parent.height;
         text: root.label;
         font-family: Theme.font-sans;
-        font-size: Theme.fs-sm;
+        font-size: Theme.fs-xs;
         font-weight: (root.selected || root.primary) ? 600 : 500;
         color: root.primary ? Theme.accent-fg
             : (root.danger && touch.has-hover) ? #ffffff
             : root.danger ? Theme.danger
+            : root.selected ? Theme.accent
             : Theme.text-primary;
         vertical-alignment: center;
         horizontal-alignment: center;
@@ -57,17 +53,15 @@ export component IconBtn inherits Rectangle {
     in property <bool> active: false;
     in property <bool> danger: false;
     in property <bool> primary: false;
-    in property <length> box-size: 32px;
-    in property <length> icon-size: 17px;
+    in property <length> box-size: 30px;
+    in property <length> icon-size: 16px;
     callback clicked;
 
     width: root.box-size;
     height: root.box-size;
     border-radius: Theme.r-sm;
-    border-width: root.active ? 1px : 0px;
-    border-color: Theme.border-strong;
     background: root.primary ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
-        : root.active ? Theme.bg-selected
+        : root.active ? Theme.accent-soft
         : touch.pressed ? Theme.bg-pressed
         : touch.has-hover ? Theme.bg-hover
         : transparent;
@@ -81,7 +75,8 @@ export component IconBtn inherits Rectangle {
         image-fit: contain;
         colorize: root.primary ? Theme.accent-fg
             : root.danger ? Theme.danger
-            : (root.active || touch.has-hover) ? Theme.text-primary
+            : root.active ? Theme.accent
+            : touch.has-hover ? Theme.text-primary
             : Theme.text-muted;
     }
 
@@ -99,11 +94,11 @@ export component PriorityCheckbox inherits Rectangle {
     in property <bool> is-virtual: false;
     callback toggled;
 
-    width: 19px;
-    height: 19px;
+    width: 18px;
+    height: 18px;
     border-radius: Theme.r-xs;
-    border-width: 1.5px;
-    border-color: root.checked ? Theme.accent : Theme.checkbox-border(root.priority-idx);
+    border-width: root.checked ? 0px : 1.6px;
+    border-color: Theme.checkbox-border(root.priority-idx);
     background: root.checked ? Theme.accent
         : touch.has-hover ? Theme.bg-hover
         : transparent;
@@ -130,22 +125,20 @@ export component ToggleSwitch inherits Rectangle {
     in property <bool> checked: false;
     callback toggled;
 
-    width: 36px;
-    height: 20px;
+    width: 34px;
+    height: 19px;
     border-radius: Theme.r-pill;
-    border-width: 1px;
-    border-color: root.checked ? Theme.accent : Theme.border-strong;
-    background: root.checked ? Theme.accent : Theme.bg-subtle;
+    background: root.checked ? Theme.accent : Theme.bg-pressed;
 
     animate background { duration: 120ms; }
 
     Rectangle {
         x: root.checked ? parent.width - self.width - 3px : 3px;
         y: 3px;
-        width: 14px;
-        height: 14px;
+        width: 13px;
+        height: 13px;
         border-radius: Theme.r-pill;
-        background: root.checked ? Theme.accent-fg : Theme.text-muted;
+        background: root.checked ? Theme.accent-fg : Theme.bg-card;
         animate x { duration: 120ms; }
     }
 

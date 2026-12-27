@@ -1,13 +1,22 @@
 pub mod config;
-pub mod notes;
+pub mod habits;
 pub mod tasks;
 
-pub use config::{ActiveWorkspaceManifest, LocaleMode, ThemeMode, WidgetConfig, WidgetViewMode};
-pub use notes::{
-    BacklinkRef, DiaryEntry, FolderNode, NoteDocument, NoteMeta, NoteStorageFormat, SearchHit,
-    VaultSummary,
+pub use config::{
+    AccentPreset, ActiveWorkspaceManifest, CloudSyncProvider, DarkShade, DateFormatMode,
+    DesktopPrefs, FocusPresetRecord, FocusSessionRecord, HlcStamp, LocaleMode, NotificationKind,
+    NotificationSettings, NotificationSoundKind, PersistedSavedTabGroup, PersistedTabGroup,
+    PersistedTabItem, PersistedTabKind, PersistedWindowBounds, PersistedWorkspaceTabs,
+    StoredNotification, TaskSortOption, TaskViewPrefs, ThemeMode, ThemePreset, UI_ZOOM_DEFAULT,
+    UI_ZOOM_MAX, UI_ZOOM_MIN, WidgetConfig, WidgetViewMode, WindowMaterial, default_focus_presets,
+};
+pub use habits::{
+    HabitFrequency, HabitGoalType, HabitLogRecord, HabitLogStatus, HabitRecord,
+    HabitReminderConfig, HabitTimeOfDay, format_date_ymd, habit_log_id, parse_date_ymd,
+    parse_habit_hhmm,
 };
 pub use tasks::{
-    Priority, ProjectRecord, ReminderMode, ReminderRecord, RepeatConfig, RepeatPositionRow,
-    RepeatUnit, RepeatYearEachRow, TagRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord,
+    Priority, ProjectRecord, ProjectSectionRecord, ReminderMode, ReminderRecord, RepeatConfig,
+    RepeatPositionRow, RepeatUnit, RepeatYearEachRow, TagRecord, TaskRecord, TasksFileSnapshot,
+    TombstonesRecord,
 };

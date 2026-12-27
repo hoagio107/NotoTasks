@@ -1,5 +1,6 @@
 use crate::{
-    TaskToastPayload, build_toast_xml, open_external_url, open_vault_attachment,
+    TaskToastPayload, ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
+    build_toast_xml_with_audio, open_external_url, open_vault_attachment,
     resolve_safe_vault_attachment, send_local_task_toast,
 };
 
@@ -19,14 +20,31 @@ fn open_external_url_rejects_non_http_schemes() {
 
 #[test]
 fn task_toast_xml_escapes_special_chars_and_rejects_empty_title() {
-    let xml = build_toast_xml(&TaskToastPayload {
+    let payload = TaskToastPayload {
         title: "Review <PR> & \"sync\"".to_string(),
         body: "Today's deadline".to_string(),
         attribution: "NotoPlus".to_string(),
-    });
+    };
+    let xml = build_toast_xml(&payload);
     assert!(xml.contains("Review &lt;PR&gt; &amp; &quot;sync&quot;"));
     assert!(xml.contains("Today&apos;s deadline"));
     assert!(xml.contains("<text placement=\"attribution\">NotoPlus</text>"));
+    assert!(
+        build_toast_xml_with_audio(&payload, ToastAudioMode::Silent)
+            .contains("<audio silent=\"true\"/>")
+    );
+    assert!(
+        build_toast_xml_with_audio(&payload, ToastAudioMode::Chime)
+            .contains("ms-winsoundevent:Notification.Reminder")
+    );
+    assert!(
+        build_toast_xml_with_audio(&payload, ToastAudioMode::Pop)
+            .contains("ms-winsoundevent:Notification.IM")
+    );
+    assert!(
+        build_toast_xml_with_audio(&payload, ToastAudioMode::Subtle)
+            .contains("ms-winsoundevent:Notification.Default")
+    );
 
     let err = send_local_task_toast(&TaskToastPayload {
         title: "   ".to_string(),
@@ -34,6 +52,48 @@ fn task_toast_xml_escapes_special_chars_and_rejects_empty_title() {
         attribution: String::new(),
     });
     assert!(err.is_err());
+
+    let sample = TaskToastPayload {
+        title: "Ping".to_string(),
+        body: "Body".to_string(),
+        attribution: "NotoPlus".to_string(),
+    };
+    assert!(
+        build_toast_xml_with_audio(&sample, ToastAudioMode::Silent)
+            .contains("<audio silent=\"true\"/>")
+    );
+    assert!(
+        build_toast_xml_with_audio(&sample, ToastAudioMode::Chime)
+            .contains("ms-winsoundevent:Notification.Reminder")
+    );
+    assert!(
+        build_toast_xml_with_audio(&sample, ToastAudioMode::Pop)
+            .contains("ms-winsoundevent:Notification.IM")
+    );
+    assert!(
+        build_toast_xml_with_audio(&sample, ToastAudioMode::Subtle)
+            .contains("ms-winsoundevent:Notification.Default")
+    );
+}
+
+#[test]
+fn task_toast_alarm_xml_includes_actions_and_looping_audio() {
+    let sample = TaskToastPayload {
+        title: "Wake up".to_string(),
+        body: "07:00 • Personal".to_string(),
+        attribution: "Personal".to_string(),
+    };
+    let alarm_xml = build_toast_xml_with_alarm(&sample, ToastAudioMode::Chime, true);
+    assert!(alarm_xml.contains("<toast scenario=\"alarm\">"));
+    assert!(alarm_xml.contains("arguments=\"snooze\""));
+    assert!(alarm_xml.contains("arguments=\"dismiss\""));
+    assert!(alarm_xml.contains("ms-winsoundevent:Notification.Looping.Alarm"));
+    assert!(alarm_xml.contains("loop=\"true\""));
+
+    let silent_alarm_xml = build_toast_xml_with_alarm(&sample, ToastAudioMode::Silent, true);
+    assert!(silent_alarm_xml.contains("<toast scenario=\"alarm\">"));
+    assert!(silent_alarm_xml.contains("arguments=\"dismiss\""));
+    assert!(silent_alarm_xml.contains("<audio silent=\"true\"/>"));
 }
 
 #[test]

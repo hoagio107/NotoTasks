@@ -3,23 +3,24 @@ import { ProjectOptionItem, UiStrings } from "../types.slint";
 
 component ModeOptionRow inherits Rectangle {
     in property <image> icon;
+    in property <color> icon-color: Theme.text-muted;
+    in property <bool> has-custom-icon-color: false;
     in property <string> label;
     in property <int> count: 0;
     in property <bool> selected: false;
     in property <bool> danger-count: false;
     callback clicked;
 
-    height: 36px;
+    height: 38px;
     border-radius: Theme.r-sm;
-    background: root.selected ? Theme.bg-selected
-        : touch.pressed ? Theme.bg-pressed
+    background: touch.pressed ? Theme.bg-pressed
         : touch.has-hover ? Theme.bg-hover
         : transparent;
 
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
-        spacing: 9px;
+        spacing: 10px;
 
         VerticalLayout {
             alignment: center;
@@ -28,8 +29,9 @@ component ModeOptionRow inherits Rectangle {
                 height: 16px;
                 source: root.icon;
                 image-fit: contain;
-                colorize: root.danger-count ? Theme.danger
-                    : root.selected ? Theme.text-primary
+                colorize: root.has-custom-icon-color ? root.icon-color
+                    : root.danger-count ? Theme.danger
+                    : root.selected ? Theme.accent
                     : Theme.text-muted;
             }
         }
@@ -39,31 +41,29 @@ component ModeOptionRow inherits Rectangle {
             text: root.label;
             font-family: Theme.font-sans;
             font-size: Theme.fs-sm;
-            font-weight: root.selected ? 600 : 500;
-            color: Theme.text-primary;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent : Theme.text-primary;
             vertical-alignment: center;
             overflow: elide;
         }
 
-        if root.count > 0: VerticalLayout {
+        if root.count > 0 && !root.selected: Text {
+            text: root.count;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-xs;
+            font-weight: root.danger-count ? 600 : 400;
+            color: root.danger-count ? Theme.danger : Theme.text-dim;
+            vertical-alignment: center;
+        }
+
+        if root.selected: VerticalLayout {
             alignment: center;
-            horizontal-stretch: 0;
-            Rectangle {
-                width: max(24px, badge-txt.preferred-width + 12px);
-                height: 20px;
-                border-radius: 10px;
-                background: root.danger-count ? Theme.danger-soft : Theme.bg-subtle;
-                badge-txt := Text {
-                    width: parent.width;
-                    height: parent.height;
-                    text: root.count;
-                    font-family: Theme.font-sans;
-                    font-size: Theme.fs-xs;
-                    font-weight: 600;
-                    color: root.danger-count ? Theme.danger : Theme.text-muted;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
-                }
+            Image {
+                width: 15px;
+                height: 15px;
+                source: @image-url("../icons/check.svg");
+                image-fit: contain;
+                colorize: Theme.accent;
             }
         }
     }
@@ -83,6 +83,7 @@ export component ModeMenuOverlay inherits Rectangle {
     in property <int> timeline-count: 0;
     in property <int> inbox-count: 0;
     in property <int> overdue-count: 0;
+    in property <int> habits-count: 0;
     in property <[ProjectOptionItem]> projects;
     callback select-mode(int);
     callback select-project(string);
@@ -90,7 +91,7 @@ export component ModeMenuOverlay inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: rgba(0, 0, 0, 0.35);
+    background: transparent;
 
     TouchArea {
         width: 100%;
@@ -101,14 +102,15 @@ export component ModeMenuOverlay inherits Rectangle {
     Rectangle {
         x: 12px;
         y: 52px;
-        width: 260px;
-        height: min(360px, min(root.height - 68px, menu-col.preferred-height + 12px));
+        width: 252px;
+        height: min(360px, min(root.height - 64px, menu-col.preferred-height));
         border-radius: Theme.r-lg;
         border-width: 1px;
         border-color: Theme.border;
         background: Theme.bg-popover;
-        drop-shadow-blur: 20px;
-        drop-shadow-color: rgba(0, 0, 0, 0.45);
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-popover;
 
         TouchArea {
             width: 100%;
@@ -141,30 +143,32 @@ export component ModeMenuOverlay inherits Rectangle {
                 selected: root.active-mode-idx == 2;
                 clicked => { root.select-mode(2); }
             }
+            ModeOptionRow {
+                icon: @image-url("../icons/flame.svg");
+                has-custom-icon-color: true;
+                icon-color: Theme.priority-medium;
+                label: root.strings.mode-habits;
+                count: root.habits-count;
+                selected: root.active-mode-idx == 4;
+                clicked => { root.select-mode(4); }
+            }
 
             if root.projects.length > 0: Rectangle {
                 height: 1px;
-                background: Theme.border;
-            }
-
-            if root.projects.length > 0: Text {
-                height: 26px;
-                text: "  " + root.strings.projects-heading;
-                font-family: Theme.font-sans;
-                font-size: Theme.fs-xs;
-                font-weight: 600;
-                color: Theme.text-dim;
-                vertical-alignment: center;
+                background: Theme.border-subtle;
             }
 
             if root.projects.length > 0: Flickable {
-                height: min(176px, proj-col.preferred-height);
+                height: min(204px, proj-col.preferred-height);
                 content-height: proj-col.preferred-height;
                 proj-col := VerticalLayout {
                     spacing: 2px;
                     for proj in root.projects: ModeOptionRow {
                         icon: @image-url("../icons/folder.svg");
+                        has-custom-icon-color: true;
+                        icon-color: proj.dot-color;
                         label: proj.name;
+                        count: proj.task-count;
                         selected: root.active-mode-idx == 3 && root.active-project-id == proj.id;
                         clicked => { root.select-project(proj.id); }
                     }

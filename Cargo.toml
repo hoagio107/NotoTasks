@@ -5,21 +5,21 @@ members = [
     "crates/notoplus-storage",
     "crates/notoplus-auth",
     "crates/notoplus-sync",
-    "crates/notoplus-editor-core",
+    "crates/notoplus-mobile-ffi",
+    "crates/notoplus-ui",
     "apps/widget-rust",
-    "apps/desktop-rust",
+    "apps/tasks-desktop",
+    "apps/reminder-daemon",
 ]
-exclude = ["legacy/desktop-tauri/src-tauri"]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
 license = "MIT"
-version = "0.1.0"
+version = "2.0.0"
 
 [workspace.dependencies]
 anyhow = "1"
-argon2 = "0.5"
 async-trait = "0.1"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
@@ -28,20 +28,16 @@ gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-component = "=0.11.0"
 gpui-kit-assets = "=0.11.0"
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14" }
-hex = "0.4"
 log = "0.4"
 muda = "0.17"
 notify = "7"
 notify-debouncer-mini = "0.5"
 parking_lot = "0.12"
-pulldown-cmark = "0.13"
 rand = "0.9"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rfd = "0.15"
-rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml_ng = "0.10"
 sha2 = "0.10"
 slint = "1.14"
 slint-build = "1.14"
@@ -49,6 +45,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util"] }
 tray-icon = "0.21"
+uniffi = { version = "0.29", default-features = false, features = ["tokio"] }
 url = "2.5"
 uuid = { version = "1", features = ["v4"] }
 
@@ -115,4 +112,8 @@ lto = "thin"
 codegen-units = 1
 opt-level = 3
 strip = "symbols"
-panic = "abort"
+panic = "unwind"
+
+[profile.mobile-release]
+inherits = "release"
+opt-level = "z"

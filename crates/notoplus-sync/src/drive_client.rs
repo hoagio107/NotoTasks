@@ -1,12 +1,12 @@
 use crate::error::{SyncError, SyncResult};
 use crate::http_retry::{
-    AuthedBody, DEFAULT_BACKOFF_DELAYS_MS, HTTP_TIMEOUT_SECS, send_authed_with_retry,
+    AuthedBody, DEFAULT_BACKOFF_DELAYS_MS, send_authed_with_retry, shared_http_client,
 };
+use notoplus_auth::{AuthError, AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints};
 use notoplus_domain::models::TasksFileSnapshot;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::time::Duration;
 use url::Url;
 
 pub const DRIVE_DATA_FILE_NAME: &str = "notoplus_data.json";
@@ -44,6 +44,63 @@ impl DriveEndpoints {
 pub trait AccessTokenSource: Send + Sync {
     /// Resolves an active bearer access token, forcing a refresh when `force_refresh` is true.
     async fn access_token(&self, force_refresh: bool) -> SyncResult<String>;
+}
+
+pub struct AuthTokenSourceAdapter {
+    auth_manager: Arc<AuthSessionManager>,
+    client_cfg: GoogleOAuthClientConfig,
+    oauth_endpoints: GoogleOAuthEndpoints,
+    http: reqwest::Client,
+}
+
+impl AuthTokenSourceAdapter {
+    /// Creates an adapter that resolves and refreshes access tokens via `AuthSessionManager`.
+    ///
+    /// # Errors
+    /// Returns `SyncError::Http` if building the internal token HTTP client fails.
+    pub fn new(
+        auth_manager: Arc<AuthSessionManager>,
+        client_cfg: GoogleOAuthClientConfig,
+        oauth_endpoints: GoogleOAuthEndpoints,
+    ) -> SyncResult<Self> {
+        let http = shared_http_client()?;
+        Ok(Self {
+            auth_manager,
+            client_cfg,
+            oauth_endpoints,
+            http,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl AccessTokenSource for AuthTokenSourceAdapter {
+    async fn access_token(&self, force_refresh: bool) -> SyncResult<String> {
+        let res = if force_refresh {
+            self.auth_manager
+                .force_refresh_access_token_async(
+                    &self.http,
+                    &self.client_cfg,
+                    &self.oauth_endpoints,
+                )
+                .await
+        } else {
+            self.auth_manager
+                .ensure_fresh_access_token_async(
+                    &self.http,
+                    &self.client_cfg,
+                    &self.oauth_endpoints,
+                )
+                .await
+        };
+        match res {
+            Ok(tok) => Ok(tok),
+            Err(AuthError::Http(err)) if err.is_connect() || err.is_timeout() => {
+                Err(SyncError::Offline(err.to_string()))
+            }
+            Err(other) => Err(SyncError::Auth(other)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -151,9 +208,7 @@ impl DriveClient {
         endpoints: DriveEndpoints,
         token_source: Arc<dyn AccessTokenSource>,
     ) -> SyncResult<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(HTTP_TIMEOUT_SECS))
-            .build()?;
+        let http = shared_http_client()?;
         Ok(Self {
             http,
             endpoints,

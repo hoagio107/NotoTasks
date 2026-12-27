@@ -73,6 +73,52 @@ pub fn resolve_workspace_from_root(root_dir: &Path) -> ResolvedWorkspace {
     }
 }
 
+/// Parameters for writing `active_workspace.json` so standalone widgets follow the active vault.
+#[derive(Debug, Clone, Copy)]
+pub struct WorkspaceManifestInput<'a> {
+    pub widget_root: Option<&'a Path>,
+    pub account_id: &'a str,
+    pub account_name: &'a str,
+    pub vault_dir: &'a Path,
+    pub theme: ThemeMode,
+    pub locale: LocaleMode,
+    pub now_ms: i64,
+}
+
+/// Atomically writes `active_workspace.json` for widget and companion app coordination.
+///
+/// When `input.widget_root` is `None`, resolves `default_local_data_root()` and returns `Ok(())`
+/// silently if no local app-data environment variable is defined.
+///
+/// # Errors
+/// Returns `StorageError::Json` or `StorageError::Io` if serialization or atomic persistence fails.
+pub fn write_active_workspace_manifest(input: &WorkspaceManifestInput<'_>) -> StorageResult<()> {
+    let root_buf = match input.widget_root {
+        Some(dir) => dir.to_path_buf(),
+        None => match default_local_data_root() {
+            Ok(dir) => dir,
+            Err(_) => return Ok(()),
+        },
+    };
+    let resolved = resolve_workspace_from_root(&root_buf);
+    let tasks_path = input.vault_dir.join("task").join("tasks.json");
+    let manifest = ActiveWorkspaceManifest {
+        account_id: input.account_id.to_string(),
+        account_name: input.account_name.to_string(),
+        workspace_dir: input.vault_dir.to_string_lossy().to_string(),
+        tasks_path: tasks_path.to_string_lossy().to_string(),
+        theme: input.theme.as_str().to_string(),
+        locale: input.locale.as_str().to_string(),
+        updated_at: u64::try_from(input.now_ms.max(0)).unwrap_or(0),
+        extra: std::collections::BTreeMap::new(),
+    };
+    let json = serde_json::to_string_pretty(&manifest).map_err(|source| StorageError::Json {
+        context: "active_workspace.json",
+        source,
+    })?;
+    crate::persistence::atomic_write_bytes(&resolved.manifest_path, json.as_bytes())
+}
+
 /// Resolves the active workspace using `default_local_data_root()`.
 ///
 /// # Errors

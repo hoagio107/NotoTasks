@@ -44,6 +44,18 @@ pub enum AuthError {
 
     #[error("No active Google account session")]
     NoActiveSession,
+
+    #[error("Workspace name cannot be empty")]
+    EmptyWorkspaceName,
+
+    #[error("Workspace `{0}` was not found for the active account")]
+    WorkspaceNotFound(String),
+
+    #[error("Account `{0}` was not found")]
+    AccountNotFound(String),
+
+    #[error("Saved credentials for `{0}` have expired or been removed; please sign in again")]
+    AccountCredentialsExpired(String),
 }
 
 pub type AuthResult<T> = Result<T, AuthError>;

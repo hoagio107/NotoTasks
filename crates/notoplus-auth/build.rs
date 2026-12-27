@@ -85,6 +85,7 @@ fn main() {
         "NOTOPLUS_GOOGLE_CLIENT_SECRET",
         "VITE_GOOGLE_DESKTOP_CLIENT_ID",
         "VITE_GOOGLE_DESKTOP_CLIENT_SECRET",
+        "NOTOPLUS_PCLOUD_CLIENT_ID",
     ] {
         let _ = writeln!(out, "cargo:rerun-if-env-changed={env_key}");
     }
@@ -114,6 +115,17 @@ fn main() {
         let _ = writeln!(
             out,
             "cargo:rustc-env=NOTOPLUS_EMBEDDED_GOOGLE_CLIENT_SECRET={client_secret}"
+        );
+    }
+
+    // pCloud uses OAuth2 Token Flow (`response_type=token`): ONLY the public Client ID is used; never embed a pCloud secret.
+    if let Some(pcloud_client_id) =
+        resolve_credential(&["NOTOPLUS_PCLOUD_CLIENT_ID"], &parsed_files)
+        && !pcloud_client_id.contains(['\r', '\n'])
+    {
+        let _ = writeln!(
+            out,
+            "cargo:rustc-env=NOTOPLUS_EMBEDDED_PCLOUD_CLIENT_ID={pcloud_client_id}"
         );
     }
 }

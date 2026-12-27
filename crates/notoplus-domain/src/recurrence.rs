@@ -2,11 +2,11 @@ use crate::dedup::build_deterministic_google_task_local_id;
 use crate::error::{DomainError, DomainResult};
 use crate::lunar::{LunarDate, solar_to_lunar};
 use crate::models::{
-    ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit, TaskRecord, TasksFileSnapshot,
-    TombstonesRecord,
+    LocaleMode, ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit, TaskRecord,
+    TasksFileSnapshot, TombstonesRecord,
 };
 use chrono::{Datelike, Days, Local, LocalResult, NaiveDate, TimeZone, Timelike, Weekday};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 const DETERMINISTIC_OCC_PREFIX: &str = "rec:";
 const MS_PER_MINUTE: i64 = 60_000;
@@ -600,6 +600,7 @@ fn clone_subtasks_tree(
         for child in all_tasks {
             if child.parent_id.as_deref() != Some(source_parent.as_str())
                 || child.is_cancelled()
+                || child.is_trashed()
                 || visited.contains(&child.id)
             {
                 continue;
@@ -717,6 +718,114 @@ fn shift_scheduled_date(
     }
 }
 
+/// Parses a synthetic virtual recurring occurrence ID of the form `virtual:<source_id>:<YYYY-MM-DD>`.
+#[must_use]
+pub fn parse_virtual_task_id(task_id: &str) -> Option<(&str, NaiveDate)> {
+    let rest = task_id.strip_prefix("virtual:")?;
+    let (source_id, date_str) = rest.rsplit_once(':')?;
+    if source_id.is_empty() {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(date_str, "%Y-%m-%d").ok()?;
+    Some((source_id, date))
+}
+
+fn exclude_date_on_recurring_source(
+    snapshot: &mut TasksFileSnapshot,
+    source_id: &str,
+    target_date: NaiveDate,
+    now_ms: i64,
+) -> DomainResult<TaskRecord> {
+    let idx = snapshot
+        .tasks
+        .iter()
+        .position(|t| t.id == source_id)
+        .ok_or_else(|| DomainError::TaskNotFound(source_id.to_string()))?;
+    let day_ms = naive_date_to_local_midnight_ms(target_date);
+    if let Some(cfg) = snapshot.tasks[idx].repeat_config.as_mut() {
+        let excluded = cfg.excluded_dates.get_or_insert_with(Vec::new);
+        if !excluded
+            .iter()
+            .any(|&ts| local_ms_to_naive_date(ts) == target_date)
+        {
+            excluded.push(day_ms);
+        }
+    }
+    snapshot.tasks[idx].updated_at = now_ms;
+    Ok(snapshot.tasks[idx].clone())
+}
+
+fn materialize_virtual_occurrence(
+    snapshot: &mut TasksFileSnapshot,
+    source_id: &str,
+    target_date: NaiveDate,
+    completed: bool,
+    cancelled: bool,
+    now_ms: i64,
+) -> DomainResult<String> {
+    let source = exclude_date_on_recurring_source(snapshot, source_id, target_date, now_ms)?;
+    let series_id = source
+        .series_id
+        .as_deref()
+        .unwrap_or(source.id.as_str())
+        .to_string();
+    let new_root_id = build_deterministic_occurrence_id(&series_id, target_date);
+    if let Some(existing) = snapshot.tasks.iter_mut().find(|t| t.id == new_root_id) {
+        existing.completed = completed;
+        existing.completed_at = completed.then_some(now_ms);
+        existing.cancelled = Some(cancelled);
+        existing.updated_at = now_ms;
+        snapshot.updated_at = now_ms;
+        return Ok(new_root_id);
+    }
+
+    let target_midnight = naive_date_to_local_midnight_ms(target_date);
+    let base_ms = source
+        .due_date
+        .or(source.scheduled_date)
+        .unwrap_or(target_midnight);
+    let new_due = source
+        .due_date
+        .map(|d| preserve_time_of_day(d, target_date))
+        .or(Some(target_midnight));
+    let new_sched =
+        shift_scheduled_date(source.scheduled_date, source.due_date, target_date).or(new_due);
+    let target_due_or_sched = new_due.or(new_sched).unwrap_or(target_midnight);
+    let shift_ms = target_due_or_sched - base_ms;
+    let has_time = source.has_time.unwrap_or(false) || has_explicit_time(target_due_or_sched);
+    let next_reminders = clone_reminders_for_next_date(
+        source.reminders.as_ref(),
+        source.due_date.or(source.scheduled_date),
+        target_due_or_sched,
+        shift_ms,
+        has_time,
+    );
+
+    let mut instance = source.clone();
+    instance.id.clone_from(&new_root_id);
+    instance.completed = completed;
+    instance.completed_at = completed.then_some(now_ms);
+    instance.cancelled = Some(cancelled);
+    instance.created_at = now_ms;
+    instance.updated_at = now_ms;
+    instance.due_date = new_due;
+    instance.scheduled_date = new_sched;
+    instance.reminders = next_reminders;
+    instance.repeat_config = None;
+    instance.series_id = Some(series_id);
+    instance.next_occurrence_id = None;
+    instance.google_task_id = None;
+    instance.google_task_list_id = None;
+    instance.google_remote_updated_at = None;
+    instance.google_etag = None;
+
+    let cloned_children = clone_subtasks_tree(&source.id, &new_root_id, &snapshot.tasks, now_ms);
+    snapshot.tasks.push(instance);
+    snapshot.tasks.extend(cloned_children);
+    snapshot.updated_at = now_ms;
+    Ok(new_root_id)
+}
+
 /// Toggles completion state of a task and deterministically spawns the next recurring occurrence.
 ///
 /// # Errors
@@ -726,6 +835,18 @@ pub fn toggle_task_completion(
     task_id: &str,
     now_ms: i64,
 ) -> DomainResult<bool> {
+    if let Some((source_id, target_date)) = parse_virtual_task_id(task_id) {
+        let source_owned = source_id.to_string();
+        let _ = materialize_virtual_occurrence(
+            snapshot,
+            &source_owned,
+            target_date,
+            true,
+            false,
+            now_ms,
+        )?;
+        return Ok(true);
+    }
     let idx = snapshot
         .tasks
         .iter()
@@ -736,12 +857,19 @@ pub fn toggle_task_completion(
     let next_completed = !was_completed;
     snapshot.tasks[idx].completed = next_completed;
     snapshot.tasks[idx].completed_at = next_completed.then_some(now_ms);
+    if next_completed {
+        snapshot.tasks[idx].cancelled = Some(false);
+    }
     snapshot.tasks[idx].updated_at = now_ms;
 
-    if next_completed && snapshot.tasks[idx].repeat_config.is_some() {
-        let spawned_id = spawn_next_occurrence_for_completed(snapshot, idx, now_ms);
-        if let Some(next_id) = spawned_id {
-            snapshot.tasks[idx].next_occurrence_id = Some(next_id);
+    if snapshot.tasks[idx].repeat_config.is_some() {
+        if next_completed {
+            let spawned_id = spawn_next_occurrence_for_completed(snapshot, idx, now_ms);
+            if let Some(next_id) = spawned_id {
+                snapshot.tasks[idx].next_occurrence_id = Some(next_id);
+            }
+        } else {
+            try_rollback_untouched_next(snapshot, idx);
         }
     }
 
@@ -805,6 +933,16 @@ pub fn delete_task_with_cascade(
     delete_series: bool,
     now_ms: i64,
 ) -> DomainResult<()> {
+    if let Some((source_id, target_date)) = parse_virtual_task_id(task_id) {
+        let source_owned = source_id.to_string();
+        if delete_series {
+            return delete_task_with_cascade(snapshot, &source_owned, true, now_ms);
+        }
+        let _ = exclude_date_on_recurring_source(snapshot, &source_owned, target_date, now_ms)?;
+        snapshot.updated_at = now_ms;
+        return Ok(());
+    }
+
     let target = snapshot
         .tasks
         .iter()
@@ -812,7 +950,19 @@ pub fn delete_task_with_cascade(
         .cloned()
         .ok_or_else(|| DomainError::TaskNotFound(task_id.to_string()))?;
 
-    let ids_to_delete = collect_delete_ids(&snapshot.tasks, &target, task_id, delete_series);
+    if !delete_series && target.repeat_config.is_some() && !target.completed {
+        let _ = split_recurring_task(snapshot, task_id, now_ms)?;
+    }
+
+    let target_after_split = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id)
+        .cloned()
+        .unwrap_or(target);
+
+    let ids_to_delete =
+        collect_delete_ids(&snapshot.tasks, &target_after_split, task_id, delete_series);
     let mut google_tombstone_keys = Vec::new();
     for task in &snapshot.tasks {
         if ids_to_delete.contains(&task.id)
@@ -840,4 +990,479 @@ pub fn delete_task_with_cascade(
     snapshot.tasks.retain(|t| !ids_to_delete.contains(&t.id));
     snapshot.updated_at = now_ms;
     Ok(())
+}
+
+/// Checks whether a recurring task has exhausted its configured end date or occurrence limit.
+#[must_use]
+pub fn is_recurring_series_ended(task: &TaskRecord, today: NaiveDate) -> bool {
+    let Some(cfg) = task.repeat_config.as_ref() else {
+        return false;
+    };
+    if cfg.end_mode.as_deref() == Some("occurrences")
+        && let Some(limit) = cfg.end_occurrences
+        && task.occurrences_count.unwrap_or(1) >= limit
+    {
+        return true;
+    }
+    if cfg.end_mode.as_deref() == Some("date")
+        && let Some(end_ms) = cfg.end_date
+    {
+        let end_day = local_ms_to_naive_date(end_ms);
+        if today > end_day {
+            return true;
+        }
+        let anchor_ms = task.due_date.or(task.scheduled_date).unwrap_or(end_ms);
+        if calculate_next_occurrence(anchor_ms, cfg, task.occurrences_count.unwrap_or(1)).is_none()
+            && task.completed
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Formats a human-readable recurring cadence summary for Repeat Popover and Recurring view.
+#[must_use]
+pub fn format_repeat_summary(cfg: &RepeatConfig, locale: LocaleMode) -> String {
+    let interval = cfg.repeat_interval.max(1);
+    let unit = match (cfg.repeat_unit, locale) {
+        (RepeatUnit::Day, LocaleMode::Vi) => "ngày",
+        (RepeatUnit::Week, LocaleMode::Vi) => "tuần",
+        (RepeatUnit::Month, LocaleMode::Vi) => "tháng",
+        (RepeatUnit::Year, LocaleMode::Vi) => "năm",
+        (RepeatUnit::Day, LocaleMode::En) => "day(s)",
+        (RepeatUnit::Week, LocaleMode::En) => "week(s)",
+        (RepeatUnit::Month, LocaleMode::En) => "month(s)",
+        (RepeatUnit::Year, LocaleMode::En) => "year(s)",
+    };
+    let mut parts = vec![match locale {
+        LocaleMode::Vi if interval == 1 => format!("Mỗi {unit}"),
+        LocaleMode::Vi => format!("Mỗi {interval} {unit}"),
+        LocaleMode::En if interval == 1 => format!("Every {unit}"),
+        LocaleMode::En => format!("Every {interval} {unit}"),
+    }];
+    if cfg.calendar_type.as_deref() == Some("lunar") {
+        parts.push(match locale {
+            LocaleMode::Vi => "Âm lịch".to_string(),
+            LocaleMode::En => "Lunar".to_string(),
+        });
+    }
+    if cfg.skip_weekends.unwrap_or(false) {
+        parts.push(match locale {
+            LocaleMode::Vi => "Bỏ cuối tuần".to_string(),
+            LocaleMode::En => "Skip weekends".to_string(),
+        });
+    }
+    match cfg.end_mode.as_deref() {
+        Some("occurrences") if cfg.end_occurrences.is_some() => {
+            let n = cfg.end_occurrences.unwrap_or(1);
+            parts.push(match locale {
+                LocaleMode::Vi => format!("{n} lần"),
+                LocaleMode::En => format!("{n} times"),
+            });
+        }
+        Some("date") if cfg.end_date.is_some() => {
+            let d = local_ms_to_naive_date(cfg.end_date.unwrap_or(0));
+            parts.push(d.format("%Y-%m-%d").to_string());
+        }
+        _ => {}
+    }
+    parts.join(" • ")
+}
+
+fn try_rollback_untouched_next(snapshot: &mut TasksFileSnapshot, prev_idx: usize) {
+    let Some(next_id) = snapshot.tasks[prev_idx].next_occurrence_id.clone() else {
+        return;
+    };
+    let untouched = snapshot
+        .tasks
+        .iter()
+        .find(|t| t.id == next_id)
+        .is_some_and(|n| !n.completed && !n.is_cancelled());
+    if !untouched {
+        return;
+    }
+    let remove_ids =
+        collect_delete_ids(&snapshot.tasks, &snapshot.tasks[prev_idx], &next_id, false);
+    snapshot.tasks.retain(|t| !remove_ids.contains(&t.id));
+    snapshot.tasks[prev_idx].next_occurrence_id = None;
+}
+
+/// Toggles "Won't Do" (`cancelled`) status on a task while advancing/rolling back recurring series.
+///
+/// # Errors
+/// Returns `DomainError::TaskNotFound` if `task_id` is absent from `snapshot.tasks`.
+pub fn cancel_task_with_recurrence(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    now_ms: i64,
+) -> DomainResult<bool> {
+    if let Some((source_id, target_date)) = parse_virtual_task_id(task_id) {
+        let source_owned = source_id.to_string();
+        let _ = materialize_virtual_occurrence(
+            snapshot,
+            &source_owned,
+            target_date,
+            false,
+            true,
+            now_ms,
+        )?;
+        return Ok(true);
+    }
+    let idx = snapshot
+        .tasks
+        .iter()
+        .position(|t| t.id == task_id)
+        .ok_or_else(|| DomainError::TaskNotFound(task_id.to_string()))?;
+    let next_cancelled = !snapshot.tasks[idx].is_cancelled();
+    snapshot.tasks[idx].cancelled = Some(next_cancelled);
+    if next_cancelled {
+        snapshot.tasks[idx].completed = false;
+        snapshot.tasks[idx].completed_at = None;
+    }
+    snapshot.tasks[idx].updated_at = now_ms;
+
+    if snapshot.tasks[idx].repeat_config.is_some() {
+        if next_cancelled {
+            if let Some(next_id) = spawn_next_occurrence_for_completed(snapshot, idx, now_ms) {
+                snapshot.tasks[idx].next_occurrence_id = Some(next_id);
+            }
+        } else {
+            try_rollback_untouched_next(snapshot, idx);
+        }
+    }
+    snapshot.updated_at = now_ms;
+    Ok(next_cancelled)
+}
+
+/// Splits a single recurring occurrence out as standalone and advances the series forward.
+///
+/// Future untouched chain items after `task_id` are removed (tombstoned), `task_id`'s local date
+/// is added to `excluded_dates` of the series, `task_id` becomes standalone, and the next
+/// future occurrence is spawned when within `RepeatConfig` limits.
+///
+/// # Errors
+/// Returns `DomainError::TaskNotFound` if `task_id` is missing.
+pub fn split_recurring_task(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    now_ms: i64,
+) -> DomainResult<Option<String>> {
+    let idx = snapshot
+        .tasks
+        .iter()
+        .position(|t| t.id == task_id)
+        .ok_or_else(|| DomainError::TaskNotFound(task_id.to_string()))?;
+    let source = snapshot.tasks[idx].clone();
+    let Some(mut cfg) = source.repeat_config.clone() else {
+        return Ok(None);
+    };
+
+    let anchor_ms = source.due_date.or(source.scheduled_date).unwrap_or(now_ms);
+    let anchor_day_ms = naive_date_to_local_midnight_ms(local_ms_to_naive_date(anchor_ms));
+    let excluded = cfg.excluded_dates.get_or_insert_with(Vec::new);
+    if !excluded
+        .iter()
+        .any(|&ts| local_ms_to_naive_date(ts) == local_ms_to_naive_date(anchor_day_ms))
+    {
+        excluded.push(anchor_day_ms);
+    }
+
+    let mut future_ids = HashSet::new();
+    let mut cursor = source.next_occurrence_id;
+    while let Some(cid) = cursor.take() {
+        if future_ids.contains(&cid) {
+            break;
+        }
+        if let Some(t) = snapshot.tasks.iter().find(|t| t.id == cid).cloned() {
+            let group = collect_delete_ids(&snapshot.tasks, &t, &cid, false);
+            future_ids.extend(group);
+            cursor = t.next_occurrence_id;
+        }
+    }
+    if !future_ids.is_empty() {
+        snapshot.tasks.retain(|t| !future_ids.contains(&t.id));
+    }
+
+    let Some(src_idx) = snapshot.tasks.iter().position(|t| t.id == task_id) else {
+        return Ok(None);
+    };
+    snapshot.tasks[src_idx].repeat_config = Some(cfg);
+    snapshot.tasks[src_idx].next_occurrence_id = None;
+    let spawned_id = spawn_next_occurrence_for_completed(snapshot, src_idx, now_ms);
+
+    if !future_ids.is_empty() {
+        let tombstones = snapshot
+            .tombstones
+            .get_or_insert_with(TombstonesRecord::default);
+        for fid in &future_ids {
+            if spawned_id.as_deref() != Some(fid.as_str()) {
+                tombstones.tasks.insert(fid.clone(), now_ms);
+            }
+        }
+    }
+
+    if let Some(s_idx) = snapshot.tasks.iter().position(|t| t.id == task_id) {
+        snapshot.tasks[s_idx].repeat_config = None;
+        snapshot.tasks[s_idx].series_id = None;
+        snapshot.tasks[s_idx].occurrences_count = None;
+        snapshot.tasks[s_idx].next_occurrence_id = None;
+        snapshot.tasks[s_idx].updated_at = now_ms;
+    }
+    for t in &mut snapshot.tasks {
+        if t.next_occurrence_id.as_deref() == Some(task_id) {
+            t.next_occurrence_id.clone_from(&spawned_id);
+            t.updated_at = now_ms;
+        }
+    }
+    snapshot.updated_at = now_ms;
+    Ok(spawned_id)
+}
+
+fn scan_catchup_horizon(
+    anchor_ms: i64,
+    cfg: &RepeatConfig,
+    initial_count: u32,
+    today: NaiveDate,
+) -> (Option<i64>, Option<i64>, u32) {
+    const MAX_MISSED_STEPS: u32 = 3660;
+    let mut cursor_ms = anchor_ms;
+    let mut count = initial_count;
+    let mut last_missed: Option<i64> = None;
+
+    for _ in 0..MAX_MISSED_STEPS {
+        if cfg.end_mode.as_deref() == Some("occurrences")
+            && let Some(limit) = cfg.end_occurrences
+            && count + 1 >= limit
+        {
+            return (last_missed, None, count.saturating_sub(initial_count));
+        }
+        let Some(candidate_mid) = calculate_next_occurrence(cursor_ms, cfg, count) else {
+            return (last_missed, None, count.saturating_sub(initial_count));
+        };
+        count += 1;
+        if local_ms_to_naive_date(candidate_mid) >= today {
+            return (
+                last_missed,
+                Some(candidate_mid),
+                count.saturating_sub(initial_count),
+            );
+        }
+        last_missed = Some(candidate_mid);
+        cursor_ms = candidate_mid;
+    }
+    (last_missed, None, count.saturating_sub(initial_count))
+}
+
+fn shift_task_dates_to_midnight(task: &mut TaskRecord, target_mid_ms: i64, now_ms: i64) {
+    let target_date = local_ms_to_naive_date(target_mid_ms);
+    let old_anchor = task.due_date.or(task.scheduled_date).unwrap_or(now_ms);
+    let next_due = preserve_time_of_day(old_anchor, target_date);
+    let next_sched = shift_scheduled_date(task.scheduled_date, task.due_date, target_date);
+    let shift_ms = next_due - old_anchor;
+    let has_time = task.has_time.unwrap_or(false) || has_explicit_time(next_due);
+    task.reminders = clone_reminders_for_next_date(
+        task.reminders.as_ref(),
+        Some(old_anchor),
+        next_due,
+        shift_ms,
+        has_time,
+    );
+    task.due_date = if task.due_date.is_some() || task.scheduled_date.is_none() {
+        Some(next_due)
+    } else {
+        None
+    };
+    task.scheduled_date = next_sched;
+    task.updated_at = now_ms;
+}
+
+fn materialize_catchup_target(
+    snapshot: &mut TasksFileSnapshot,
+    source: &TaskRecord,
+    series_id: &str,
+    target_mid_ms: i64,
+    next_count: u32,
+    now_ms: i64,
+) -> Option<String> {
+    let target_date = local_ms_to_naive_date(target_mid_ms);
+    let existing_id = snapshot
+        .tasks
+        .iter()
+        .find(|t| {
+            t.id != source.id
+                && t.parent_id.is_none()
+                && !t.is_cancelled()
+                && t.series_id.as_deref() == Some(series_id)
+                && t.due_date
+                    .or(t.scheduled_date)
+                    .is_some_and(|ms| local_ms_to_naive_date(ms) == target_date)
+        })
+        .map(|t| t.id.clone());
+
+    if let Some(eid) = existing_id {
+        if let Some(ex) = snapshot.tasks.iter_mut().find(|t| t.id == eid)
+            && ex.repeat_config.is_none()
+            && !ex.completed
+        {
+            ex.repeat_config.clone_from(&source.repeat_config);
+            ex.series_id = Some(series_id.to_string());
+            ex.updated_at = now_ms;
+        }
+        return Some(eid);
+    }
+
+    let new_id = build_deterministic_occurrence_id(series_id, target_date);
+    if snapshot
+        .tombstones
+        .as_ref()
+        .is_some_and(|tb| tb.tasks.contains_key(&new_id))
+    {
+        return None;
+    }
+    let mut next_task = source.clone();
+    next_task.id.clone_from(&new_id);
+    next_task.series_id = Some(series_id.to_string());
+    next_task.completed = false;
+    next_task.completed_at = None;
+    next_task.cancelled = Some(false);
+    next_task.created_at = now_ms;
+    next_task.occurrences_count = Some(next_count);
+    next_task.next_occurrence_id = None;
+    next_task.google_task_id = None;
+    next_task.google_task_list_id = None;
+    next_task.google_remote_updated_at = None;
+    next_task.google_etag = None;
+    shift_task_dates_to_midnight(&mut next_task, target_mid_ms, now_ms);
+    let cloned_subtasks = clone_subtasks_tree(&source.id, &new_id, &snapshot.tasks, now_ms);
+    snapshot.tasks.push(next_task);
+    snapshot.tasks.extend(cloned_subtasks);
+    Some(new_id)
+}
+
+/// Catches up overdue open recurring tasks so today's occurrence appears without flooding history.
+///
+/// Keeps at most one overdue occurrence per series at the most recent missed date and spawns/links
+/// the next active occurrence on or after `now_ms`'s local date while honoring tombstones.
+pub fn auto_spawn_missed_tasks(snapshot: &mut TasksFileSnapshot, now_ms: i64) -> bool {
+    let today = local_ms_to_naive_date(now_ms);
+    let mut changed = false;
+
+    let series_links: HashMap<String, String> = snapshot
+        .tasks
+        .iter()
+        .map(|t| {
+            (
+                t.id.clone(),
+                t.series_id.clone().unwrap_or_else(|| t.id.clone()),
+            )
+        })
+        .collect();
+    let active_ids: HashSet<String> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| !t.is_cancelled() && !t.is_trashed())
+        .map(|t| t.id.clone())
+        .collect();
+    let overdue_series: HashSet<String> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.parent_id.is_none()
+                && !t.completed
+                && !t.is_cancelled()
+                && !t.is_trashed()
+                && t.due_date
+                    .or(t.scheduled_date)
+                    .is_some_and(|ms| local_ms_to_naive_date(ms) < today)
+        })
+        .filter_map(|t| t.series_id.clone())
+        .collect();
+
+    let candidates: Vec<TaskRecord> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.parent_id.is_none()
+                && !t.completed
+                && !t.is_cancelled()
+                && !t.is_trashed()
+                && t.repeat_config.is_some()
+                && t.next_occurrence_id
+                    .as_ref()
+                    .is_none_or(|nid| !active_ids.contains(nid))
+                && t.due_date
+                    .or(t.scheduled_date)
+                    .is_some_and(|ms| local_ms_to_naive_date(ms) < today)
+        })
+        .cloned()
+        .collect();
+
+    for source in candidates {
+        let Some(cfg) = source.repeat_config.clone() else {
+            continue;
+        };
+        let series_id = series_links
+            .get(&source.id)
+            .cloned()
+            .unwrap_or_else(|| source.id.clone());
+        let anchor_ms = source.due_date.or(source.scheduled_date).unwrap_or(now_ms);
+        let base_count = source.occurrences_count.unwrap_or(0);
+        let (last_missed, next_active, steps) =
+            scan_catchup_horizon(anchor_ms, &cfg, base_count, today);
+        let next_count = base_count + steps.max(1);
+        let other_overdue = overdue_series.contains(&series_id)
+            && snapshot.tasks.iter().any(|t| {
+                t.id != source.id
+                    && t.series_id.as_deref() == Some(series_id.as_str())
+                    && !t.completed
+                    && !t.is_cancelled()
+                    && t.parent_id.is_none()
+                    && t.due_date
+                        .or(t.scheduled_date)
+                        .is_some_and(|ms| local_ms_to_naive_date(ms) < today)
+            });
+
+        if let Some(target_mid) = next_active {
+            if other_overdue {
+                if let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == source.id) {
+                    shift_task_dates_to_midnight(task, target_mid, now_ms);
+                    task.series_id = Some(series_id);
+                    task.occurrences_count = Some(next_count.saturating_sub(1));
+                    changed = true;
+                }
+                continue;
+            }
+            if let Some(spawned_id) = materialize_catchup_target(
+                snapshot, &source, &series_id, target_mid, next_count, now_ms,
+            ) && let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == source.id)
+            {
+                if let Some(missed_mid) = last_missed {
+                    shift_task_dates_to_midnight(task, missed_mid, now_ms);
+                }
+                task.series_id = Some(series_id);
+                task.repeat_config = None;
+                task.next_occurrence_id = Some(spawned_id);
+                task.updated_at = now_ms;
+                changed = true;
+            }
+        } else if let Some(missed_mid) = last_missed
+            && !other_overdue
+            && let Some(spawned_id) = materialize_catchup_target(
+                snapshot, &source, &series_id, missed_mid, next_count, now_ms,
+            )
+            && let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == source.id)
+        {
+            task.series_id = Some(series_id);
+            task.repeat_config = None;
+            task.next_occurrence_id = Some(spawned_id);
+            task.updated_at = now_ms;
+            changed = true;
+        }
+    }
+
+    if changed {
+        snapshot.updated_at = now_ms;
+    }
+    changed
 }

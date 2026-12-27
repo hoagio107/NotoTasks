@@ -366,8 +366,7 @@ pub fn sanitize_and_deduplicate_tasks_at(snapshot: &mut TasksFileSnapshot, now_m
     let mut tombstones: HashMap<String, i64> = snapshot
         .tombstones
         .as_ref()
-        .map(|tb| tb.tasks.clone())
-        .unwrap_or_default();
+        .map_or_default(|tb| tb.tasks.clone());
 
     let before_count = snapshot.tasks.len();
     let surviving: Vec<TaskRecord> = snapshot

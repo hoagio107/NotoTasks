@@ -3,24 +3,22 @@ name = "notoplus-storage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Atomic JSON persistence, workspace manifest resolution, and file watching for NotoPlus"
+description = "Atomic JSON persistence, workspace manifest resolution, and file watching for NotoTasks"
 
 [lints]
 workspace = true
 
 [dependencies]
-argon2 = { workspace = true }
-chrono = { workspace = true }
 log = { workspace = true }
 notoplus-domain = { path = "../notoplus-domain" }
-notify = { workspace = true }
-notify-debouncer-mini = { workspace = true }
-rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml_ng = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+notify = { workspace = true }
+notify-debouncer-mini = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

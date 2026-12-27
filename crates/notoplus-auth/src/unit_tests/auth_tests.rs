@@ -422,3 +422,345 @@ fn load_client_config_uses_embedded_backend_fallback_unless_profile_overrides() 
         Some("override-sec")
     );
 }
+
+#[test]
+fn per_account_workspace_creation_listing_and_selection_isolate_owners() {
+    let Ok(tmp) = tempdir() else {
+        return;
+    };
+    let data_dir = tmp.path().join("NotoPlus");
+    let store: Arc<dyn CredentialStore> = Arc::new(MemoryCredentialStore::default());
+    let manager = AuthSessionManager::with_paths(data_dir, None, store);
+
+    let tokens = StoredOAuthTokens {
+        access_token: "acc-tok".to_string(),
+        refresh_token: Some("ref-tok".to_string()),
+        expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+    };
+    let user_a = GoogleUserInfo {
+        sub: "user-a".to_string(),
+        email: "a@example.com".to_string(),
+        name: "User A".to_string(),
+        picture_url: None,
+    };
+    assert!(
+        manager
+            .complete_login(&user_a, &tokens, None, ThemeMode::Dark, LocaleMode::Vi)
+            .is_ok()
+    );
+    assert!(
+        manager
+            .list_workspaces_for_user("user-a")
+            .is_ok_and(|list| list.is_empty())
+    );
+
+    let created = manager.create_workspace_for_active(
+        "Product Design",
+        "#F97316",
+        None,
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    );
+    assert!(created.is_ok());
+    let Ok((acc_after, ws_first)) = created else {
+        return;
+    };
+    assert_eq!(
+        acc_after.active_workspace_id.as_deref(),
+        Some(ws_first.id.as_str())
+    );
+    assert_eq!(ws_first.badge_initial(), "P");
+    assert_eq!(ws_first.badge_monogram(), "PD");
+
+    let custom_dir = tmp.path().join("ExistingVault");
+    let second = manager.create_workspace_with_icon_for_active(
+        "Personal",
+        "#6366F1",
+        Some("book"),
+        Some(&custom_dir),
+        ThemeMode::Light,
+        LocaleMode::En,
+    );
+    assert!(second.is_ok());
+    let Ok((_, ws_second)) = second else {
+        return;
+    };
+    assert_eq!(ws_second.icon_asset_path(), Some("icons/book.svg"));
+    assert!(
+        manager
+            .list_workspaces_for_user("user-a")
+            .is_ok_and(|l| l.len() == 2)
+    );
+    assert!(
+        manager
+            .list_workspaces_for_user("user-b")
+            .is_ok_and(|list| list.is_empty())
+    );
+
+    let switched =
+        manager.select_workspace_for_active(&ws_first.id, ThemeMode::Dark, LocaleMode::Vi);
+    assert!(switched.is_ok());
+    let Ok((acc_switched, _)) = switched else {
+        return;
+    };
+    assert_eq!(
+        acc_switched.active_workspace_id.as_deref(),
+        Some(ws_first.id.as_str())
+    );
+    assert_ne!(ws_first.id, ws_second.id);
+}
+
+#[test]
+fn local_offline_profile_works_without_oauth_tokens_and_syncs_manifest() {
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let data_dir = tmp.path().join("AppData");
+    let widget_dir = tmp.path().join("WidgetData");
+    let cred_store = Arc::new(MemoryCredentialStore::default());
+    let manager = AuthSessionManager::with_paths(data_dir, Some(widget_dir.clone()), cred_store);
+
+    let signed = manager.sign_in_local_offline(ThemeMode::Dark, LocaleMode::Vi);
+    assert!(signed.is_ok());
+    let Ok(acc) = signed else {
+        return;
+    };
+    assert_eq!(acc.google_sub, crate::LOCAL_PROFILE_SUB);
+
+    let restored = manager.load_offline_active_session().ok().flatten();
+    assert_eq!(
+        restored.as_ref().map(|a| a.google_sub.as_str()),
+        Some(crate::LOCAL_PROFILE_SUB)
+    );
+
+    assert!(
+        manager
+            .sync_widget_manifest_for_active(ThemeMode::Light, LocaleMode::En)
+            .is_ok()
+    );
+    let manifest =
+        std::fs::read_to_string(widget_dir.join("active_workspace.json")).unwrap_or_default();
+    assert!(manifest.contains("\"theme\": \"light\""));
+    assert!(manifest.contains("\"locale\": \"en\""));
+}
+
+#[test]
+fn workspace_update_delete_and_vault_sync_preserve_files() -> Result<(), Box<dyn std::error::Error>>
+{
+    let tmp = tempdir()?;
+    let store = Arc::new(MemoryCredentialStore::default());
+    let cred_dyn: Arc<dyn CredentialStore> = Arc::clone(&store) as Arc<dyn CredentialStore>;
+    let manager = AuthSessionManager::with_paths(tmp.path().join("NotoPlus"), None, cred_dyn);
+
+    let tokens_a = StoredOAuthTokens {
+        access_token: "acc-a".to_string(),
+        refresh_token: Some("ref-a".to_string()),
+        expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+    };
+    let user_a = GoogleUserInfo {
+        sub: "sub-a".to_string(),
+        email: "alpha@example.com".to_string(),
+        name: "Alpha".to_string(),
+        picture_url: None,
+    };
+    manager.complete_login(&user_a, &tokens_a, None, ThemeMode::Dark, LocaleMode::Vi)?;
+    let (_, ws1) = manager.create_workspace_for_active(
+        "Work",
+        "#3B82F6",
+        None,
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+    let sentinel = std::path::PathBuf::from(&ws1.vault_dir).join("keep-me.txt");
+    std::fs::write(&sentinel, "do not delete")?;
+
+    let (_, ws1_upd) = manager.update_workspace_for_active(
+        &ws1.id,
+        "Work Renamed",
+        "#10B981",
+        Some("briefcase"),
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+    assert_eq!(ws1_upd.name, "Work Renamed");
+    assert_eq!(ws1_upd.color_hex, "#10B981");
+    assert_eq!(ws1_upd.icon_name.as_deref(), Some("briefcase"));
+
+    let moved_vault = tmp.path().join("MovedVault");
+    manager.set_active_vault_dir(&moved_vault, ThemeMode::Dark, LocaleMode::Vi)?;
+    let ws_after_move = manager.list_workspaces_for_user("sub-a")?;
+    assert_eq!(
+        ws_after_move.first().map(|w| w.vault_dir.as_str()),
+        Some(moved_vault.to_string_lossy().as_ref())
+    );
+
+    let (_, ws2) = manager.create_workspace_for_active(
+        "Personal",
+        "#F97316",
+        None,
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+    let (acc_after_del, fallback) =
+        manager.delete_workspace_for_active(&ws2.id, ThemeMode::Dark, LocaleMode::Vi)?;
+    assert_eq!(
+        acc_after_del.active_workspace_id.as_deref(),
+        Some(ws1.id.as_str())
+    );
+    assert_eq!(
+        fallback.as_ref().map(|w| w.id.as_str()),
+        Some(ws1.id.as_str())
+    );
+    assert!(sentinel.is_file());
+    Ok(())
+}
+
+#[test]
+fn multi_account_switching_and_byo_oauth_facade_preserve_tokens()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempdir()?;
+    let store = Arc::new(MemoryCredentialStore::default());
+    let cred_dyn: Arc<dyn CredentialStore> = Arc::clone(&store) as Arc<dyn CredentialStore>;
+    let manager = AuthSessionManager::with_paths(tmp.path().join("NotoPlus"), None, cred_dyn);
+
+    let tokens_a = StoredOAuthTokens {
+        access_token: "acc-a".to_string(),
+        refresh_token: Some("ref-a".to_string()),
+        expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+    };
+    let user_a = GoogleUserInfo {
+        sub: "sub-a".to_string(),
+        email: "alpha@example.com".to_string(),
+        name: "Alpha".to_string(),
+        picture_url: None,
+    };
+    manager.complete_login(&user_a, &tokens_a, None, ThemeMode::Dark, LocaleMode::Vi)?;
+
+    let tokens_b = StoredOAuthTokens {
+        access_token: "acc-b".to_string(),
+        refresh_token: Some("ref-b".to_string()),
+        expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+    };
+    let user_b = GoogleUserInfo {
+        sub: "sub-b".to_string(),
+        email: "beta@example.com".to_string(),
+        name: "Beta".to_string(),
+        picture_url: None,
+    };
+    manager.complete_login(&user_b, &tokens_b, None, ThemeMode::Dark, LocaleMode::Vi)?;
+
+    let list = manager.list_accounts()?;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].account.google_sub, "sub-b");
+    assert!(list[0].is_active);
+    assert!(list[1].has_credentials);
+
+    manager.switch_account("sub-a", ThemeMode::Dark, LocaleMode::Vi)?;
+    assert!(store.load_secret("notoplus-google", "sub-b")?.is_some());
+    let next = manager.remove_account("sub-a", ThemeMode::Dark, LocaleMode::Vi)?;
+    assert_eq!(next.as_ref().map(|a| a.google_sub.as_str()), Some("sub-b"));
+
+    manager.configure_oauth_client("byo-client-id", Some("byo-sec"))?;
+    assert_eq!(
+        manager.client_config_source()?,
+        crate::ClientConfigSource::UserStored
+    );
+    manager.clear_oauth_client()?;
+    Ok(())
+}
+
+#[test]
+fn pcloud_token_flow_parses_regions_enforces_state_and_allowlist() {
+    let url = crate::build_pcloud_auth_url(
+        "my-pcloud-client",
+        crate::PCLOUD_DESKTOP_REDIRECT_URI,
+        "csrf-state-1",
+    )
+    .ok()
+    .unwrap_or_default();
+    assert!(url.contains("response_type=token"));
+    assert!(url.contains("client_id=my-pcloud-client"));
+    assert!(url.contains("state=csrf-state-1"));
+
+    let eu = crate::parse_pcloud_callback_fragment(
+        "http://127.0.0.1:43821/pcloud/callback#access_token=pc-tok-eu&locationid=2&hostname=eapi.pcloud.com&userid=42&state=csrf-state-1",
+        Some("csrf-state-1"),
+    );
+    assert!(eu.is_ok());
+    if let Ok(payload) = eu {
+        assert_eq!(payload.location_id, 2);
+        assert_eq!(payload.api_hostname, crate::PCLOUD_EU_HOST);
+        assert_eq!(payload.uid_hint, Some(42));
+        let dbg = format!("{payload:?}");
+        assert!(!dbg.contains("pc-tok-eu"));
+        assert!(dbg.contains("[REDACTED]"));
+    }
+
+    let bad_state = crate::parse_pcloud_callback_fragment(
+        "#access_token=pc-tok&locationid=1&state=wrong",
+        Some("expected"),
+    );
+    assert!(matches!(bad_state, Err(AuthError::InvalidState)));
+
+    let ssrf = crate::parse_pcloud_callback_fragment(
+        "#access_token=pc-tok&hostname=evil.example.com&state=ok",
+        Some("ok"),
+    );
+    assert!(matches!(ssrf, Err(AuthError::OAuthRejected(_))));
+}
+
+#[test]
+fn pcloud_connect_from_redirect_stores_token_in_keyring_not_json()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("NotoPlus");
+    let store = MemoryCredentialStore::default();
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?;
+        let server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0_u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                let json = r#"{"result":0,"userid":7788,"email":"kb@pcloud.test"}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                    json.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let meta = crate::connect_pcloud_from_redirect_url_async(
+            &data_dir,
+            &store,
+            "pcloud-cid-9",
+            "http://127.0.0.1:43821/pcloud/callback#access_token=super-secret-pc-token&locationid=1&hostname=api.pcloud.com",
+            Some(&format!("http://{addr}")),
+        )
+        .await?;
+        let _ = server.await;
+        assert_eq!(meta.uid, 7788);
+        assert_eq!(meta.email, "kb@pcloud.test");
+        assert_eq!(meta.api_hostname, crate::PCLOUD_US_HOST);
+
+        let raw_json = std::fs::read_to_string(crate::pcloud_meta_path(&data_dir))?;
+        assert!(!raw_json.contains("super-secret-pc-token"));
+        assert!(raw_json.contains("kb@pcloud.test"));
+        assert_eq!(
+            crate::load_pcloud_bearer(&store)?.as_deref(),
+            Some("super-secret-pc-token")
+        );
+        assert_eq!(
+            crate::load_pcloud_client_id(&data_dir).as_deref(),
+            Some("pcloud-cid-9")
+        );
+
+        crate::disconnect_pcloud(&data_dir, &store)?;
+        assert!(crate::load_pcloud_account_meta(&data_dir).is_none());
+        assert!(crate::load_pcloud_bearer(&store)?.is_none());
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })?;
+    Ok(())
+}

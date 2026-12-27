@@ -1,6 +1,18 @@
 use crate::error::{PlatformError, PlatformResult};
 
-const NOTOPLUS_AUMID: &str = "NotoPlus.Desktop";
+#[cfg(target_os = "windows")]
+const NOTOTASKS_AUMID: &str = "NotoTasks.Desktop";
+#[cfg(target_os = "windows")]
+const NOTOTASKS_DISPLAY_NAME: &str = "NotoTasks";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ToastAudioMode {
+    Silent,
+    #[default]
+    Chime,
+    Pop,
+    Subtle,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskToastPayload {
@@ -27,6 +39,30 @@ pub fn escape_xml_text(input: &str) -> String {
 
 #[must_use]
 pub fn build_toast_xml(payload: &TaskToastPayload) -> String {
+    build_toast_xml_with_alarm(payload, ToastAudioMode::Chime, false)
+}
+
+#[must_use]
+pub fn build_toast_xml_with_options(payload: &TaskToastPayload, silent: bool) -> String {
+    let audio = if silent {
+        ToastAudioMode::Silent
+    } else {
+        ToastAudioMode::Chime
+    };
+    build_toast_xml_with_alarm(payload, audio, false)
+}
+
+#[must_use]
+pub fn build_toast_xml_with_audio(payload: &TaskToastPayload, audio: ToastAudioMode) -> String {
+    build_toast_xml_with_alarm(payload, audio, false)
+}
+
+#[must_use]
+pub fn build_toast_xml_with_alarm(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+    is_alarm: bool,
+) -> String {
     let title = escape_xml_text(payload.title.trim());
     let body = escape_xml_text(payload.body.trim());
     let attr = escape_xml_text(payload.attribution.trim());
@@ -35,8 +71,27 @@ pub fn build_toast_xml(payload: &TaskToastPayload) -> String {
     } else {
         format!("<text placement=\"attribution\">{attr}</text>")
     };
+    let toast_open = if is_alarm {
+        "<toast scenario=\"alarm\">"
+    } else {
+        "<toast>"
+    };
+    let actions_xml = if is_alarm {
+        "<actions><action activationType=\"system\" arguments=\"snooze\" content=\"\"/><action activationType=\"system\" arguments=\"dismiss\" content=\"\"/></actions>"
+    } else {
+        ""
+    };
+    let audio_xml = match audio {
+        ToastAudioMode::Silent => "<audio silent=\"true\"/>",
+        _ if is_alarm => {
+            "<audio src=\"ms-winsoundevent:Notification.Looping.Alarm\" loop=\"true\"/>"
+        }
+        ToastAudioMode::Chime => "<audio src=\"ms-winsoundevent:Notification.Reminder\"/>",
+        ToastAudioMode::Pop => "<audio src=\"ms-winsoundevent:Notification.IM\"/>",
+        ToastAudioMode::Subtle => "<audio src=\"ms-winsoundevent:Notification.Default\"/>",
+    };
     format!(
-        "<toast><visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text>{attr_xml}</binding></visual></toast>"
+        "{toast_open}<visual><binding template=\"ToastGeneric\"><text>{title}</text><text>{body}</text>{attr_xml}</binding></visual>{actions_xml}{audio_xml}</toast>"
     )
 }
 
@@ -66,17 +121,21 @@ fn encode_base64_bytes(bytes: &[u8]) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn build_windows_powershell_toast_script(payload: &TaskToastPayload) -> String {
-    let xml = build_toast_xml(payload);
+fn build_windows_powershell_toast_script(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+    is_alarm: bool,
+) -> String {
+    let xml = build_toast_xml_with_alarm(payload, audio, is_alarm);
     let xml_b64 = encode_base64_bytes(xml.as_bytes());
-    let aumid_b64 = encode_base64_bytes(NOTOPLUS_AUMID.as_bytes());
+    let aumid_b64 = encode_base64_bytes(NOTOTASKS_AUMID.as_bytes());
+    let display_b64 = encode_base64_bytes(NOTOTASKS_DISPLAY_NAME.as_bytes());
     format!(
         "$appId = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{aumid_b64}')); \
+         $displayName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{display_b64}')); \
          $regPath = 'HKCU:\\Software\\Classes\\AppUserModelId\\' + $appId; \
-         if (-not (Test-Path $regPath)) {{ \
-           New-Item -Path $regPath -Force | Out-Null; \
-           New-ItemProperty -Path $regPath -Name 'DisplayName' -Value 'NotoPlus' -PropertyType String -Force | Out-Null; \
-         }}; \
+         New-Item -Path $regPath -Force | Out-Null; \
+         New-ItemProperty -Path $regPath -Name 'DisplayName' -Value $displayName -PropertyType String -Force | Out-Null; \
          [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
          [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
          $xmlText = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{xml_b64}')); \
@@ -101,6 +160,45 @@ fn encode_utf16_le_base64(script: &str) -> String {
 /// # Errors
 /// Returns `PlatformError::Operation` if the title is blank or dispatching the notification fails.
 pub fn send_local_task_toast(payload: &TaskToastPayload) -> PlatformResult<()> {
+    send_local_task_toast_with_options(payload, false)
+}
+
+/// Dispatches a local OS toast notification with explicit sound suppression control.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if the title is blank or dispatching the notification fails.
+pub fn send_local_task_toast_with_options(
+    payload: &TaskToastPayload,
+    silent: bool,
+) -> PlatformResult<()> {
+    let audio = if silent {
+        ToastAudioMode::Silent
+    } else {
+        ToastAudioMode::Chime
+    };
+    send_local_task_toast_with_alarm(payload, audio, false)
+}
+
+/// Dispatches a local OS toast notification with explicit audio mode selection.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if the title is blank or dispatching the notification fails.
+pub fn send_local_task_toast_with_audio(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+) -> PlatformResult<()> {
+    send_local_task_toast_with_alarm(payload, audio, false)
+}
+
+/// Dispatches a local OS toast notification with explicit audio mode and alarm scenario support.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if the title is blank or dispatching the notification fails.
+pub fn send_local_task_toast_with_alarm(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+    is_alarm: bool,
+) -> PlatformResult<()> {
     if payload.title.trim().is_empty() {
         return Err(PlatformError::Operation {
             operation: "send_local_task_toast",
@@ -111,9 +209,9 @@ pub fn send_local_task_toast(payload: &TaskToastPayload) -> PlatformResult<()> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = build_windows_powershell_toast_script(payload);
+        let script = build_windows_powershell_toast_script(payload, audio, is_alarm);
         let encoded = encode_utf16_le_base64(&script);
-        let status = std::process::Command::new("powershell.exe")
+        let output = std::process::Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "-NoProfile",
@@ -123,22 +221,31 @@ pub fn send_local_task_toast(payload: &TaskToastPayload) -> PlatformResult<()> {
                 "-EncodedCommand",
                 &encoded,
             ])
-            .status()
+            .output()
             .map_err(|err| PlatformError::Operation {
                 operation: "send_local_task_toast",
                 detail: err.to_string(),
             })?;
-        if !status.success() {
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let detail = if !stderr.is_empty() {
+                format!("Toast dispatcher exited with {}: {stderr}", output.status)
+            } else if !stdout.is_empty() {
+                format!("Toast dispatcher exited with {}: {stdout}", output.status)
+            } else {
+                format!("Toast dispatcher exited with status {}", output.status)
+            };
             return Err(PlatformError::Operation {
                 operation: "send_local_task_toast",
-                detail: format!("Toast dispatcher exited with status {status}"),
+                detail,
             });
         }
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = payload;
+        let _ = (payload, audio, is_alarm);
         Ok(())
     }
 }

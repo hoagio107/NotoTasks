@@ -30,6 +30,8 @@ export struct ProjectOptionItem {
     id: string,
     name: string,
     color: string,
+    dot-color: color,
+    task-count: int,
 }
 
 export struct SubtaskItem {
@@ -38,11 +40,100 @@ export struct SubtaskItem {
     completed: bool,
 }
 
+export struct HabitRowItem {
+    id: string,
+    name: string,
+    accent-color: color,
+    is-count: bool,
+    current-value: int,
+    target-value: int,
+    progress-label: string,
+    is-completed: bool,
+    is-skipped: bool,
+    streak: int,
+    time-label: string,
+}
+
+export struct QuickAddCalCell {
+    date-key: string,
+    solar-day: int,
+    lunar-label: string,
+    is-current-month: bool,
+    is-today: bool,
+    is-selected: bool,
+    is-in-range: bool,
+}
+
+export struct QuickAddChipItem {
+    label: string,
+    tone: int,
+}
+
+export struct QuickAddReminderOption {
+    label: string,
+    offset-minutes: int,
+    selected: bool,
+}
+
+export struct QuickAddTagOption {
+    name: string,
+    dot-color: color,
+    selected: bool,
+}
+
+export struct QuickAddTokenHint {
+    kind: int,
+    id: string,
+    value: string,
+    display: string,
+}
+
+export struct QuickAddStrings {
+    title-placeholder: string,
+    desc-placeholder: string,
+    subtask-placeholder: string,
+    no-project: string,
+    clear-all: string,
+    clear: string,
+    done: string,
+    apply: string,
+    add-short: string,
+    shortcut-today: string,
+    shortcut-tomorrow: string,
+    shortcut-next-week: string,
+    shortcut-next-month: string,
+    multi-day: string,
+    constant-reminder: string,
+    clear-reminders: string,
+    tag-search-placeholder: string,
+    tag-create-prefix: string,
+    project-search-placeholder: string,
+    project-create-prefix: string,
+    clear-time: string,
+    repeat-weekdays: string,
+    repeat-every: string,
+    wd-mon: string,
+    wd-tue: string,
+    wd-wed: string,
+    wd-thu: string,
+    wd-fri: string,
+    wd-sat: string,
+    wd-sun: string,
+    time-title: string,
+    duration-title: string,
+    priority-title: string,
+    reminder-title: string,
+    tags-title: string,
+    repeat-title: string,
+    project-title: string,
+}
+
 export struct UiStrings {
     app-title: string,
     mode-timeline: string,
     mode-inbox: string,
     mode-overdue: string,
+    mode-habits: string,
     projects-heading: string,
     today: string,
     tomorrow: string,
@@ -62,6 +153,7 @@ export struct UiStrings {
     theme-system: string,
     opacity-label: string,
     hide-completed-label: string,
+    pin-desktop-label: string,
     startup-label: string,
     locale-label: string,
     detail-title-label: string,

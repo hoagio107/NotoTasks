@@ -78,6 +78,7 @@ pub struct GoogleTasksSyncStats {
 
 pub struct GoogleTasksSyncInput<'a> {
     pub tasks: Vec<TaskRecord>,
+    pub projects: Vec<ProjectRecord>,
     pub tombstones: Option<TombstonesRecord>,
     pub config: GoogleTasksSyncConfig,
     pub api_client: &'a dyn GoogleTasksApi,
@@ -89,6 +90,7 @@ pub struct GoogleTasksSyncInput<'a> {
 #[derive(Debug, Clone)]
 pub struct GoogleTasksSyncResult {
     pub tasks: Vec<TaskRecord>,
+    pub projects: Vec<ProjectRecord>,
     pub tombstones: TombstonesRecord,
     pub links: HashMap<String, GoogleTaskLinkEntry>,
     pub mappings: Vec<GoogleTaskListMapping>,
@@ -483,6 +485,7 @@ pub async fn sync_google_tasks_two_way(
     if enabled_mappings.is_empty() {
         return Ok(GoogleTasksSyncResult {
             tasks: input.tasks,
+            projects: input.projects,
             tombstones,
             links: next_links,
             mappings: input.config.mappings,
@@ -493,6 +496,7 @@ pub async fn sync_google_tasks_two_way(
 
     let mut tasks_by_id: HashMap<String, TaskRecord> =
         input.tasks.into_iter().map(|t| (t.id.clone(), t)).collect();
+    let mut projects = input.projects;
     let enabled_ids: HashSet<String> = enabled_mappings
         .iter()
         .map(|m| m.google_task_list_id.clone())
@@ -546,6 +550,7 @@ pub async fn sync_google_tasks_two_way(
             is_incremental,
             prefetched_remote_tasks: remote_tasks,
             tasks_by_id: &mut tasks_by_id,
+            projects: &mut projects,
             task_tombstones: &mut tombstones.tasks,
             links: &mut next_links,
             deleted_remote_keys: &mut deleted_remote_keys,
@@ -561,6 +566,7 @@ pub async fn sync_google_tasks_two_way(
 
     Ok(finalize_google_tasks_sync(
         tasks_by_id,
+        projects,
         tombstones,
         next_links,
         input.config.mappings,
@@ -571,8 +577,13 @@ pub async fn sync_google_tasks_two_way(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal finalizer collects reconciled maps into GoogleTasksSyncResult"
+)]
 fn finalize_google_tasks_sync(
     tasks_by_id: HashMap<String, TaskRecord>,
+    projects: Vec<ProjectRecord>,
     tombstones: TombstonesRecord,
     mut next_links: HashMap<String, GoogleTaskLinkEntry>,
     mappings: Vec<GoogleTaskListMapping>,
@@ -605,6 +616,7 @@ fn finalize_google_tasks_sync(
 
     GoogleTasksSyncResult {
         tasks: snap.tasks,
+        projects,
         tombstones: snap.tombstones.unwrap_or_default(),
         links: next_links,
         mappings: next_mappings,

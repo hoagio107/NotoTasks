@@ -1,48 +1,50 @@
 import { Theme } from "../theme.slint";
-import { UiStrings } from "../types.slint";
-import { IconBtn } from "ui_controls.slint";
+import {
+    ProjectOptionItem,
+    QuickAddCalCell,
+    QuickAddChipItem,
+    QuickAddReminderOption,
+    QuickAddStrings,
+    QuickAddTagOption,
+    QuickAddTokenHint,
+    SubtaskItem,
+    UiStrings,
+} from "../types.slint";
+import { IconBtn, PillBtn } from "ui_controls.slint";
+import {
+    QaDurationPopover,
+    QaPriorityPopover,
+    QaProjectPopover,
+    QaReminderPopover,
+    QaRepeatPopover,
+    QaSchedulePopover,
+    QaTagsPopover,
+    QaTimePopover,
+} from "quick_add_subpopovers.slint";
 
-component QuickChip inherits Rectangle {
-    in property <image> icon;
-    in property <string> label;
-    in property <bool> active: false;
-    in property <color> icon-tint: root.active ? Theme.text-primary : Theme.text-muted;
+/// Mirrors main app's `render_floating_quick_add_fab`: circular accent (+) / (×) FAB anchored bottom-right.
+export component FloatingAddBtn inherits Rectangle {
+    in property <bool> is-open: false;
     callback clicked;
 
-    height: 28px;
-    border-radius: Theme.r-sm;
-    border-width: 1px;
-    border-color: root.active ? Theme.border-strong : Theme.border;
-    background: touch.pressed ? Theme.bg-pressed
-        : touch.has-hover ? Theme.bg-hover
-        : root.active ? Theme.bg-selected
-        : transparent;
+    width: 46px;
+    height: 46px;
+    border-radius: Theme.r-pill;
+    background: touch.pressed ? Theme.accent-hover
+        : touch.has-hover ? Theme.accent-hover
+        : Theme.accent;
+    drop-shadow-blur: 14px;
+    drop-shadow-offset-y: 4px;
+    drop-shadow-color: Theme.shadow-popover;
 
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 9px;
-        spacing: 5px;
-        alignment: center;
-
-        VerticalLayout {
-            alignment: center;
-            Image {
-                width: 14px;
-                height: 14px;
-                source: root.icon;
-                image-fit: contain;
-                colorize: root.icon-tint;
-            }
-        }
-        Text {
-            text: root.label;
-            font-family: Theme.font-sans;
-            font-size: Theme.fs-xs;
-            font-weight: root.active ? 600 : 500;
-            color: root.active ? Theme.text-primary : Theme.text-muted;
-            vertical-alignment: center;
-            overflow: elide;
-        }
+    Image {
+        width: root.is-open ? 19px : 21px;
+        height: root.is-open ? 19px : 21px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.is-open ? @image-url("../icons/x.svg") : @image-url("../icons/plus.svg");
+        image-fit: contain;
+        colorize: Theme.accent-fg;
     }
 
     touch := TouchArea {
@@ -53,48 +55,369 @@ component QuickChip inherits Rectangle {
     }
 }
 
-export component QuickAddBar inherits Rectangle {
+/// Compact replica of main app's `prop_button`:
+/// - Unset: `32×32` rounded `8px` `bg-subtle` (`accent-soft` when open) so all icons fit on 1 row
+/// - Set: filled `Theme.accent` pill `icon + label` with optional inline clear `×`
+component PropBtn inherits Rectangle {
+    in property <image> icon;
+    in property <string> active-label: "";
+    in property <bool> is-filled: false;
+    in property <bool> is-open: false;
+    in property <bool> is-soft-active: false;
+    in property <bool> clearable: false;
+    callback clicked;
+    callback cleared;
+
+    property <bool> has-pill: root.active-label != "";
+    property <bool> solid-accent: root.has-pill || root.is-filled;
+
+    height: 32px;
+    min-width: root.has-pill ? pill-row.preferred-width : 32px;
+    preferred-width: root.has-pill ? pill-row.preferred-width : 32px;
+    horizontal-stretch: 0;
+    border-radius: Theme.r-md;
+    background: root.solid-accent
+        ? (touch.has-hover ? Theme.accent-hover : Theme.accent)
+        : (root.is-open || root.is-soft-active)
+        ? Theme.accent-soft
+        : touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.bg-hover
+        : Theme.bg-subtle;
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    pill-row := HorizontalLayout {
+        padding-left: root.has-pill ? 8px : 0px;
+        padding-right: root.has-pill ? (root.clearable ? 5px : 9px) : 0px;
+        spacing: 5px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: root.has-pill ? 14px : 16px;
+                height: root.has-pill ? 14px : 16px;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.solid-accent ? Theme.accent-fg
+                    : (root.is-open || root.is-soft-active) ? Theme.accent
+                    : Theme.text-primary;
+            }
+        }
+
+        if root.has-pill: Text {
+            text: root.active-label;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-xs;
+            font-weight: 500;
+            color: Theme.accent-fg;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.has-pill && root.clearable: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: Theme.r-pill;
+                background: clr-touch.has-hover ? rgba(255, 255, 255, 0.30) : rgba(255, 255, 255, 0.18);
+
+                Image {
+                    width: 10px;
+                    height: 10px;
+                    x: 4px;
+                    y: 4px;
+                    source: @image-url("../icons/x.svg");
+                    image-fit: contain;
+                    colorize: Theme.accent-fg;
+                }
+
+                clr-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.cleared(); }
+                }
+            }
+        }
+    }
+}
+
+/// Exact replica of main app's `render_rich_quick_add_modal_overlay`:
+/// Borderless Title + `#tag`/`@project` hints + NLP chips + Description + Subtasks + Properties Bar + Footer
+/// + compact sub-popovers anchored directly above each clicked button.
+export component QuickAddPopoverOverlay inherits Rectangle {
     in property <UiStrings> strings;
-    in-out property <string> draft-title: "";
-    in-out property <int> date-preset-idx: 0;
-    in-out property <int> priority-idx: 0;
-    in property <string> selected-project-label: "";
+    in property <QuickAddStrings> qa-strings;
     in property <int> focus-seq: 0;
-    callback cycle-date;
-    callback cycle-priority;
-    callback cycle-project;
+    in property <int> active-sub: 0;
+
+    in-out property <string> draft-title: "";
+    in-out property <string> draft-desc: "";
+    in property <[QuickAddTokenHint]> token-hints;
+    in property <[QuickAddChipItem]> nlp-chips;
+
+    // Properties bar state
+    in property <string> date-label: "";
+    in property <string> time-label: "";
+    in property <string> time-hour-display: "09";
+    in property <string> time-min-display: "00";
+    in property <bool> time-is-pm: false;
+    in property <bool> time-selecting-minutes: false;
+    in property <string> duration-label: "";
+    in property <int> duration-mins: 0;
+    in property <int> duration-unit-idx: 0;
+    in-out property <string> duration-custom-input: "";
+    in property <int> priority-idx: 0;
+    in property <string> priority-label: "";
+    in property <int> reminder-count: 0;
+    in property <bool> reminder-constant: false;
+    in property <[QuickAddReminderOption]> reminder-options;
+    in property <int> tag-count: 0;
+    in-out property <string> tag-search: "";
+    in property <string> can-create-tag: "";
+    in property <[QuickAddTagOption]> tag-options;
+    in property <bool> has-repeat: false;
+    in property <[string]> repeat-preset-labels;
+    in property <int> repeat-preset-idx: 0;
+    in property <int> repeat-interval: 1;
+    in property <bool> repeat-is-lunar: false;
+    in property <bool> show-subtasks-area: false;
+    in property <[SubtaskItem]> subtasks;
+    in-out property <string> new-subtask-title: "";
+    in property <bool> nlp-enabled: true;
+
+    // Schedule calendar state
+    in property <string> cal-month-short: "";
+    in property <int> cal-year: 2026;
+    in property <int> cal-month-num: 12;
+    in property <int> cal-sub-view: 0;
+    in property <int> year-grid-start: 2016;
+    in property <[string]> cal-month-names;
+    in property <[QuickAddCalCell]> cal-cells;
+    in property <bool> cal-show-lunar: true;
+    in property <bool> multi-day: false;
+
+    // Project footer + search/create popover state
+    in property <string> selected-project-id: "";
+    in property <string> selected-project-label: "";
+    in property <color> selected-project-color: Theme.text-muted;
+    in-out property <string> project-search: "";
+    in property <string> can-create-project: "";
+    in property <string> new-project-color: "#4772FA";
+    in property <[ProjectOptionItem]> filtered-projects;
+
+    callback dismiss;
+    callback title-changed(string);
+    callback desc-changed(string);
+    callback apply-token-hint(int, string, string);
+    callback toggle-sub(int);
+    callback close-sub;
+
+    callback apply-date-shortcut(int);
+    callback shift-cal-month(int);
+    callback set-cal-sub-view(int);
+    callback pick-cal-month(int);
+    callback pick-cal-year(int);
+    callback shift-cal-years(int);
+    callback toggle-cal-lunar;
+    callback select-cal-day(string);
+    callback toggle-multi-day;
+    callback clear-date;
+
+    callback set-time-selecting-minutes(bool);
+    callback set-time-am-pm(bool);
+    callback pick-time-grid-val(int);
+    callback clear-time;
+
+    callback select-duration-preset(int);
+    callback select-duration-unit(int);
+    callback clear-duration;
+    callback apply-custom-duration(string);
+
+    callback select-priority(int);
+    callback toggle-reminder-offset(int);
+    callback toggle-reminder-constant;
+    callback clear-reminders;
+
+    callback tag-search-changed(string);
+    callback create-tag;
+    callback toggle-tag(string);
+
+    callback select-repeat-preset(int);
+    callback adjust-repeat-interval(int);
+    callback set-repeat-lunar(bool);
+    callback clear-repeat;
+
+    callback toggle-subtasks-area;
+    callback add-subtask-draft(string);
+    callback toggle-subtask-draft(string);
+    callback remove-subtask-draft(string);
+
+    callback toggle-nlp;
+    callback project-search-changed(string);
+    callback pick-new-project-color(string);
+    callback create-project;
+    callback select-project(string);
+    callback clear-all;
     callback submit-task;
+
+    // Live trigger-button anchor coordinates for sub-popovers
+    property <length> sub-anchor-x: 12px;
+    property <length> sub-anchor-y: 260px;
+    property <int> sub-focus-seq: 0;
+    property <length> sub-pop-width:
+        root.active-sub == 1 ? min(312px, root.width - 16px)
+        : root.active-sub == 2 ? min(272px, root.width - 16px)
+        : root.active-sub == 3 ? min(286px, root.width - 16px)
+        : root.active-sub == 4 ? 196px
+        : root.active-sub == 5 ? min(258px, root.width - 16px)
+        : root.active-sub == 6 ? min(248px, root.width - 16px)
+        : root.active-sub == 7 ? min(264px, root.width - 16px)
+        : min(252px, root.width - 16px);
 
     changed focus-seq => {
         title-input.focus();
     }
 
-    height: 92px;
-    border-radius: Theme.r-lg;
-    border-width: 1px;
-    border-color: title-input.has-focus ? Theme.border-strong : Theme.border;
-    background: Theme.bg-card;
+    width: 100%;
+    height: 100%;
+    background: transparent;
 
-    VerticalLayout {
-        padding: 9px;
-        spacing: 8px;
+    // Backdrop click closes active sub-popover first, then closes modal
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => {
+            if root.active-sub != 0 {
+                root.close-sub();
+            } else {
+                root.dismiss();
+            }
+        }
+    }
 
-        HorizontalLayout {
+    // Main floating Add New Task card anchored right above the bottom-right FAB
+    card := Rectangle {
+        x: 10px;
+        width: parent.width - 20px;
+        height: min(parent.height - 80px, card-col.preferred-height);
+        y: max(12px, parent.height - self.height - 64px);
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg-popover;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-popover;
+        clip: true;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => {
+                if root.active-sub != 0 {
+                    root.close-sub();
+                }
+            }
+        }
+
+        card-col := VerticalLayout {
+            padding: 14px;
             spacing: 8px;
 
+            // 1. Borderless prominent Title Input
             Rectangle {
-                horizontal-stretch: 1;
-                height: 36px;
-                border-radius: Theme.r-md;
-                border-width: 1px;
-                border-color: title-input.has-focus ? Theme.border-strong : Theme.border-subtle;
-                background: Theme.bg-subtle;
+                height: 30px;
+                background: transparent;
 
                 if root.draft-title == "": Text {
-                    x: 10px;
-                    width: parent.width - 20px;
+                    x: 2px;
+                    width: parent.width - 4px;
                     height: parent.height;
-                    text: root.strings.quick-add-placeholder;
+                    text: root.qa-strings.title-placeholder;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                title-input := TextInput {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height;
+                    text <=> root.draft-title;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-md;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                    selection-background-color: Theme.bg-selected;
+                    vertical-alignment: center;
+                    edited => { root.title-changed(self.text); }
+                    accepted => { root.submit-task(); }
+                }
+            }
+
+            // 1b. Inline #tag & @project Autocomplete Hints (exact parity with desktop `render_quick_add_token_hints`)
+            if root.token-hints.length > 0: HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+
+                for hint in root.token-hints: PillBtn {
+                    label: hint.display;
+                    btn-height: 24px;
+                    h-pad: 8px;
+                    clicked => { root.apply-token-hint(hint.kind, hint.value, hint.id); }
+                }
+            }
+
+            // 2. Live NLP Preview Chips
+            if root.nlp-chips.length > 0: HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+
+                for chip in root.nlp-chips: Rectangle {
+                    height: 22px;
+                    border-radius: Theme.r-pill;
+                    background: chip.tone == 2 ? Theme.danger-soft
+                        : chip.tone == 3 ? Theme.bg-subtle
+                        : Theme.accent-soft;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: chip.label;
+                            font-family: Theme.font-sans;
+                            font-size: 12px;
+                            font-weight: 500;
+                            color: chip.tone == 2 ? Theme.danger
+                                : chip.tone == 3 ? Theme.text-muted
+                                : Theme.accent;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // 3. Borderless Description Input
+            Rectangle {
+                height: 28px;
+                background: transparent;
+
+                if root.draft-desc == "": Text {
+                    x: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height;
+                    text: root.qa-strings.desc-placeholder;
                     font-family: Theme.font-sans;
                     font-size: Theme.fs-sm;
                     color: Theme.text-dim;
@@ -102,62 +425,549 @@ export component QuickAddBar inherits Rectangle {
                     overflow: elide;
                 }
 
-                title-input := TextInput {
-                    x: 10px;
-                    y: 0px;
-                    width: parent.width - 20px;
+                TextInput {
+                    x: 2px;
+                    width: parent.width - 4px;
                     height: parent.height;
-                    text <=> root.draft-title;
+                    text <=> root.draft-desc;
                     font-family: Theme.font-sans;
-                    font-size: Theme.fs-md;
-                    color: Theme.text-primary;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-muted;
                     selection-background-color: Theme.bg-selected;
                     vertical-alignment: center;
-                    accepted => { root.submit-task(); }
+                    edited => { root.desc-changed(self.text); }
                 }
             }
 
-            IconBtn {
-                icon: @image-url("../icons/plus.svg");
-                primary: true;
-                box-size: 36px;
-                icon-size: 18px;
-                clicked => { root.submit-task(); }
+            // 4. Collapsible Subtasks Draft Area
+            if root.show-subtasks-area || root.subtasks.length > 0: VerticalLayout {
+                spacing: 4px;
+
+                Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                for sub in root.subtasks: Rectangle {
+                    height: 28px;
+                    border-radius: Theme.r-sm;
+                    background: sub-hover.has-hover ? Theme.bg-hover : transparent;
+
+                    sub-hover := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        spacing: 8px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                border-radius: Theme.r-pill;
+                                border-width: sub.completed ? 0px : 1.5px;
+                                border-color: Theme.border-strong;
+                                background: sub.completed ? Theme.accent : transparent;
+
+                                if sub.completed: Image {
+                                    width: 10px;
+                                    height: 10px;
+                                    x: 3px;
+                                    y: 3px;
+                                    source: @image-url("../icons/check.svg");
+                                    image-fit: contain;
+                                    colorize: Theme.accent-fg;
+                                }
+
+                                TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-subtask-draft(sub.id); }
+                                }
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: sub.title;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-xs;
+                            color: sub.completed ? Theme.text-dim : Theme.text-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        IconBtn {
+                            icon: @image-url("../icons/x.svg");
+                            box-size: 22px;
+                            icon-size: 12px;
+                            clicked => { root.remove-subtask-draft(sub.id); }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        border-radius: Theme.r-md;
+                        border-width: sub-in.has-focus ? 1.5px : 0px;
+                        border-color: Theme.accent;
+                        background: Theme.bg-subtle;
+
+                        if root.new-subtask-title == "": Text {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text: root.qa-strings.subtask-placeholder;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-xs;
+                            color: Theme.text-dim;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        sub-in := TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            height: parent.height;
+                            text <=> root.new-subtask-title;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-xs;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            accepted => { root.add-subtask-draft(self.text); }
+                        }
+                    }
+
+                    PillBtn {
+                        label: root.qa-strings.add-short;
+                        btn-height: 30px;
+                        h-pad: 10px;
+                        clicked => { root.add-subtask-draft(root.new-subtask-title); }
+                    }
+                }
+            }
+
+            // 5. Properties Bar — single horizontal row (horizontally scrollable if active pills expand)
+            Flickable {
+                height: 32px;
+                content-width: props-row.preferred-width;
+                content-height: 32px;
+                interactive: props-row.preferred-width > self.width;
+
+                props-row := HorizontalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: max(parent.width, self.preferred-width);
+                    height: 32px;
+                    spacing: 5px;
+                    alignment: start;
+
+                    PropBtn {
+                        icon: @image-url("../icons/calendar.svg");
+                        active-label: root.date-label;
+                        is-open: root.active-sub == 1;
+                        clearable: true;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(1);
+                        }
+                        cleared => { root.clear-date(); }
+                    }
+
+                    if root.date-label != "": PropBtn {
+                        icon: @image-url("../icons/clock.svg");
+                        active-label: root.time-label;
+                        is-open: root.active-sub == 2;
+                        clearable: true;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(2);
+                        }
+                        cleared => { root.clear-time(); }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/hourglass.svg");
+                        active-label: root.duration-label;
+                        is-open: root.active-sub == 3;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(3);
+                        }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/flag.svg");
+                        active-label: root.priority-label;
+                        is-open: root.active-sub == 4;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(4);
+                        }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/bell.svg");
+                        active-label: root.reminder-count > 0 ? ("" + root.reminder-count) : "";
+                        is-open: root.active-sub == 5;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(5);
+                        }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/tag.svg");
+                        active-label: root.tag-count > 0 ? ("" + root.tag-count) : "";
+                        is-open: root.active-sub == 6;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(6);
+                            root.sub-focus-seq += 1;
+                        }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/repeat.svg");
+                        is-filled: root.has-repeat;
+                        is-open: root.active-sub == 7;
+                        clicked => {
+                            root.sub-anchor-x = self.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = self.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(7);
+                        }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/list.svg");
+                        active-label: root.subtasks.length > 0 ? ("" + root.subtasks.length) : "";
+                        is-open: root.show-subtasks-area;
+                        clicked => { root.toggle-subtasks-area(); }
+                    }
+
+                    PropBtn {
+                        icon: @image-url("../icons/zap.svg");
+                        is-soft-active: root.nlp-enabled;
+                        clicked => { root.toggle-nlp(); }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            // 6. Footer: left Project selector (anchored!) | right icon-only Clear, icon-only Cancel, [✓ Add]
+            HorizontalLayout {
+                spacing: 6px;
+
+                proj-btn := Rectangle {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    border-radius: Theme.r-md;
+                    background: root.active-sub == 8 ? Theme.accent-soft
+                        : proj-t.pressed ? Theme.bg-pressed
+                        : proj-t.has-hover ? Theme.bg-hover
+                        : Theme.bg-subtle;
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        spacing: 6px;
+                        alignment: start;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: root.selected-project-id != ""
+                                    ? @image-url("../icons/folder.svg")
+                                    : @image-url("../icons/inbox.svg");
+                                image-fit: contain;
+                                colorize: root.selected-project-id != ""
+                                    ? root.selected-project-color
+                                    : Theme.text-muted;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.selected-project-label != ""
+                                ? root.selected-project-label
+                                : root.qa-strings.no-project;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-xs;
+                            font-weight: 500;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    proj-t := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.sub-anchor-x = proj-btn.absolute-position.x - root.absolute-position.x;
+                            root.sub-anchor-y = proj-btn.absolute-position.y - root.absolute-position.y;
+                            root.toggle-sub(8);
+                            root.sub-focus-seq += 1;
+                        }
+                    }
+                }
+
+                // Clear all (icon-only danger button)
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    horizontal-stretch: 0;
+                    border-radius: Theme.r-md;
+                    background: clr-all-t.pressed ? Theme.danger-soft
+                        : clr-all-t.has-hover ? Theme.danger-soft
+                        : Theme.bg-subtle;
+                    accessible-role: button;
+                    accessible-label: root.qa-strings.clear-all;
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/trash.svg");
+                        image-fit: contain;
+                        colorize: Theme.danger;
+                    }
+
+                    clr-all-t := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.clear-all(); }
+                    }
+                }
+
+                // Cancel (icon-only secondary button)
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    horizontal-stretch: 0;
+                    border-radius: Theme.r-md;
+                    background: cancel-t.pressed ? Theme.bg-pressed
+                        : cancel-t.has-hover ? Theme.bg-hover
+                        : Theme.bg-subtle;
+                    accessible-role: button;
+                    accessible-label: root.strings.cancel;
+
+                    Image {
+                        width: 16px;
+                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/x.svg");
+                        image-fit: contain;
+                        colorize: Theme.text-primary;
+                    }
+
+                    cancel-t := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.dismiss(); }
+                    }
+                }
+
+                // Add (primary accent button with check icon + label)
+                Rectangle {
+                    height: 34px;
+                    min-width: add-row.preferred-width;
+                    preferred-width: add-row.preferred-width;
+                    horizontal-stretch: 0;
+                    border-radius: Theme.r-md;
+                    background: add-t.pressed ? Theme.accent-hover
+                        : add-t.has-hover ? Theme.accent-hover
+                        : Theme.accent;
+                    opacity: root.draft-title == "" ? 0.45 : 1.0;
+
+                    add-row := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 12px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 15px;
+                                height: 15px;
+                                source: @image-url("../icons/check.svg");
+                                image-fit: contain;
+                                colorize: Theme.accent-fg;
+                            }
+                        }
+
+                        Text {
+                            text: root.strings.add-btn;
+                            font-family: Theme.font-sans;
+                            font-size: Theme.fs-xs;
+                            font-weight: 600;
+                            color: Theme.accent-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    add-t := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.submit-task(); }
+                    }
+                }
             }
         }
+    }
 
-        HorizontalLayout {
-            spacing: 6px;
+    // Floating Sub-Popover anchored DIRECTLY above the exact clicked trigger button!
+    if root.active-sub != 0: Rectangle {
+        width: root.sub-pop-width;
+        height: min(root.height - 16px, sub-col.preferred-height);
+        x: clamp(root.sub-anchor-x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(root.sub-anchor-y - self.height - 6px, 8px, max(8px, root.height - self.height - 8px));
+        border-radius: Theme.r-lg;
+        border-width: 1px;
+        border-color: Theme.border;
+        background: Theme.bg-popover;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.shadow-popover;
+        clip: true;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+        }
+
+        sub-col := VerticalLayout {
+            padding: 8px;
             alignment: start;
 
-            QuickChip {
-                icon: @image-url("../icons/calendar.svg");
-                active: root.date-preset-idx != 2;
-                label: root.date-preset-idx == 0 ? root.strings.today
-                    : root.date-preset-idx == 1 ? root.strings.tomorrow
-                    : root.strings.inbox;
-                clicked => { root.cycle-date(); }
+            if root.active-sub == 1: QaSchedulePopover {
+                qa-strings: root.qa-strings;
+                month-short-label: root.cal-month-short;
+                cal-year: root.cal-year;
+                cal-month-num: root.cal-month-num;
+                cal-sub-view: root.cal-sub-view;
+                year-grid-start: root.year-grid-start;
+                month-names: root.cal-month-names;
+                cal-cells: root.cal-cells;
+                show-lunar: root.cal-show-lunar;
+                multi-day: root.multi-day;
+                apply-shortcut(k) => { root.apply-date-shortcut(k); }
+                shift-month(d) => { root.shift-cal-month(d); }
+                set-sub-view(v) => { root.set-cal-sub-view(v); }
+                pick-month(m) => { root.pick-cal-month(m); }
+                pick-year(y) => { root.pick-cal-year(y); }
+                shift-years(dy) => { root.shift-cal-years(dy); }
+                toggle-lunar => { root.toggle-cal-lunar(); }
+                select-day(key) => { root.select-cal-day(key); }
+                toggle-multi-day => { root.toggle-multi-day(); }
+                clear-date => { root.clear-date(); }
+                done => { root.close-sub(); }
             }
 
-            QuickChip {
-                icon: @image-url("../icons/flag.svg");
-                active: root.priority-idx > 0;
-                icon-tint: Theme.priority-color(root.priority-idx);
-                label: root.priority-idx == 4 ? root.strings.priority-urgent
-                    : root.priority-idx == 3 ? root.strings.priority-high
-                    : root.priority-idx == 2 ? root.strings.priority-medium
-                    : root.priority-idx == 1 ? root.strings.priority-low
-                    : root.strings.priority-none;
-                clicked => { root.cycle-priority(); }
+            if root.active-sub == 2: QaTimePopover {
+                qa-strings: root.qa-strings;
+                hour-display: root.time-hour-display;
+                min-display: root.time-min-display;
+                is-pm: root.time-is-pm;
+                selecting-minutes: root.time-selecting-minutes;
+                set-selecting-minutes(v) => { root.set-time-selecting-minutes(v); }
+                set-am-pm(v) => { root.set-time-am-pm(v); }
+                pick-grid-val(v) => { root.pick-time-grid-val(v); }
+                clear-time => { root.clear-time(); }
+                done => { root.close-sub(); }
             }
 
-            QuickChip {
-                icon: @image-url("../icons/folder.svg");
-                active: root.selected-project-label != "";
-                label: root.selected-project-label != ""
-                    ? root.selected-project-label
-                    : root.strings.inbox;
-                clicked => { root.cycle-project(); }
+            if root.active-sub == 3: QaDurationPopover {
+                qa-strings: root.qa-strings;
+                duration-mins: root.duration-mins;
+                duration-unit-idx: root.duration-unit-idx;
+                custom-input <=> root.duration-custom-input;
+                select-preset(m) => { root.select-duration-preset(m); }
+                select-unit(u) => { root.select-duration-unit(u); }
+                clear-duration => { root.clear-duration(); }
+                apply-custom => { root.apply-custom-duration(root.duration-custom-input); }
+                close => { root.close-sub(); }
+            }
+
+            if root.active-sub == 4: QaPriorityPopover {
+                strings: root.strings;
+                qa-strings: root.qa-strings;
+                priority-idx: root.priority-idx;
+                select-priority(idx) => { root.select-priority(idx); }
+                close => { root.close-sub(); }
+            }
+
+            if root.active-sub == 5: QaReminderPopover {
+                qa-strings: root.qa-strings;
+                options: root.reminder-options;
+                constant-reminder: root.reminder-constant;
+                selected-count: root.reminder-count;
+                toggle-offset(off) => { root.toggle-reminder-offset(off); }
+                toggle-constant => { root.toggle-reminder-constant(); }
+                clear-reminders => { root.clear-reminders(); }
+                close => { root.close-sub(); }
+            }
+
+            if root.active-sub == 6: QaTagsPopover {
+                qa-strings: root.qa-strings;
+                focus-seq: root.sub-focus-seq;
+                tag-search <=> root.tag-search;
+                can-create-tag: root.can-create-tag;
+                options: root.tag-options;
+                search-changed(q) => { root.tag-search-changed(q); }
+                create-tag => { root.create-tag(); }
+                toggle-tag(name) => { root.toggle-tag(name); }
+                close => { root.close-sub(); }
+            }
+
+            if root.active-sub == 7: QaRepeatPopover {
+                strings: root.strings;
+                qa-strings: root.qa-strings;
+                preset-labels: root.repeat-preset-labels;
+                repeat-preset-idx: root.repeat-preset-idx;
+                repeat-interval: root.repeat-interval;
+                repeat-is-lunar: root.repeat-is-lunar;
+                select-preset(idx) => { root.select-repeat-preset(idx); }
+                adjust-interval(d) => { root.adjust-repeat-interval(d); }
+                set-lunar(v) => { root.set-repeat-lunar(v); }
+                clear-repeat => { root.clear-repeat(); }
+                done => { root.close-sub(); }
+            }
+
+            if root.active-sub == 8: QaProjectPopover {
+                qa-strings: root.qa-strings;
+                focus-seq: root.sub-focus-seq;
+                project-search <=> root.project-search;
+                can-create-project: root.can-create-project;
+                new-project-color: root.new-project-color;
+                selected-project-id: root.selected-project-id;
+                projects: root.filtered-projects;
+                search-changed(q) => { root.project-search-changed(q); }
+                pick-new-color(hex) => { root.pick-new-project-color(hex); }
+                create-project => { root.create-project(); }
+                select-project(pid) => { root.select-project(pid); }
+                close => { root.close-sub(); }
             }
         }
     }

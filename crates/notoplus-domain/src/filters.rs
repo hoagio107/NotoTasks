@@ -1,10 +1,14 @@
 use crate::i18n::WidgetStrings;
 use crate::lunar::format_lunar_badge;
-use crate::models::{Priority, ProjectRecord, TaskRecord, TasksFileSnapshot, WidgetViewMode};
+use crate::models::{
+    Priority, ProjectRecord, TaskRecord, TaskSortOption, TaskViewPrefs, TasksFileSnapshot,
+    WidgetViewMode,
+};
 use crate::recurrence::{
     get_occurrences_between, has_explicit_time, local_hh_mm, local_ms_to_naive_date,
     naive_date_to_local_midnight_ms,
 };
+use crate::tasks_ops::parse_task_description_display;
 use chrono::{Datelike, Days, NaiveDate, Weekday};
 use std::collections::{HashMap, HashSet};
 
@@ -40,20 +44,30 @@ pub enum RowOrigin {
 }
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Projected task row carries orthogonal completion, repeat, reminder, and alarm UI flags"
+)]
 pub struct ProjectedTaskRow {
     pub id: String,
     pub title: String,
+    pub description: Option<String>,
     pub completed: bool,
     pub origin: RowOrigin,
     pub source_task_id: String,
     pub priority: Priority,
     pub time_label: String,
+    pub hour_of_day: Option<u32>,
     pub date_label: String,
+    pub project_id: Option<String>,
     pub project_name: String,
     pub project_color: String,
+    pub tags: Vec<String>,
+    pub duration_minutes: Option<i64>,
     pub subtask_summary: String,
     pub has_repeat: bool,
     pub has_reminder: bool,
+    pub has_alarm: bool,
     pub sort_time_ms: i64,
     pub sort_order: f64,
     pub created_at: i64,
@@ -81,7 +95,7 @@ pub struct FilteredTasksView {
 
 #[must_use]
 pub fn is_task_overdue(task: &TaskRecord, today: NaiveDate, now_ms: i64) -> bool {
-    if task.completed || task.is_cancelled() || task.parent_id.is_some() {
+    if task.completed || task.is_cancelled() || task.is_trashed() || task.parent_id.is_some() {
         return false;
     }
     let Some(effective_ms) = task.due_date.or(task.scheduled_date) else {
@@ -200,7 +214,7 @@ pub fn build_week_strip(
     let root_tasks: Vec<&TaskRecord> = snapshot
         .tasks
         .iter()
-        .filter(|t| t.parent_id.is_none() && !t.is_cancelled())
+        .filter(|t| t.parent_id.is_none() && !t.is_cancelled() && !t.is_trashed())
         .collect();
     let virtual_map = collect_virtual_recurring_matches(&root_tasks, week_start, week_end, today);
 
@@ -230,7 +244,8 @@ pub fn build_week_strip(
         .collect()
 }
 
-fn project_color_hex(project: &ProjectRecord) -> String {
+#[must_use]
+pub fn project_color_hex(project: &ProjectRecord) -> String {
     if let Some(hex) = &project.color
         && hex.starts_with('#')
     {
@@ -264,7 +279,7 @@ fn format_date_badge(ms: i64, today: NaiveDate, strings: &WidgetStrings) -> Stri
 fn build_subtask_counts(tasks: &[TaskRecord]) -> HashMap<String, (usize, usize)> {
     let mut map: HashMap<String, (usize, usize)> = HashMap::new();
     for task in tasks {
-        if task.is_cancelled() {
+        if task.is_cancelled() || task.is_trashed() {
             continue;
         }
         if let Some(pid) = &task.parent_id {
@@ -278,38 +293,89 @@ fn build_subtask_counts(tasks: &[TaskRecord]) -> HashMap<String, (usize, usize)>
     map
 }
 
+struct ProjectRowContext<'a> {
+    projects_by_id: &'a HashMap<&'a str, &'a ProjectRecord>,
+    subtask_counts: &'a HashMap<String, (usize, usize)>,
+    today: NaiveDate,
+    now_ms: i64,
+    strings: &'a WidgetStrings,
+}
+
+fn resolve_row_clock_for_day(
+    task: &TaskRecord,
+    is_virtual: bool,
+    timeline_date: Option<NaiveDate>,
+) -> (String, Option<u32>, Option<i64>) {
+    let effective_ms = task.due_date.or(task.scheduled_date);
+    let has_clock = task.has_time.unwrap_or(false) || effective_ms.is_some_and(has_explicit_time);
+    let day_clock_ms = match (
+        is_virtual,
+        timeline_date,
+        task.scheduled_date,
+        task.due_date,
+    ) {
+        (false, Some(view_day), Some(sched), Some(due)) => {
+            let start_day = local_ms_to_naive_date(sched);
+            let end_day = local_ms_to_naive_date(due);
+            if end_day > start_day {
+                if view_day == start_day {
+                    Some(sched)
+                } else if view_day == end_day {
+                    Some(due)
+                } else {
+                    None
+                }
+            } else {
+                effective_ms
+            }
+        }
+        _ => effective_ms,
+    };
+    let (time_label, hour_of_day) = match day_clock_ms {
+        Some(ms) if has_clock => {
+            let (h, m) = local_hh_mm(ms);
+            (format!("{h:02}:{m:02}"), Some(h))
+        }
+        _ => (String::new(), None),
+    };
+    (time_label, hour_of_day, effective_ms)
+}
+
 fn to_projected_row(
     task: &TaskRecord,
     is_virtual: bool,
     override_date: Option<NaiveDate>,
-    projects_by_id: &HashMap<&str, &ProjectRecord>,
-    subtask_counts: &HashMap<String, (usize, usize)>,
-    today: NaiveDate,
-    now_ms: i64,
-    strings: &WidgetStrings,
+    timeline_date: Option<NaiveDate>,
+    ctx: &ProjectRowContext<'_>,
 ) -> ProjectedTaskRow {
-    let effective_ms = task.due_date.or(task.scheduled_date);
-    let time_label = match effective_ms {
-        Some(ms) if task.has_time.unwrap_or(false) || has_explicit_time(ms) => {
-            let (h, m) = local_hh_mm(ms);
-            format!("{h:02}:{m:02}")
-        }
-        _ => String::new(),
-    };
+    let (time_label, hour_of_day, effective_ms) =
+        resolve_row_clock_for_day(task, is_virtual, timeline_date);
     let date_label = match (override_date, effective_ms) {
-        (Some(d), _) => format_date_badge(naive_date_to_local_midnight_ms(d), today, strings),
-        (None, Some(ms)) => format_date_badge(ms, today, strings),
+        (Some(d), _) => {
+            format_date_badge(naive_date_to_local_midnight_ms(d), ctx.today, ctx.strings)
+        }
+        (None, Some(ms)) => match (task.scheduled_date, task.due_date) {
+            (Some(sched), Some(due))
+                if local_ms_to_naive_date(due) > local_ms_to_naive_date(sched) =>
+            {
+                let start_s = format_date_badge(sched, ctx.today, ctx.strings);
+                let end_s = format_date_badge(due, ctx.today, ctx.strings);
+                format!("{start_s} → {end_s}")
+            }
+            _ => format_date_badge(ms, ctx.today, ctx.strings),
+        },
         (None, None) => String::new(),
     };
     let (project_name, project_color) = task
         .project_id
         .as_deref()
-        .and_then(|pid| projects_by_id.get(pid))
+        .and_then(|pid| ctx.projects_by_id.get(pid))
         .map_or_else(
             || (String::new(), String::new()),
             |proj| (proj.name.clone(), project_color_hex(proj)),
         );
-    let subtask_summary = subtask_counts
+    let subtask_summary = ctx
+        .subtask_counts
         .get(&task.id)
         .filter(|(_, total)| *total > 0)
         .map_or_else(String::new, |(done, total)| format!("{done}/{total}"));
@@ -319,6 +385,13 @@ fn to_projected_row(
         naive_date_to_local_midnight_ms,
     );
 
+    let clean_desc = task
+        .description
+        .as_deref()
+        .map(parse_task_description_display)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     ProjectedTaskRow {
         id: if let Some(d) = override_date {
             format!("virtual:{}:{}", task.id, d.format("%Y-%m-%d"))
@@ -326,23 +399,32 @@ fn to_projected_row(
             task.id.clone()
         },
         title: task.title.clone(),
+        description: clean_desc,
         completed: task.completed,
         origin: if is_virtual {
             RowOrigin::Virtual
         } else {
             RowOrigin::Concrete {
-                is_overdue: is_task_overdue(task, today, now_ms),
+                is_overdue: is_task_overdue(task, ctx.today, ctx.now_ms),
             }
         },
         source_task_id: task.id.clone(),
         priority: task.priority.unwrap_or(Priority::None),
         time_label,
+        hour_of_day,
         date_label,
+        project_id: task.project_id.clone(),
         project_name,
         project_color,
+        tags: task.tags.clone().unwrap_or_default(),
+        duration_minutes: task.duration,
         subtask_summary,
         has_repeat: task.repeat_config.is_some(),
         has_reminder: task.reminders.as_ref().is_some_and(|r| !r.is_empty()),
+        has_alarm: task
+            .reminders
+            .as_ref()
+            .is_some_and(|r| r.iter().any(|rem| rem.is_alarm.unwrap_or(false))),
         sort_time_ms,
         sort_order: task.order.unwrap_or(f64::INFINITY),
         created_at: task.created_at,
@@ -374,21 +456,18 @@ fn task_matches_view_mode(
         WidgetViewMode::Project => {
             selected_project_id.is_some() && task.project_id.as_deref() == selected_project_id
         }
+        WidgetViewMode::Habits => false,
     }
 }
 
 fn append_virtual_rows_for_date(
     root_tasks: &[&TaskRecord],
     selected_date: NaiveDate,
-    today: NaiveDate,
-    now_ms: i64,
-    projects_by_id: &HashMap<&str, &ProjectRecord>,
-    subtask_counts: &HashMap<String, (usize, usize)>,
-    strings: &WidgetStrings,
+    ctx: &ProjectRowContext<'_>,
     active: &mut Vec<ProjectedTaskRow>,
 ) {
     let virtual_map =
-        collect_virtual_recurring_matches(root_tasks, selected_date, selected_date, today);
+        collect_virtual_recurring_matches(root_tasks, selected_date, selected_date, ctx.today);
     let Some(virtual_ids) = virtual_map.get(&selected_date) else {
         return;
     };
@@ -398,11 +477,8 @@ fn append_virtual_rows_for_date(
                 source,
                 true,
                 Some(selected_date),
-                projects_by_id,
-                subtask_counts,
-                today,
-                now_ms,
-                strings,
+                Some(selected_date),
+                ctx,
             ));
         }
     }
@@ -428,7 +504,7 @@ pub fn filter_tasks_for_view(
     let root_tasks: Vec<&TaskRecord> = snapshot
         .tasks
         .iter()
-        .filter(|t| t.parent_id.is_none() && !t.is_cancelled())
+        .filter(|t| t.parent_id.is_none() && !t.is_cancelled() && !t.is_trashed())
         .collect();
 
     let timeline_today_count = i32::try_from(
@@ -453,6 +529,15 @@ pub fn filter_tasks_for_view(
     )
     .unwrap_or(99);
 
+    let row_ctx = ProjectRowContext {
+        projects_by_id: &projects_by_id,
+        subtask_counts: &subtask_counts,
+        today,
+        now_ms,
+        strings,
+    };
+    let timeline_date = (mode == WidgetViewMode::Timeline).then_some(selected_date);
+
     let mut active = Vec::new();
     let mut completed = Vec::new();
 
@@ -468,16 +553,7 @@ pub fn filter_tasks_for_view(
         {
             continue;
         }
-        let row = to_projected_row(
-            task,
-            false,
-            None,
-            &projects_by_id,
-            &subtask_counts,
-            today,
-            now_ms,
-            strings,
-        );
+        let row = to_projected_row(task, false, None, timeline_date, &row_ctx);
         if task.completed {
             completed.push(row);
         } else {
@@ -486,16 +562,7 @@ pub fn filter_tasks_for_view(
     }
 
     if mode == WidgetViewMode::Timeline {
-        append_virtual_rows_for_date(
-            &root_tasks,
-            selected_date,
-            today,
-            now_ms,
-            &projects_by_id,
-            &subtask_counts,
-            strings,
-            &mut active,
-        );
+        append_virtual_rows_for_date(&root_tasks, selected_date, &row_ctx, &mut active);
     }
 
     sort_projected_rows(&mut active);
@@ -508,4 +575,182 @@ pub fn filter_tasks_for_view(
         inbox_count,
         overdue_count,
     }
+}
+
+/// Projects all non-cancelled root tasks across every date/inbox/project (used for global search, tag views, and upcoming lists).
+#[must_use]
+pub fn project_all_root_tasks(
+    snapshot: &TasksFileSnapshot,
+    hide_completed: bool,
+    today: NaiveDate,
+    now_ms: i64,
+    strings: &WidgetStrings,
+) -> FilteredTasksView {
+    let projects_by_id: HashMap<&str, &ProjectRecord> = snapshot
+        .projects
+        .iter()
+        .map(|p| (p.id.as_str(), p))
+        .collect();
+    let subtask_counts = build_subtask_counts(&snapshot.tasks);
+    let root_tasks: Vec<&TaskRecord> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| t.parent_id.is_none() && !t.is_cancelled() && !t.is_trashed())
+        .collect();
+
+    let timeline_today_count = i32::try_from(
+        root_tasks
+            .iter()
+            .filter(|t| !t.completed && task_appears_on_date(t, today))
+            .count(),
+    )
+    .unwrap_or(99);
+    let inbox_count = i32::try_from(
+        root_tasks
+            .iter()
+            .filter(|t| !t.completed && t.due_date.is_none() && t.scheduled_date.is_none())
+            .count(),
+    )
+    .unwrap_or(99);
+    let overdue_count = i32::try_from(
+        root_tasks
+            .iter()
+            .filter(|t| is_task_overdue(t, today, now_ms))
+            .count(),
+    )
+    .unwrap_or(99);
+
+    let row_ctx = ProjectRowContext {
+        projects_by_id: &projects_by_id,
+        subtask_counts: &subtask_counts,
+        today,
+        now_ms,
+        strings,
+    };
+
+    let mut active = Vec::new();
+    let mut completed = Vec::new();
+    for task in &root_tasks {
+        if task.completed && hide_completed {
+            continue;
+        }
+        let row = to_projected_row(task, false, None, None, &row_ctx);
+        if task.completed {
+            completed.push(row);
+        } else {
+            active.push(row);
+        }
+    }
+    sort_projected_rows(&mut active);
+    sort_projected_rows(&mut completed);
+    FilteredTasksView {
+        active,
+        completed,
+        timeline_today_count,
+        inbox_count,
+        overdue_count,
+    }
+}
+
+/// Applies Toolbar metadata filters (search, priority, projects, tags, overdue) and 7 sort modes.
+#[must_use]
+pub fn apply_task_view_filters_and_sort(
+    rows: Vec<ProjectedTaskRow>,
+    query: &str,
+    prefs: &TaskViewPrefs,
+) -> Vec<ProjectedTaskRow> {
+    let q = query.trim().to_lowercase();
+    let mut filtered: Vec<ProjectedTaskRow> = rows
+        .into_iter()
+        .filter(|row| {
+            if !q.is_empty()
+                && !row.title.to_lowercase().contains(&q)
+                && !row
+                    .description
+                    .as_deref()
+                    .is_some_and(|d| d.to_lowercase().contains(&q))
+            {
+                return false;
+            }
+            if prefs.filter_overdue && !row.is_overdue() {
+                return false;
+            }
+            if !prefs.filter_priorities.is_empty()
+                && !prefs.filter_priorities.contains(&row.priority)
+            {
+                return false;
+            }
+            if !prefs.filter_project_ids.is_empty()
+                && !row
+                    .project_id
+                    .as_ref()
+                    .is_some_and(|pid| prefs.filter_project_ids.contains(pid))
+            {
+                return false;
+            }
+            if !prefs.filter_tags.is_empty() {
+                let has_match = prefs.filter_tags.iter().any(|ft| {
+                    let clean_ft = ft.trim().trim_start_matches('#').to_lowercase();
+                    row.tags
+                        .iter()
+                        .any(|rt| rt.trim().trim_start_matches('#').to_lowercase() == clean_ft)
+                });
+                if !has_match {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    match prefs.sort_by {
+        TaskSortOption::Default => filtered.sort_by(|a, b| {
+            a.sort_order
+                .total_cmp(&b.sort_order)
+                .then_with(|| a.sort_time_ms.cmp(&b.sort_time_ms))
+                .then_with(|| b.priority.weight().cmp(&a.priority.weight()))
+                .then_with(|| b.created_at.cmp(&a.created_at))
+        }),
+        TaskSortOption::TimeAsc => filtered.sort_by(|a, b| {
+            a.sort_time_ms
+                .cmp(&b.sort_time_ms)
+                .then_with(|| a.sort_order.total_cmp(&b.sort_order))
+        }),
+        TaskSortOption::TimeDesc => filtered.sort_by(|a, b| {
+            b.sort_time_ms
+                .cmp(&a.sort_time_ms)
+                .then_with(|| a.sort_order.total_cmp(&b.sort_order))
+        }),
+        TaskSortOption::NameAsc => {
+            filtered.sort_by_key(|a| a.title.to_lowercase());
+        }
+        TaskSortOption::NameDesc => {
+            filtered.sort_by_key(|a| std::cmp::Reverse(a.title.to_lowercase()));
+        }
+        TaskSortOption::PriorityDesc => filtered.sort_by(|a, b| {
+            b.priority
+                .weight()
+                .cmp(&a.priority.weight())
+                .then_with(|| a.sort_time_ms.cmp(&b.sort_time_ms))
+        }),
+        TaskSortOption::PriorityAsc => filtered.sort_by(|a, b| {
+            a.priority
+                .weight()
+                .cmp(&b.priority.weight())
+                .then_with(|| a.sort_time_ms.cmp(&b.sort_time_ms))
+        }),
+    }
+    filtered
+}
+
+/// Resolves a persisted tag hex color case-insensitively from `snapshot.tags`.
+#[must_use]
+pub fn find_tag_color_hex<'a>(snapshot: &'a TasksFileSnapshot, tag_name: &str) -> Option<&'a str> {
+    let clean = tag_name.trim().trim_start_matches('#').to_lowercase();
+    snapshot
+        .tags
+        .iter()
+        .find(|t| t.name.trim().trim_start_matches('#').to_lowercase() == clean)
+        .map(|t| t.color.as_str())
+        .filter(|c| c.starts_with('#'))
 }

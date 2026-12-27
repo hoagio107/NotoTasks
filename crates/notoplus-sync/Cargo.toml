@@ -3,7 +3,7 @@ name = "notoplus-sync"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Manual-only Google Drive v2 and Google Tasks 2-way sync engine for NotoPlus"
+description = "pCloud Tasks/Habits, Google Drive v2, and Google Tasks 2-way sync engine for NotoTasks"
 
 [lints]
 workspace = true
@@ -11,7 +11,6 @@ workspace = true
 [dependencies]
 async-trait = { workspace = true }
 chrono = { workspace = true }
-hex = { workspace = true }
 log = { workspace = true }
 notoplus-auth = { path = "../notoplus-auth" }
 notoplus-domain = { path = "../notoplus-domain" }

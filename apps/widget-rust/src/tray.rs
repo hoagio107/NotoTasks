@@ -77,8 +77,8 @@ impl WidgetTray {
         on_action: impl Fn(TrayAction) + Send + Sync + 'static,
     ) -> Option<Self> {
         let strings = strings_for(locale);
-        let toggle_item = MenuItem::with_id(ID_TOGGLE_SHOW, "Show / Hide", true, None);
-        let quick_add_item = MenuItem::with_id(ID_QUICK_ADD, strings.add_btn, true, None);
+        let toggle_item = MenuItem::with_id(ID_TOGGLE_SHOW, strings.tray_toggle_widget, true, None);
+        let quick_add_item = MenuItem::with_id(ID_QUICK_ADD, strings.tray_quick_add, true, None);
         let open_app_item = MenuItem::with_id(ID_OPEN_APP, strings.open_app, true, None);
         let startup_item = CheckMenuItem::with_id(
             ID_STARTUP,
@@ -87,7 +87,7 @@ impl WidgetTray {
             startup_enabled,
             None,
         );
-        let quit_item = MenuItem::with_id(ID_QUIT, "Quit", true, None);
+        let quit_item = MenuItem::with_id(ID_QUIT, strings.tray_quit_widget, true, None);
 
         let menu = Menu::new();
         let _ = menu.append(&toggle_item);
@@ -145,17 +145,8 @@ impl WidgetTray {
         self.startup_item.set_checked(startup_enabled);
         self.startup_item.set_text(strings.startup_label);
         self.open_app_item.set_text(strings.open_app);
-        match locale {
-            LocaleMode::Vi => {
-                self.toggle_item.set_text("Hiện / Ẩn Widget");
-                self.quick_add_item.set_text("Thêm nhanh công việc");
-                self.quit_item.set_text("Thoát Widget");
-            }
-            LocaleMode::En => {
-                self.toggle_item.set_text("Show / Hide Widget");
-                self.quick_add_item.set_text("Quick Add Task");
-                self.quit_item.set_text("Quit Widget");
-            }
-        }
+        self.toggle_item.set_text(strings.tray_toggle_widget);
+        self.quick_add_item.set_text(strings.tray_quick_add);
+        self.quit_item.set_text(strings.tray_quit_widget);
     }
 }

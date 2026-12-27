@@ -13,8 +13,8 @@ component StyledFieldBox inherits Rectangle {
     in property <bool> focused: false;
     height: 36px;
     border-radius: Theme.r-md;
-    border-width: 1px;
-    border-color: root.focused ? Theme.border-strong : Theme.border;
+    border-width: root.focused ? 1.5px : 0px;
+    border-color: Theme.accent;
     background: Theme.bg-subtle;
 }
 
@@ -29,8 +29,6 @@ component SegmentedChip inherits Rectangle {
     preferred-width: 0px;
     horizontal-stretch: 1;
     border-radius: Theme.r-sm;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border;
     background: root.selected ? Theme.accent
         : touch.pressed ? Theme.bg-pressed
         : touch.has-hover ? Theme.bg-hover
@@ -169,8 +167,6 @@ export component TaskDetailPanel inherits Rectangle {
 
         if root.show-delete-confirm: Rectangle {
             border-radius: Theme.r-lg;
-            border-width: 1px;
-            border-color: Theme.danger;
             background: Theme.danger-soft;
             VerticalLayout {
                 padding: 10px;
@@ -249,8 +245,8 @@ export component TaskDetailPanel inherits Rectangle {
                     Rectangle {
                         height: 78px;
                         border-radius: Theme.r-md;
-                        border-width: 1px;
-                        border-color: d-desc-in.has-focus ? Theme.border-strong : Theme.border;
+                        border-width: d-desc-in.has-focus ? 1.5px : 0px;
+                        border-color: Theme.accent;
                         background: Theme.bg-subtle;
                         if root.detail-desc == "": Text {
                             x: 10px;
@@ -337,8 +333,6 @@ export component TaskDetailPanel inherits Rectangle {
                     Rectangle {
                         height: 36px;
                         border-radius: Theme.r-md;
-                        border-width: 1px;
-                        border-color: Theme.border;
                         background: proj-touch.has-hover ? Theme.bg-hover : Theme.bg-subtle;
                         HorizontalLayout {
                             padding-left: 10px;
@@ -468,10 +462,8 @@ export component TaskDetailPanel inherits Rectangle {
                     FieldLabel { text: root.strings.detail-subtasks-label; }
 
                     for sub in root.subtasks: Rectangle {
-                        height: 30px;
+                        height: 32px;
                         border-radius: Theme.r-md;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
                         background: Theme.bg-subtle;
                         HorizontalLayout {
                             padding-left: 9px;

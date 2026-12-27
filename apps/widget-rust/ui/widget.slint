@@ -1,13 +1,21 @@
 import { Theme } from "theme.slint";
 import {
+    HabitRowItem,
     ProjectOptionItem,
+    QuickAddCalCell,
+    QuickAddChipItem,
+    QuickAddReminderOption,
+    QuickAddStrings,
+    QuickAddTagOption,
+    QuickAddTokenHint,
     SubtaskItem,
     TaskRowItem,
     UiStrings,
     WeekDayItem,
 } from "types.slint";
+import { HabitRow } from "components/habit_row.slint";
 import { ModeMenuOverlay } from "components/mode_menu.slint";
-import { QuickAddBar } from "components/quick_add.slint";
+import { FloatingAddBtn, QuickAddPopoverOverlay } from "components/quick_add.slint";
 import { SettingsPopover } from "components/settings_popover.slint";
 import { TaskDetailPanel } from "components/task_detail.slint";
 import { TaskRow } from "components/task_row.slint";
@@ -17,29 +25,36 @@ import { WeekStrip } from "components/week_strip.slint";
 export { Theme }
 
 export component MainWindow inherits Window {
-    title: "NotoPlus Widget";
+    title: "NotoTasks Widget";
     no-frame: true;
     background: transparent;
-    default-font-family: "Segoe UI";
-    min-width: 340px;
-    min-height: 460px;
-    preferred-width: 396px;
-    preferred-height: 620px;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: Theme.fs-sm;
+    min-width: 320px;
+    min-height: 440px;
+    preferred-width: 372px;
+    preferred-height: 580px;
 
     in-out property <bool> is-dark <=> Theme.is-dark;
     in-out property <float> surface-alpha <=> Theme.surface-alpha;
 
     in property <UiStrings> strings;
+    in property <QuickAddStrings> qa-strings;
     in property <string> current-mode-label: "Timeline";
     in property <int> active-mode-idx: 0;
     in property <string> active-project-id: "";
+    in property <color> active-project-color: Theme.accent;
     in property <int> timeline-count: 0;
     in property <int> inbox-count: 0;
     in property <int> overdue-count: 0;
+    in property <int> habits-count: 0;
+    in property <int> habits-done-count: 0;
+    in property <int> habits-total-count: 0;
     in property <string> month-year-label: "";
     in property <[WeekDayItem]> week-days;
     in property <[TaskRowItem]> active-tasks;
     in property <[TaskRowItem]> completed-tasks;
+    in property <[HabitRowItem]> habits;
     in property <[ProjectOptionItem]> projects;
     in-out property <bool> completed-expanded: false;
     in-out property <bool> show-mode-menu: false;
@@ -55,11 +70,57 @@ export component MainWindow inherits Window {
     in property <bool> run-on-startup: false;
     in property <int> locale-idx: 0;
 
-    // Quick add mirror properties
+    // Rich Quick Add Popover mirror properties (parity with apps/tasks-desktop)
+    in-out property <bool> show-quick-add: false;
+    in property <int> qa-active-sub: 0;
     in-out property <string> quick-add-title: "";
-    in-out property <int> quick-add-date-idx: 0;
-    in-out property <int> quick-add-priority-idx: 0;
+    in-out property <string> quick-add-desc: "";
+    in property <[QuickAddTokenHint]> qa-token-hints;
+    in property <[QuickAddChipItem]> qa-nlp-chips;
+    in property <string> qa-date-label: "";
+    in property <string> qa-time-label: "";
+    in property <string> qa-time-hour-display: "09";
+    in property <string> qa-time-min-display: "00";
+    in property <bool> qa-time-is-pm: false;
+    in property <bool> qa-time-selecting-minutes: false;
+    in property <string> qa-duration-label: "";
+    in property <int> qa-duration-mins: 0;
+    in property <int> qa-duration-unit-idx: 0;
+    in-out property <string> qa-duration-custom: "";
+    in property <int> quick-add-priority-idx: 0;
+    in property <string> qa-priority-label: "";
+    in property <int> qa-reminder-count: 0;
+    in property <bool> qa-reminder-constant: false;
+    in property <[QuickAddReminderOption]> qa-reminder-options;
+    in property <int> qa-tag-count: 0;
+    in-out property <string> qa-tag-search: "";
+    in property <string> qa-can-create-tag: "";
+    in property <[QuickAddTagOption]> qa-tag-options;
+    in property <bool> qa-has-repeat: false;
+    in property <[string]> qa-repeat-preset-labels;
+    in property <int> qa-repeat-preset-idx: 0;
+    in property <int> qa-repeat-interval: 1;
+    in property <bool> qa-repeat-is-lunar: false;
+    in property <bool> qa-show-subtasks-area: false;
+    in property <[SubtaskItem]> qa-subtasks;
+    in-out property <string> qa-new-subtask-title: "";
+    in property <bool> qa-nlp-enabled: true;
+    in property <string> qa-cal-month-short: "";
+    in property <int> qa-cal-year: 2026;
+    in property <int> qa-cal-month-num: 12;
+    in property <int> qa-cal-sub-view: 0;
+    in property <int> qa-year-grid-start: 2016;
+    in property <[string]> qa-cal-month-names;
+    in property <[QuickAddCalCell]> qa-cal-cells;
+    in property <bool> qa-cal-show-lunar: true;
+    in property <bool> qa-multi-day: false;
+    in property <string> qa-project-id: "";
     in property <string> quick-add-project-label: "";
+    in property <color> qa-project-color: Theme.text-muted;
+    in-out property <string> qa-project-search: "";
+    in property <string> qa-can-create-project: "";
+    in property <string> qa-new-project-color: "#4772FA";
+    in property <[ProjectOptionItem]> qa-filtered-projects;
 
     // Detail view mirror properties
     in-out property <string> detail-title: "";
@@ -91,12 +152,58 @@ export component MainWindow inherits Window {
     callback go-today;
     callback select-day(string);
     callback toggle-task(string);
+    callback toggle-habit(string);
+    callback increment-habit(string, int);
+    callback skip-habit(string);
     callback open-task-detail(string);
     callback toggle-completed-section;
 
-    callback quick-add-cycle-date;
-    callback quick-add-cycle-priority;
-    callback quick-add-cycle-project;
+    callback qa-toggle-open;
+    callback qa-dismiss;
+    callback qa-title-changed(string);
+    callback qa-desc-changed(string);
+    callback qa-apply-token-hint(int, string, string);
+    callback qa-toggle-sub(int);
+    callback qa-close-sub;
+    callback qa-apply-date-shortcut(int);
+    callback qa-shift-cal-month(int);
+    callback qa-set-cal-sub-view(int);
+    callback qa-pick-cal-month(int);
+    callback qa-pick-cal-year(int);
+    callback qa-shift-cal-years(int);
+    callback qa-toggle-cal-lunar;
+    callback qa-select-cal-day(string);
+    callback qa-toggle-multi-day;
+    callback qa-clear-date;
+    callback qa-set-time-selecting-minutes(bool);
+    callback qa-set-time-am-pm(bool);
+    callback qa-pick-time-grid-val(int);
+    callback qa-clear-time;
+    callback qa-select-duration-preset(int);
+    callback qa-select-duration-unit(int);
+    callback qa-clear-duration;
+    callback qa-apply-custom-duration(string);
+    callback qa-select-priority(int);
+    callback qa-toggle-reminder-offset(int);
+    callback qa-toggle-reminder-constant;
+    callback qa-clear-reminders;
+    callback qa-tag-search-changed(string);
+    callback qa-create-tag;
+    callback qa-toggle-tag(string);
+    callback qa-select-repeat-preset(int);
+    callback qa-adjust-repeat-interval(int);
+    callback qa-set-repeat-lunar(bool);
+    callback qa-clear-repeat;
+    callback qa-toggle-subtasks-area;
+    callback qa-add-subtask-draft(string);
+    callback qa-toggle-subtask-draft(string);
+    callback qa-remove-subtask-draft(string);
+    callback qa-toggle-nlp;
+    callback qa-project-search-changed(string);
+    callback qa-pick-new-project-color(string);
+    callback qa-create-project;
+    callback qa-select-project(string);
+    callback qa-clear-all;
     callback submit-quick-add;
 
     callback detail-go-back;
@@ -120,6 +227,9 @@ export component MainWindow inherits Window {
         root.is-detail-open = false;
         root.show-mode-menu = false;
         root.show-settings = false;
+        if !root.show-quick-add {
+            root.qa-toggle-open();
+        }
         root.quick-add-focus-seq += 1;
     }
 
@@ -133,25 +243,27 @@ export component MainWindow inherits Window {
         clip: true;
 
         VerticalLayout {
-            padding: 12px;
-            spacing: 10px;
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
 
-            // Clean Desktop-matched header bar (isolated middle drag region so buttons always click cleanly)
+            // Minimal TickTick-style header: [Icon + View Title v] <drag spacer> [...]
             HorizontalLayout {
-                height: 36px;
+                height: 38px;
                 spacing: 4px;
 
-                // Mode switcher trigger (matches TaskWidgetHeader)
                 Rectangle {
-                    height: 34px;
+                    height: 36px;
                     border-radius: Theme.r-sm;
-                    background: root.show-mode-menu ? Theme.bg-selected
+                    background: root.show-mode-menu ? Theme.bg-hover
                         : mode-touch.pressed ? Theme.bg-pressed
                         : mode-touch.has-hover ? Theme.bg-hover
                         : transparent;
 
                     HorizontalLayout {
-                        padding-left: 8px;
+                        padding-left: 6px;
                         padding-right: 8px;
                         spacing: 7px;
                         alignment: start;
@@ -159,14 +271,18 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             Image {
-                                width: 18px;
-                                height: 18px;
+                                width: 19px;
+                                height: 19px;
                                 source: root.active-mode-idx == 1 ? @image-url("icons/inbox.svg")
                                     : root.active-mode-idx == 2 ? @image-url("icons/alert-circle.svg")
                                     : root.active-mode-idx == 3 ? @image-url("icons/folder.svg")
+                                    : root.active-mode-idx == 4 ? @image-url("icons/flame.svg")
                                     : @image-url("icons/timeline.svg");
                                 image-fit: contain;
-                                colorize: root.active-mode-idx == 2 ? Theme.danger : Theme.text-primary;
+                                colorize: root.active-mode-idx == 2 ? Theme.danger
+                                    : root.active-mode-idx == 3 ? root.active-project-color
+                                    : root.active-mode-idx == 4 ? Theme.priority-medium
+                                    : Theme.accent;
                             }
                         }
 
@@ -203,21 +319,21 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                // Dedicated window drag handle in middle empty space
+                // Dedicated drag handle across empty header area (locked when pinned on desktop)
                 Rectangle {
                     horizontal-stretch: 1;
-                    height: 34px;
+                    height: 36px;
                     drag-touch := TouchArea {
                         width: 100%;
                         height: 100%;
-                        mouse-cursor: move;
+                        mouse-cursor: root.is-pinned ? default : move;
                         moved => {
-                            if self.pressed {
+                            if self.pressed && !root.is-pinned {
                                 root.drag-delta(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y);
                             }
                         }
                         pointer-event(ev) => {
-                            if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
+                            if !root.is-pinned && ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up {
                                 root.drag-finished();
                             }
                         }
@@ -227,39 +343,19 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
                     IconBtn {
-                        icon: root.is-pinned ? @image-url("icons/pin.svg") : @image-url("icons/pin-off.svg");
-                        active: root.is-pinned;
-                        clicked => { root.toggle-pin(); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    IconBtn {
-                        icon: @image-url("icons/external-link.svg");
-                        clicked => { root.open-desktop-app(); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    IconBtn {
-                        icon: @image-url("icons/settings.svg");
+                        icon: @image-url("icons/dots.svg");
                         active: root.show-settings;
+                        box-size: 30px;
+                        icon-size: 18px;
                         clicked => {
                             root.show-mode-menu = false;
                             root.show-settings = !root.show-settings;
                         }
                     }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    IconBtn {
-                        icon: @image-url("icons/x.svg");
-                        clicked => { root.hide-widget(); }
-                    }
-                }
             }
 
-            if !root.is-detail-open && root.active-mode-idx == 0: WeekStrip {
+            if !root.is-detail-open && (root.active-mode-idx == 0 || root.active-mode-idx == 4): WeekStrip {
                 month-year-label: root.month-year-label;
                 today-label: root.strings.today;
                 days: root.week-days;
@@ -269,7 +365,95 @@ export component MainWindow inherits Window {
                 select-day(key) => { root.select-day(key); }
             }
 
-            if !root.is-detail-open: Rectangle {
+            if !root.is-detail-open && root.active-mode-idx == 4: Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-height: hab-col.preferred-height;
+
+                    hab-col := VerticalLayout {
+                        width: parent.width;
+                        spacing: 4px;
+                        padding-top: 2px;
+                        padding-bottom: 24px;
+
+                        if root.habits-total-count > 0: VerticalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            padding-bottom: 6px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                alignment: space-between;
+                                Text {
+                                    text: root.strings.mode-habits;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-xs;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                }
+                                Text {
+                                    text: root.habits-done-count + "/" + root.habits-total-count;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-xs;
+                                    font-weight: 600;
+                                    color: Theme.accent;
+                                }
+                            }
+                            Rectangle {
+                                height: 5px;
+                                border-radius: 3px;
+                                background: Theme.bg-subtle;
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    height: 5px;
+                                    width: parent.width * (root.habits-done-count / max(1, root.habits-total-count));
+                                    border-radius: 3px;
+                                    background: Theme.accent;
+                                }
+                            }
+                        }
+
+                        if root.habits.length == 0: Rectangle {
+                            height: 190px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Image {
+                                        width: 26px;
+                                        height: 26px;
+                                        source: @image-url("icons/flame.svg");
+                                        image-fit: contain;
+                                        colorize: Theme.text-dim;
+                                    }
+                                }
+                                Text {
+                                    text: root.strings.mode-habits;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.fs-md;
+                                    font-weight: 600;
+                                    color: Theme.text-muted;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+
+                        for hrow in root.habits: HabitRow {
+                            item: hrow;
+                            toggled(id) => { root.toggle-habit(id); }
+                            incremented(id, d) => { root.increment-habit(id, d); }
+                            skipped(id) => { root.skip-habit(id); }
+                        }
+                    }
+                }
+            }
+
+            if !root.is-detail-open && root.active-mode-idx != 4: Rectangle {
                 vertical-stretch: 1;
                 clip: true;
 
@@ -280,11 +464,12 @@ export component MainWindow inherits Window {
 
                     list-col := VerticalLayout {
                         width: parent.width;
-                        spacing: 6px;
-                        padding-right: 2px;
+                        spacing: 2px;
+                        padding-top: 2px;
+                        padding-bottom: 62px;
 
                         if root.active-tasks.length == 0 && root.completed-tasks.length == 0: Rectangle {
-                            height: 200px;
+                            height: 190px;
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 6px;
@@ -324,30 +509,30 @@ export component MainWindow inherits Window {
                         }
 
                         if root.completed-tasks.length > 0: Rectangle {
-                            height: 32px;
+                            height: 34px;
                             border-radius: Theme.r-sm;
                             background: comp-touch.has-hover ? Theme.bg-hover : transparent;
                             HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
+                                padding-left: 6px;
+                                padding-right: 6px;
                                 spacing: 6px;
                                 alignment: start;
                                 VerticalLayout {
                                     alignment: center;
                                     Image {
-                                        width: 14px;
-                                        height: 14px;
+                                        width: 13px;
+                                        height: 13px;
                                         source: root.completed-expanded
                                             ? @image-url("icons/chevron-down.svg")
                                             : @image-url("icons/chevron-right.svg");
                                         image-fit: contain;
-                                        colorize: Theme.text-muted;
+                                        colorize: Theme.text-dim;
                                     }
                                 }
                                 Text {
                                     text: root.strings.completed-section + " (" + root.completed-tasks.length + ")";
                                     font-family: Theme.font-sans;
-                                    font-size: Theme.fs-sm;
+                                    font-size: Theme.fs-xs;
                                     font-weight: 600;
                                     color: Theme.text-muted;
                                     vertical-alignment: center;
@@ -362,7 +547,7 @@ export component MainWindow inherits Window {
                         }
 
                         if root.completed-expanded: VerticalLayout {
-                            spacing: 6px;
+                            spacing: 2px;
                             for crow in root.completed-tasks: TaskRow {
                                 item: crow;
                                 toggled(id) => { root.toggle-task(id); }
@@ -371,19 +556,6 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-            }
-
-            if !root.is-detail-open: quick-add := QuickAddBar {
-                strings: root.strings;
-                draft-title <=> root.quick-add-title;
-                date-preset-idx <=> root.quick-add-date-idx;
-                priority-idx <=> root.quick-add-priority-idx;
-                selected-project-label: root.quick-add-project-label;
-                focus-seq: root.quick-add-focus-seq;
-                cycle-date => { root.quick-add-cycle-date(); }
-                cycle-priority => { root.quick-add-cycle-priority(); }
-                cycle-project => { root.quick-add-cycle-project(); }
-                submit-task => { root.submit-quick-add(); }
             }
 
             if root.is-detail-open: TaskDetailPanel {
@@ -417,6 +589,120 @@ export component MainWindow inherits Window {
             }
         }
 
+        if root.show-quick-add && !root.is-detail-open: QuickAddPopoverOverlay {
+            strings: root.strings;
+            qa-strings: root.qa-strings;
+            focus-seq: root.quick-add-focus-seq;
+            active-sub: root.qa-active-sub;
+            draft-title <=> root.quick-add-title;
+            draft-desc <=> root.quick-add-desc;
+            token-hints: root.qa-token-hints;
+            nlp-chips: root.qa-nlp-chips;
+            date-label: root.qa-date-label;
+            time-label: root.qa-time-label;
+            time-hour-display: root.qa-time-hour-display;
+            time-min-display: root.qa-time-min-display;
+            time-is-pm: root.qa-time-is-pm;
+            time-selecting-minutes: root.qa-time-selecting-minutes;
+            duration-label: root.qa-duration-label;
+            duration-mins: root.qa-duration-mins;
+            duration-unit-idx: root.qa-duration-unit-idx;
+            duration-custom-input <=> root.qa-duration-custom;
+            priority-idx: root.quick-add-priority-idx;
+            priority-label: root.qa-priority-label;
+            reminder-count: root.qa-reminder-count;
+            reminder-constant: root.qa-reminder-constant;
+            reminder-options: root.qa-reminder-options;
+            tag-count: root.qa-tag-count;
+            tag-search <=> root.qa-tag-search;
+            can-create-tag: root.qa-can-create-tag;
+            tag-options: root.qa-tag-options;
+            has-repeat: root.qa-has-repeat;
+            repeat-preset-labels: root.qa-repeat-preset-labels;
+            repeat-preset-idx: root.qa-repeat-preset-idx;
+            repeat-interval: root.qa-repeat-interval;
+            repeat-is-lunar: root.qa-repeat-is-lunar;
+            show-subtasks-area: root.qa-show-subtasks-area;
+            subtasks: root.qa-subtasks;
+            new-subtask-title <=> root.qa-new-subtask-title;
+            nlp-enabled: root.qa-nlp-enabled;
+            cal-month-short: root.qa-cal-month-short;
+            cal-year: root.qa-cal-year;
+            cal-month-num: root.qa-cal-month-num;
+            cal-sub-view: root.qa-cal-sub-view;
+            year-grid-start: root.qa-year-grid-start;
+            cal-month-names: root.qa-cal-month-names;
+            cal-cells: root.qa-cal-cells;
+            cal-show-lunar: root.qa-cal-show-lunar;
+            multi-day: root.qa-multi-day;
+            selected-project-id: root.qa-project-id;
+            selected-project-label: root.quick-add-project-label;
+            selected-project-color: root.qa-project-color;
+            project-search <=> root.qa-project-search;
+            can-create-project: root.qa-can-create-project;
+            new-project-color: root.qa-new-project-color;
+            filtered-projects: root.qa-filtered-projects;
+
+            dismiss => { root.qa-dismiss(); }
+            title-changed(t) => { root.qa-title-changed(t); }
+            desc-changed(d) => { root.qa-desc-changed(d); }
+            apply-token-hint(k, v, id) => { root.qa-apply-token-hint(k, v, id); }
+            toggle-sub(k) => { root.qa-toggle-sub(k); }
+            close-sub => { root.qa-close-sub(); }
+            apply-date-shortcut(k) => { root.qa-apply-date-shortcut(k); }
+            shift-cal-month(d) => { root.qa-shift-cal-month(d); }
+            set-cal-sub-view(v) => { root.qa-set-cal-sub-view(v); }
+            pick-cal-month(m) => { root.qa-pick-cal-month(m); }
+            pick-cal-year(y) => { root.qa-pick-cal-year(y); }
+            shift-cal-years(dy) => { root.qa-shift-cal-years(dy); }
+            toggle-cal-lunar => { root.qa-toggle-cal-lunar(); }
+            select-cal-day(k) => { root.qa-select-cal-day(k); }
+            toggle-multi-day => { root.qa-toggle-multi-day(); }
+            clear-date => { root.qa-clear-date(); }
+            set-time-selecting-minutes(v) => { root.qa-set-time-selecting-minutes(v); }
+            set-time-am-pm(v) => { root.qa-set-time-am-pm(v); }
+            pick-time-grid-val(v) => { root.qa-pick-time-grid-val(v); }
+            clear-time => { root.qa-clear-time(); }
+            select-duration-preset(m) => { root.qa-select-duration-preset(m); }
+            select-duration-unit(u) => { root.qa-select-duration-unit(u); }
+            clear-duration => { root.qa-clear-duration(); }
+            apply-custom-duration(raw) => { root.qa-apply-custom-duration(raw); }
+            select-priority(idx) => { root.qa-select-priority(idx); }
+            toggle-reminder-offset(off) => { root.qa-toggle-reminder-offset(off); }
+            toggle-reminder-constant => { root.qa-toggle-reminder-constant(); }
+            clear-reminders => { root.qa-clear-reminders(); }
+            tag-search-changed(q) => { root.qa-tag-search-changed(q); }
+            create-tag => { root.qa-create-tag(); }
+            toggle-tag(name) => { root.qa-toggle-tag(name); }
+            select-repeat-preset(idx) => { root.qa-select-repeat-preset(idx); }
+            adjust-repeat-interval(d) => { root.qa-adjust-repeat-interval(d); }
+            set-repeat-lunar(v) => { root.qa-set-repeat-lunar(v); }
+            clear-repeat => { root.qa-clear-repeat(); }
+            toggle-subtasks-area => { root.qa-toggle-subtasks-area(); }
+            add-subtask-draft(t) => { root.qa-add-subtask-draft(t); }
+            toggle-subtask-draft(id) => { root.qa-toggle-subtask-draft(id); }
+            remove-subtask-draft(id) => { root.qa-remove-subtask-draft(id); }
+            toggle-nlp => { root.qa-toggle-nlp(); }
+            project-search-changed(q) => { root.qa-project-search-changed(q); }
+            pick-new-project-color(hex) => { root.qa-pick-new-project-color(hex); }
+            create-project => { root.qa-create-project(); }
+            select-project(pid) => { root.qa-select-project(pid); }
+            clear-all => { root.qa-clear-all(); }
+            submit-task => { root.submit-quick-add(); }
+        }
+
+        if !root.is-detail-open && !root.show-mode-menu && !root.show-settings && root.active-mode-idx != 4: FloatingAddBtn {
+            x: parent.width - 58px;
+            y: parent.height - 58px;
+            is-open: root.show-quick-add;
+            clicked => {
+                root.qa-toggle-open();
+                if root.show-quick-add {
+                    root.quick-add-focus-seq += 1;
+                }
+            }
+        }
+
         if root.show-mode-menu: ModeMenuOverlay {
             strings: root.strings;
             active-mode-idx: root.active-mode-idx;
@@ -424,6 +710,7 @@ export component MainWindow inherits Window {
             timeline-count: root.timeline-count;
             inbox-count: root.inbox-count;
             overdue-count: root.overdue-count;
+            habits-count: root.habits-count;
             projects: root.projects;
             select-mode(m) => {
                 root.show-mode-menu = false;
@@ -438,11 +725,14 @@ export component MainWindow inherits Window {
 
         if root.show-settings: SettingsPopover {
             strings: root.strings;
+            is-pinned: root.is-pinned;
             theme-idx: root.theme-idx;
             opacity-pct: root.opacity-pct;
             hide-completed: root.hide-completed;
             run-on-startup: root.run-on-startup;
             locale-idx: root.locale-idx;
+            toggle-pin => { root.toggle-pin(); }
+            hide-widget => { root.hide-widget(); }
             select-theme(idx) => { root.settings-select-theme(idx); }
             change-opacity(pct) => { root.settings-change-opacity(pct); }
             toggle-hide-completed => { root.settings-toggle-hide-completed(); }
@@ -452,8 +742,8 @@ export component MainWindow inherits Window {
             dismiss => { root.show-settings = false; }
         }
 
-        // Bottom-right corner resize grip (subtle vector diagonal lines)
-        Rectangle {
+        // Bottom-right corner resize grip (hidden while pinned in place on desktop)
+        if !root.is-pinned: Rectangle {
             x: parent.width - 16px;
             y: parent.height - 16px;
             width: 16px;

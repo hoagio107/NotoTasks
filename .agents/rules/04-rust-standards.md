@@ -1,6 +1,6 @@
 # Rust Engineering Standards (Adapted from Koimsurai/Arke)
 
-All Rust crates in this workspace (`crates/notoplus-*`, `apps/desktop-rust`, `apps/widget-rust`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke). (`legacy/desktop-tauri/src-tauri` is frozen and excluded from the active Rust workspace.)
+All Rust crates in this workspace (`crates/notoplus-*`, `apps/desktop-rust`, `apps/tasks-desktop`, `apps/widget-rust`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke). (`legacy/desktop-tauri/src-tauri` is frozen and excluded from the active Rust workspace.)
 
 ## 1. Compiler, Clippy & Formatting Discipline
 
@@ -41,14 +41,20 @@ All Rust crates in this workspace (`crates/notoplus-*`, `apps/desktop-rust`, `ap
 
 ## 3. UI Design Tokens, i18n & Testing Discipline
 
-1. **Centralized Design System & Slint Components**:
-   - Keep all colors (Light/Dark palettes), spacing, radii, typography, and motion tokens in ONE centralized theme module (`ui/theme.slint`).
-   - Build reusable buttons, icon buttons, checkboxes, switches, cards, dropdowns, and dialogs under `ui/components/*.slint`; never duplicate ad-hoc control styles inside feature screens.
+1. **Centralized Design System (GPUI `crates/notoplus-ui` & Slint `ui/theme.slint`)**:
+   - Keep all colors (Light/Dark palettes), spacing, radii, typography, and motion tokens in ONE centralized theme module (`crates/notoplus-ui/src/theme.rs` for GPUI, `ui/theme.slint` for Slint).
+   - Build reusable buttons, icon buttons, checkboxes, switches, cards, popovers, and dialogs inside `crates/notoplus-ui/src/ui_kit/` or `ui/components/*.slint`; never duplicate ad-hoc control styles inside feature screens.
    - Express disabled/hover/pressed/selected states with explicit semantic theme color tokens — never fake states using opacity under Acrylic/Mica transparency.
-2. **Localization & Copy**:
+2. **GPUI Runtime Safety & Async Executor Discipline**:
+   - **Zero Duplicate Interactive Hooks**: GPUI `debug_assert!` panics in dev builds if `.hover(...)`, `.on_hover(...)`, `.tooltip(...)`, or `.on_drag(...)` is called twice on the same element (`hover style already set`). NEVER chain `.hover(...)` onto pre-hovered UI kit bricks (`noto_icon_btn_div`, `noto_danger_icon_btn_div`, `noto_btn_div`, `task_checkbox_div`); add a semantic variant inside `crates/notoplus-ui` instead (guarded by `gpui_ui_kit_callers_never_chain_duplicate_hover`).
+   - **GPUI Executor vs Tokio**: Inside GPUI `cx.spawn(...)`, NEVER call `tokio::time::sleep` or Tokio reactor primitives directly (panics with `there is no reactor running`). Use `async_cx.background_executor().timer(...)` for UI timers/debounces, and isolate Tokio I/O on `shared_tokio_runtime()`.
+   - **Floating Popovers**: Render popovers via `floating_popover_host` (`gpui::deferred` + `anchored` + `snap_to_window_with_margin` + `.occlude()` + `.on_mouse_down_out`), toggling triggers on `MouseButton::Left` `on_mouse_down` with `c.stop_propagation()`.
+3. **Root-Cause Rust Fixes (3-Layer Meta-Cognition)**:
+   - When resolving borrow/lifetime/`Send`/`Sync` errors, trace from mechanics up to ownership & data-flow design (`rust-skills`) instead of papering over errors with blind `.clone()`, `Arc<Mutex<_>>`, or `.unwrap()`.
+4. **Localization & Copy**:
    - Support Vietnamese (`vi`) and English (`en`) cleanly through centralized translation keys; keep code comments, logs, and unit test names in clear English.
    - Recoverable actions act immediately (with undo/feedback); destructive actions (permanent delete) confirm clearly with explicit action verbs.
-3. **Lossless JSON Persistence & Safe Testing**:
+5. **Lossless JSON Persistence & Safe Testing**:
    - Shared files like `tasks.json` MUST preserve unknown fields via `#[serde(flatten)]` (`BTreeMap<String, serde_json::Value>`) and write atomically (temp file + rename with retry).
    - Unit and integration tests MUST NEVER read or write real user `%LOCALAPPDATA%` / `%APPDATA%` / Vault paths; always use `tempfile::tempdir()` (cleaned up on drop even on panic) or trait-injected fake storage.
    - Maintain a `source_checks` unit test suite enforcing layer boundaries (`windows::` isolation, no `#[path]`, no `mod.rs`, single `wide()`, theme tokens, i18n key parity).

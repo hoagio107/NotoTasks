@@ -1,45 +1,16 @@
 {
-  "name": "nototasks",
+  "name": "nototasks-workspace",
+  "version": "2.0.0",
   "private": true,
-  "version": "1.0.0",
-  "type": "module",
+  "description": "NotoTasks — Standalone Pure Rust GPUI Tasks & Habits Desktop, Slint Widget, Reminder Daemon & Kotlin Compose + Rust UniFFI Android",
   "scripts": {
-    "desktop": "cargo run -p notoplus-desktop",
-    "rust:desktop": "cargo run -p notoplus-desktop",
-    "rust:widget": "cargo run -p notoplus-widget",
-    "rust:check": "powershell -NoProfile -Command \"cargo fmt --all -- --check; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo clippy --workspace --all-targets -- -D warnings; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; cargo test --workspace\"",
-    "legacy:desktop": "pnpm --filter desktop-legacy tauri dev",
-    "legacy:desktop:web": "pnpm --filter desktop-legacy dev",
-    "legacy:desktop:build": "pnpm --filter desktop-legacy build",
-    "gas:dev": "pnpm --filter desktop-legacy exec vite --config vite.gas.config.ts",
-    "gas:build": "pnpm --filter desktop-legacy exec vite build --config vite.gas.config.ts",
-    "gas:push": "pnpm gas:build && pnpm --filter gas-web exec npx -y @google/clasp push --force",
-    "mobile": "pnpm --filter mobile start",
-    "android": "pnpm --filter mobile android",
-    "android:fast": "pnpm --filter mobile android:fast",
-    "typecheck": "pnpm -r --filter @notoplus/core --filter @notoplus/tasks --filter @notoplus/notes --filter @notoplus/editor --filter mobile --filter gas-web exec tsc --noEmit",
-    "lint": "eslint .",
-    "lint:strict": "eslint . --max-warnings=0",
-    "lint:fix": "eslint . --fix",
-    "test:tasks": "pnpm --filter @notoplus/tasks exec tsx test-recurring.ts && pnpm --filter @notoplus/tasks exec tsx test-voice-parser.ts && pnpm --filter @notoplus/tasks exec tsx test-sync-dedup.ts",
-    "test:notes": "pnpm --filter @notoplus/notes exec tsx test-notes.ts"
-  },
-  "devDependencies": {
-    "@eslint/js": "^9.39.0",
-    "eslint": "^9.39.0",
-    "eslint-plugin-react": "^7.37.5",
-    "eslint-plugin-react-hooks": "^7.0.0",
-    "eslint-plugin-sonarjs": "^4.2.0",
-    "globals": "^16.4.0",
-    "tsx": "^4.19.0",
-    "typescript": "~5.6.2",
-    "typescript-eslint": "^8.59.4"
-  },
-  "pnpm": {
-    "overrides": {
-      "react-native-reanimated": "4.3.1",
-      "react-native-worklets": "0.8.3"
-    }
+    "tasks": "cargo run -p notoplus-tasks",
+    "rust:tasks": "cargo run -p notoplus-tasks",
+    "widget": "cargo run -p notoplus-widget",
+    "daemon": "cargo run -p notoplus-reminder-daemon",
+    "rust:check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",
+    "android:debug": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-mobile-android.ps1 -DebugBuild -IncludeEmulatorAbi",
+    "android:verify": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-mobile-android.ps1 -SkipReleaseApk",
+    "android:verify:release": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-mobile-android.ps1"
   }
 }
-

@@ -239,3 +239,11 @@ pub fn format_lunar_badge(date: NaiveDate) -> String {
         format!("{}{}", lunar.day, leap_suffix)
     }
 }
+
+/// Formats full lunar day and month (e.g. `12/4` or `12/4N`) regardless of day of month.
+#[must_use]
+pub fn format_lunar_full(date: NaiveDate) -> String {
+    let lunar = solar_to_lunar(date);
+    let leap_suffix = if lunar.is_leap { "N" } else { "" };
+    format!("{}/{}{}", lunar.day, lunar.month, leap_suffix)
+}

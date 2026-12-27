@@ -12,7 +12,7 @@ use crate::google_tasks_sync::{
     GoogleTaskLinkEntry, GoogleTaskListMapping, GoogleTaskTargetType, GoogleTasksSyncStats,
 };
 use notoplus_domain::dedup::build_deterministic_google_task_local_id;
-use notoplus_domain::models::TaskRecord;
+use notoplus_domain::models::{ProjectRecord, TaskRecord};
 use std::collections::{HashMap, HashSet};
 
 pub(super) struct ReconcileMappingContext<'a> {
@@ -21,6 +21,7 @@ pub(super) struct ReconcileMappingContext<'a> {
     pub(super) is_incremental: bool,
     pub(super) prefetched_remote_tasks: Vec<GoogleTaskResource>,
     pub(super) tasks_by_id: &'a mut HashMap<String, TaskRecord>,
+    pub(super) projects: &'a mut Vec<ProjectRecord>,
     pub(super) task_tombstones: &'a mut HashMap<String, i64>,
     pub(super) links: &'a mut HashMap<String, GoogleTaskLinkEntry>,
     pub(super) deleted_remote_keys: &'a mut HashSet<String>,

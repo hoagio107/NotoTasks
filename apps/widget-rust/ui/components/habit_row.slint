@@ -1,0 +1,223 @@
+import { Theme } from "../theme.slint";
+import { HabitRowItem } from "../types.slint";
+
+export component HabitRow inherits Rectangle {
+    in property <HabitRowItem> item;
+    callback toggled(string);
+    callback incremented(string, int);
+    callback skipped(string);
+
+    min-height: 46px;
+    border-radius: Theme.r-md;
+    background: row-touch.pressed ? Theme.bg-pressed
+        : row-touch.has-hover ? Theme.bg-hover
+        : transparent;
+
+    row-touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => {
+            if root.item.is-count {
+                root.incremented(root.item.id, 1);
+            } else {
+                root.toggled(root.item.id);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        spacing: 10px;
+        alignment: start;
+
+        // Check-in indicator (circle for Check, flame badge for Count)
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: 12px;
+                border-width: 2px;
+                border-color: root.item.is-completed ? root.item.accent-color
+                    : root.item.is-skipped ? Theme.text-dim
+                    : root.item.accent-color;
+                background: root.item.is-completed ? root.item.accent-color
+                    : root.item.is-skipped ? Theme.bg-subtle
+                    : transparent;
+
+                if root.item.is-completed: Image {
+                    width: 13px;
+                    height: 13px;
+                    x: 5.5px;
+                    y: 5.5px;
+                    source: @image-url("../icons/check.svg");
+                    image-fit: contain;
+                    colorize: Theme.accent-fg;
+                }
+
+                if root.item.is-skipped && !root.item.is-completed: Image {
+                    width: 12px;
+                    height: 12px;
+                    x: 6px;
+                    y: 6px;
+                    source: @image-url("../icons/minus.svg");
+                    image-fit: contain;
+                    colorize: Theme.text-muted;
+                }
+
+                chk-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        if root.item.is-count {
+                            root.incremented(root.item.id, 1);
+                        } else {
+                            root.toggled(root.item.id);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Title + metadata
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+
+            Text {
+                text: root.item.name;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-sm;
+                font-weight: root.item.is-completed ? 400 : 500;
+                color: (root.item.is-completed || root.item.is-skipped) ? Theme.text-dim : Theme.text-primary;
+                overflow: elide;
+            }
+
+            if root.item.streak > 0 || root.item.time-label != "": HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                if root.item.streak > 0: HorizontalLayout {
+                    spacing: 3px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 12px;
+                            height: 12px;
+                            source: @image-url("../icons/flame.svg");
+                            image-fit: contain;
+                            colorize: Theme.priority-medium;
+                        }
+                    }
+                    Text {
+                        text: root.item.streak;
+                        font-family: Theme.font-sans;
+                        font-size: Theme.fs-xs;
+                        font-weight: 600;
+                        color: Theme.priority-medium;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.item.time-label != "": Text {
+                    text: root.item.time-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-xs;
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Stepper for Count habits
+        if root.item.is-count: HorizontalLayout {
+            spacing: 4px;
+            alignment: center;
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.r-sm;
+                background: dec-touch.has-hover ? Theme.bg-pressed : Theme.bg-subtle;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    x: 6px;
+                    y: 6px;
+                    source: @image-url("../icons/minus.svg");
+                    image-fit: contain;
+                    colorize: Theme.text-muted;
+                }
+                dec-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.incremented(root.item.id, -1); }
+                }
+            }
+
+            Text {
+                text: root.item.progress-label;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-xs;
+                font-weight: 600;
+                color: root.item.is-completed ? root.item.accent-color : Theme.text-muted;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.r-sm;
+                background: inc-touch.has-hover ? Theme.bg-pressed : Theme.bg-subtle;
+                Image {
+                    width: 12px;
+                    height: 12px;
+                    x: 6px;
+                    y: 6px;
+                    source: @image-url("../icons/plus.svg");
+                    image-fit: contain;
+                    colorize: root.item.accent-color;
+                }
+                inc-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.incremented(root.item.id, 1); }
+                }
+            }
+        }
+
+        // Skip button (shown on hover or when skipped)
+        if row-touch.has-hover || root.item.is-skipped: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 24px;
+                height: 24px;
+                border-radius: Theme.r-sm;
+                background: skip-touch.has-hover ? Theme.bg-pressed : transparent;
+                Image {
+                    width: 14px;
+                    height: 14px;
+                    x: 5px;
+                    y: 5px;
+                    source: @image-url("../icons/circle-minus.svg");
+                    image-fit: contain;
+                    colorize: root.item.is-skipped ? Theme.accent : Theme.text-dim;
+                }
+                skip-touch := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    mouse-cursor: pointer;
+                    clicked => { root.skipped(root.item.id); }
+                }
+            }
+        }
+    }
+}

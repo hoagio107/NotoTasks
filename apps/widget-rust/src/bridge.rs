@@ -1,16 +1,19 @@
-use crate::app_state::{AppState, DetailDraft, QuickDatePreset, ReminderPreset};
+use crate::app_state::{AppState, DetailDraft, ReminderPreset};
+use crate::bridge_quick_add::{sync_quick_add_ui, wire_quick_add_callbacks};
+use crate::quick_add::QuickAddDraft;
 use crate::slint_ui::{
-    MainWindow, ProjectOptionItem, SubtaskItem, TaskRowItem, UiStrings, WeekDayItem,
+    HabitRowItem, MainWindow, ProjectOptionItem, SubtaskItem, TaskRowItem, UiStrings, WeekDayItem,
 };
 use crate::tray::{TrayAction, WidgetTray};
 use chrono::{Datelike, Days, Local, NaiveDate};
 use notoplus_domain::filters::{
     ProjectedTaskRow, active_projects, build_week_strip, filter_tasks_for_view,
 };
+use notoplus_domain::habits_ops::list_habits_for_date;
 use notoplus_domain::i18n::{WidgetStrings, strings_for};
 use notoplus_domain::models::{
-    LocaleMode, Priority, ProjectRecord, RepeatUnit, TaskRecord, TasksFileSnapshot, ThemeMode,
-    WidgetConfig, WidgetViewMode,
+    HabitGoalType, LocaleMode, Priority, ProjectRecord, RepeatUnit, TaskRecord, TasksFileSnapshot,
+    ThemeMode, WidgetConfig, WidgetViewMode,
 };
 use notoplus_domain::recurrence::to_local_date_key;
 use notoplus_platform::{self as platform, WindowBounds};
@@ -18,6 +21,7 @@ use notoplus_storage::{
     ResolvedWorkspace, WatchSignal, WorkspaceWatcher, load_tasks_snapshot, load_widget_config,
     resolve_workspace_from_root, save_tasks_snapshot, save_widget_config,
 };
+use parking_lot::{Condvar, Mutex};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -36,13 +40,24 @@ enum PersistJob {
     },
 }
 
-struct BridgeRuntime {
-    state: RefCell<AppState>,
+struct WatchReloadQueue {
+    state: Mutex<WatchReloadState>,
+    signal: Condvar,
+}
+
+struct WatchReloadState {
+    pending: Option<WatchSignal>,
+    closed: bool,
+}
+
+pub(crate) struct BridgeRuntime {
+    pub(crate) state: RefCell<AppState>,
     persist_tx: Sender<PersistJob>,
     watcher: RefCell<Option<Arc<WorkspaceWatcher>>>,
+    watch_queue: RefCell<Option<Arc<WatchReloadQueue>>>,
     hwnd: RefCell<Option<isize>>,
     tray: RefCell<Option<WidgetTray>>,
-    quick_add_project_idx: RefCell<usize>,
+    pub(crate) quick_add: RefCell<QuickAddDraft>,
     detail_project_id: RefCell<Option<String>>,
 }
 
@@ -95,10 +110,12 @@ fn to_ui_strings(s: &WidgetStrings) -> UiStrings {
         detail_time_label: s.detail_time_label.into(),
         detail_title_label: s.detail_title_label.into(),
         hide_completed_label: s.hide_completed_label.into(),
+        pin_desktop_label: s.pin_desktop_label.into(),
         inbox: s.inbox.into(),
         locale_label: s.locale_label.into(),
         mode_inbox: s.mode_inbox.into(),
         mode_overdue: s.mode_overdue.into(),
+        mode_habits: s.mode_habits.into(),
         mode_timeline: s.mode_timeline.into(),
         no_tasks_subtitle: s.no_tasks_subtitle.into(),
         no_tasks_title: s.no_tasks_title.into(),
@@ -152,23 +169,60 @@ fn project_label_for_id(projects: &[ProjectRecord], id: Option<&str>) -> String 
         .map_or_else(String::new, |p| p.name.clone())
 }
 
-fn queue_save_tasks(rt: &BridgeRuntime) {
+pub(crate) fn queue_save_tasks(rt: &BridgeRuntime) {
     let state = rt.state.borrow();
+    if state.corrupt_load_guard {
+        log::error!("Widget refusing to overwrite corrupt tasks.json");
+        return;
+    }
     if let Some(watcher) = rt.watcher.borrow().as_ref() {
         watcher.mark_self_write();
     }
-    let _ = rt.persist_tx.send(PersistJob::SaveTasks {
+    if let Err(err) = rt.persist_tx.send(PersistJob::SaveTasks {
         path: state.workspace.tasks_path.clone(),
         snapshot: Box::new(state.snapshot.clone()),
-    });
+    }) {
+        log::error!("Failed queuing widget tasks persistence job: {err}");
+    }
 }
 
 fn queue_save_config(rt: &BridgeRuntime) {
     let state = rt.state.borrow();
-    let _ = rt.persist_tx.send(PersistJob::SaveConfig {
+    if let Err(err) = rt.persist_tx.send(PersistJob::SaveConfig {
         path: state.workspace.config_path.clone(),
         config: Box::new(state.config.clone()),
-    });
+    }) {
+        log::error!("Failed queuing widget config persistence job: {err}");
+    }
+}
+
+pub(crate) fn parse_hex_slint_color(hex: Option<&str>) -> slint::Color {
+    let raw = hex.unwrap_or("").trim().trim_start_matches('#');
+    if raw.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&raw[0..2], 16),
+            u8::from_str_radix(&raw[2..4], 16),
+            u8::from_str_radix(&raw[4..6], 16),
+        )
+    {
+        return slint::Color::from_rgb_u8(r, g, b);
+    }
+    slint::Color::from_rgb_u8(0x47, 0x72, 0xFA)
+}
+
+fn project_open_count(snapshot: &TasksFileSnapshot, project_id: &str) -> i32 {
+    let count = snapshot
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.parent_id.is_none()
+                && !t.completed
+                && !t.is_cancelled()
+                && !t.is_trashed()
+                && t.project_id.as_deref() == Some(project_id)
+        })
+        .count();
+    i32::try_from(count).unwrap_or(i32::MAX)
 }
 
 fn sync_header_and_settings(
@@ -200,11 +254,13 @@ fn sync_header_and_settings(
         WidgetViewMode::Inbox => 1,
         WidgetViewMode::Overdue => 2,
         WidgetViewMode::Project => 3,
+        WidgetViewMode::Habits => 4,
     };
     let mode_label = match state.config.view_mode {
         WidgetViewMode::Timeline => strings.mode_timeline.to_string(),
         WidgetViewMode::Inbox => strings.mode_inbox.to_string(),
         WidgetViewMode::Overdue => strings.mode_overdue.to_string(),
+        WidgetViewMode::Habits => strings.mode_habits.to_string(),
         WidgetViewMode::Project => {
             let pname = project_label_for_id(projects, state.config.selected_project_id.as_deref());
             if pname.is_empty() {
@@ -225,25 +281,28 @@ fn sync_header_and_settings(
             .into(),
     );
 
+    let active_proj_color = state
+        .config
+        .selected_project_id
+        .as_deref()
+        .and_then(|pid| projects.iter().find(|p| p.id == pid))
+        .map_or_else(
+            || parse_hex_slint_color(None),
+            |p| parse_hex_slint_color(p.color.as_deref()),
+        );
+    ui.set_active_project_color(active_proj_color);
+
     let proj_items: Vec<ProjectOptionItem> = projects
         .iter()
         .map(|p| ProjectOptionItem {
             id: p.id.clone().into(),
             name: p.name.clone().into(),
             color: p.color.clone().unwrap_or_default().into(),
+            dot_color: parse_hex_slint_color(p.color.as_deref()),
+            task_count: project_open_count(&state.snapshot, &p.id),
         })
         .collect();
     ui.set_projects(ModelRc::new(VecModel::from(proj_items)));
-
-    let qa_idx = *rt.quick_add_project_idx.borrow();
-    let qa_proj_name = if qa_idx > 0 && qa_idx <= projects.len() {
-        projects[qa_idx - 1].name.clone()
-    } else if state.config.view_mode == WidgetViewMode::Project {
-        project_label_for_id(projects, state.config.selected_project_id.as_deref())
-    } else {
-        String::new()
-    };
-    ui.set_quick_add_project_label(qa_proj_name.into());
 }
 
 fn sync_calendar_and_tasks(
@@ -310,9 +369,61 @@ fn sync_calendar_and_tasks(
     ui.set_completed_tasks(ModelRc::new(VecModel::from(
         view.completed.into_iter().map(map_row).collect::<Vec<_>>(),
     )));
+
+    let today_habits = list_habits_for_date(&state.snapshot, today, false);
+    let today_hab_pending = today_habits
+        .iter()
+        .filter(|h| h.scheduled_today && !h.is_done)
+        .count();
+    ui.set_habits_count(i32::try_from(today_hab_pending).unwrap_or(99));
+
+    let day_habits = list_habits_for_date(&state.snapshot, state.selected_date, false);
+    let sched_total = day_habits.iter().filter(|h| h.scheduled_today).count();
+    let sched_done = day_habits
+        .iter()
+        .filter(|h| h.scheduled_today && h.is_done)
+        .count();
+    ui.set_habits_total_count(i32::try_from(sched_total).unwrap_or(0));
+    ui.set_habits_done_count(i32::try_from(sched_done).unwrap_or(0));
+
+    let habit_items: Vec<HabitRowItem> = day_habits
+        .into_iter()
+        .map(|h| {
+            let is_count = h.habit.goal_type == HabitGoalType::Count;
+            let progress_label = if is_count {
+                if h.habit.unit.trim().is_empty() {
+                    format!("{}/{}", h.value, h.target.max(1))
+                } else {
+                    format!("{}/{} {}", h.value, h.target.max(1), h.habit.unit.trim())
+                }
+            } else {
+                String::new()
+            };
+            let time_label = h
+                .habit
+                .reminder
+                .as_ref()
+                .filter(|r| r.enabled)
+                .map_or_default(|r| r.time_hhmm.clone());
+            HabitRowItem {
+                id: h.habit.id.into(),
+                name: h.habit.name.into(),
+                accent_color: parse_hex_slint_color(Some(&h.habit.color)),
+                is_count,
+                current_value: i32::try_from(h.value).unwrap_or(0),
+                target_value: i32::try_from(h.target.max(1)).unwrap_or(1),
+                progress_label: progress_label.into(),
+                is_completed: h.is_done,
+                is_skipped: h.is_skipped,
+                streak: i32::try_from(h.stats.current_streak).unwrap_or(0),
+                time_label: time_label.into(),
+            }
+        })
+        .collect();
+    ui.set_habits(ModelRc::new(VecModel::from(habit_items)));
 }
 
-fn sync_ui(ui: &MainWindow, rt: &BridgeRuntime) {
+pub(crate) fn sync_ui(ui: &MainWindow, rt: &BridgeRuntime) {
     let state = rt.state.borrow();
     let now_local = Local::now();
     let today = now_local.date_naive();
@@ -322,6 +433,7 @@ fn sync_ui(ui: &MainWindow, rt: &BridgeRuntime) {
 
     sync_header_and_settings(ui, rt, &state, strings, &projects);
     sync_calendar_and_tasks(ui, &state, strings, today, now_ms);
+    sync_quick_add_ui(ui, rt, &state, &projects);
 
     let detail_open = state.active_detail_id.is_some();
     ui.set_is_detail_open(detail_open);
@@ -405,25 +517,47 @@ fn install_workspace_watcher(
     ui_weak: &slint::Weak<MainWindow>,
     rt: &Rc<BridgeRuntime>,
 ) {
+    if let Some(prev_q) = rt.watch_queue.borrow_mut().take() {
+        prev_q.state.lock().closed = true;
+        prev_q.signal.notify_all();
+    }
+    let queue = Arc::new(WatchReloadQueue {
+        state: Mutex::new(WatchReloadState {
+            pending: None,
+            closed: false,
+        }),
+        signal: Condvar::new(),
+    });
+    let worker_q = Arc::clone(&queue);
     let dir_c = manifest_dir.to_path_buf();
     let tasks_c = tasks_path.to_path_buf();
     let ui_c = ui_weak.clone();
 
-    let watcher_res = WorkspaceWatcher::start(manifest_dir, tasks_path, move |signal| {
-        let dir_inner = dir_c.clone();
-        let tasks_inner = tasks_c.clone();
-        let ui_inner = ui_c.clone();
-
-        let _ = platform::spawn_thread("notoplus-watch-sync", move || {
+    if let Err(err) = platform::spawn_thread("notoplus-watch-sync", move || {
+        loop {
+            let next_sig = {
+                let mut st = worker_q.state.lock();
+                while st.pending.is_none() && !st.closed {
+                    worker_q.signal.wait(&mut st);
+                }
+                if st.closed {
+                    break;
+                }
+                st.pending.take()
+            };
+            let Some(signal) = next_sig else {
+                continue;
+            };
             let loaded = match signal {
-                WatchSignal::TasksChanged => load_tasks_snapshot(&tasks_inner).map(|s| (None, s)),
+                WatchSignal::TasksChanged => load_tasks_snapshot(&tasks_c).map(|s| (None, s)),
                 WatchSignal::ManifestChanged => {
-                    let next_ws = resolve_workspace_from_root(&dir_inner);
+                    let next_ws = resolve_workspace_from_root(&dir_c);
                     load_tasks_snapshot(&next_ws.tasks_path).map(|s| (Some(next_ws), s))
                 }
             };
             match loaded {
                 Ok((maybe_ws, snap)) => {
+                    let ui_inner = ui_c.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         let _keep = &ui_inner;
                         dispatch_ui_reload(maybe_ws, snap);
@@ -432,18 +566,37 @@ fn install_workspace_watcher(
                 Err(err) => {
                     log::error!(
                         "Failed reloading tasks snapshot from {}: {err}",
-                        tasks_inner.display()
+                        tasks_c.display()
                     );
                 }
             }
-        });
+        }
+    }) {
+        log::error!("Failed spawning widget watch reload worker: {err}");
+        return;
+    }
+
+    let cb_q = Arc::clone(&queue);
+    let watcher_res = WorkspaceWatcher::start(manifest_dir, tasks_path, move |signal| {
+        let mut st = cb_q.state.lock();
+        // Coalesce burst signals while preserving ManifestChanged precedence over TasksChanged.
+        st.pending = match (st.pending, signal) {
+            (Some(WatchSignal::ManifestChanged), _) | (_, WatchSignal::ManifestChanged) => {
+                Some(WatchSignal::ManifestChanged)
+            }
+            _ => Some(WatchSignal::TasksChanged),
+        };
+        cb_q.signal.notify_one();
     });
 
     match watcher_res {
         Ok(w) => {
             *rt.watcher.borrow_mut() = Some(Arc::new(w));
+            *rt.watch_queue.borrow_mut() = Some(queue);
         }
         Err(err) => {
+            queue.state.lock().closed = true;
+            queue.signal.notify_all();
             log::warn!("Failed starting workspace file watcher: {err}");
         }
     }
@@ -465,7 +618,7 @@ fn setup_reload_handler(ui: &MainWindow, rt: &Rc<BridgeRuntime>) {
                 let mut st = rt_strong.state.borrow_mut();
                 if let Some(ws) = maybe_ws {
                     let path_changed = ws.tasks_path != st.workspace.tasks_path;
-                    st.apply_manifest_preferences(ws.manifest_theme, ws.manifest_locale);
+                    st.apply_manifest_preferences(ws.manifest_locale);
                     st.workspace = ws.clone();
                     if path_changed {
                         switched_workspace = Some(ws);
@@ -542,25 +695,23 @@ pub(crate) fn run_widget(
             WidgetConfig::default()
         }
     };
-    if let Some(theme) = initial_workspace.manifest_theme {
-        config.theme = theme;
-    }
     if let Some(locale) = initial_workspace.manifest_locale {
         config.locale = locale;
     }
     config.run_on_startup = platform::is_startup_enabled();
 
-    let snapshot = match load_tasks_snapshot(&initial_workspace.tasks_path) {
-        Ok(snap) => snap,
+    let (snapshot, corrupt_load_guard) = match load_tasks_snapshot(&initial_workspace.tasks_path) {
+        Ok(snap) => (snap, false),
         Err(err) => {
             log::error!(
                 "Failed loading tasks snapshot from {}: {err}",
                 initial_workspace.tasks_path.display()
             );
-            TasksFileSnapshot::default()
+            (TasksFileSnapshot::default(), true)
         }
     };
-    let app_state = AppState::new(initial_workspace.clone(), snapshot, config);
+    let mut app_state = AppState::new(initial_workspace.clone(), snapshot, config);
+    app_state.corrupt_load_guard = corrupt_load_guard;
 
     let ui = MainWindow::new().map_err(|err| anyhow::anyhow!("Slint window init failed: {err}"))?;
     let persist_tx = spawn_persistence_worker();
@@ -569,9 +720,10 @@ pub(crate) fn run_widget(
         state: RefCell::new(app_state),
         persist_tx,
         watcher: RefCell::new(None),
+        watch_queue: RefCell::new(None),
         hwnd: RefCell::new(None),
         tray: RefCell::new(None),
-        quick_add_project_idx: RefCell::new(0),
+        quick_add: RefCell::new(QuickAddDraft::default()),
         detail_project_id: RefCell::new(None),
     });
 
@@ -591,6 +743,7 @@ pub(crate) fn run_widget(
     wire_window_callbacks(&ui, &rt);
     wire_navigation_callbacks(&ui, &rt);
     wire_task_callbacks(&ui, &rt);
+    wire_quick_add_callbacks(&ui, &rt);
     wire_detail_navigation_and_save(&ui, &rt);
     wire_detail_subtasks(&ui, &rt);
     wire_detail_delete(&ui, &rt);
@@ -669,7 +822,7 @@ fn setup_tray(ui: &MainWindow, rt: &Rc<BridgeRuntime>) {
                 }
             }
             TrayAction::OpenDesktopApp => {
-                if let Err(err) = platform::launch_desktop_app(None) {
+                if let Err(err) = platform::launch_tasks_app(None) {
                     log::warn!("Tray failed opening desktop app: {err}");
                 }
             }
@@ -763,7 +916,7 @@ fn wire_window_callbacks(ui: &MainWindow, rt: &Rc<BridgeRuntime>) {
     let rt_c = Rc::clone(rt);
     ui.on_open_desktop_app(move || {
         let dir = PathBuf::from(&rt_c.state.borrow().workspace.base_local_data_dir);
-        if let Err(err) = platform::launch_desktop_app(Some(&dir)) {
+        if let Err(err) = platform::launch_tasks_app(Some(&dir)) {
             log::warn!("Open desktop app failed: {err}");
         }
     });
@@ -778,6 +931,7 @@ fn wire_navigation_callbacks(ui: &MainWindow, rt: &Rc<BridgeRuntime>) {
             st.config.view_mode = match mode_idx {
                 1 => WidgetViewMode::Inbox,
                 2 => WidgetViewMode::Overdue,
+                4 => WidgetViewMode::Habits,
                 _ => WidgetViewMode::Timeline,
             };
         }
@@ -878,67 +1032,54 @@ fn wire_task_callbacks(ui: &MainWindow, rt: &Rc<BridgeRuntime>) {
         }
     });
 
-    let ui_w = ui.as_weak();
-    ui.on_quick_add_cycle_date(move || {
-        if let Some(w) = ui_w.upgrade() {
-            w.set_quick_add_date_idx((w.get_quick_add_date_idx() + 1) % 3);
-        }
-    });
-
-    let ui_w = ui.as_weak();
-    ui.on_quick_add_cycle_priority(move || {
-        if let Some(w) = ui_w.upgrade() {
-            w.set_quick_add_priority_idx((w.get_quick_add_priority_idx() + 1) % 5);
-        }
-    });
-
     let rt_c = Rc::clone(rt);
     let ui_w = ui.as_weak();
-    ui.on_quick_add_cycle_project(move || {
-        let projects = active_projects(&rt_c.state.borrow().snapshot);
-        let next = {
-            let mut idx = rt_c.quick_add_project_idx.borrow_mut();
-            *idx = (*idx + 1) % (projects.len() + 1);
-            *idx
-        };
-        let label = if next > 0 && next <= projects.len() {
-            projects[next - 1].name.clone()
-        } else {
-            String::new()
-        };
-        if let Some(w) = ui_w.upgrade() {
-            w.set_quick_add_project_label(label.into());
-        }
-    });
-
-    let rt_c = Rc::clone(rt);
-    let ui_w = ui.as_weak();
-    ui.on_submit_quick_add(move || {
-        let Some(w) = ui_w.upgrade() else {
-            return;
-        };
-        let title = w.get_quick_add_title().to_string();
-        let preset = QuickDatePreset::from_index(w.get_quick_add_date_idx());
-        let priority = Priority::from_index(w.get_quick_add_priority_idx());
-        let project_id = {
-            let st = rt_c.state.borrow();
-            let projects = active_projects(&st.snapshot);
-            let idx = *rt_c.quick_add_project_idx.borrow();
-            if idx > 0 && idx <= projects.len() {
-                Some(projects[idx - 1].id.clone())
-            } else {
-                None
-            }
-        };
+    ui.on_toggle_habit(move |habit_id| {
         let now_ms = Local::now().timestamp_millis();
-        let did_add = rt_c
+        if rt_c
             .state
             .borrow_mut()
-            .add_quick_task(&title, preset, priority, project_id, now_ms);
-        if did_add {
-            w.set_quick_add_title(SharedString::default());
+            .toggle_habit(habit_id.as_str(), now_ms)
+            .is_ok()
+        {
             queue_save_tasks(&rt_c);
-            sync_ui(&w, &rt_c);
+            if let Some(w) = ui_w.upgrade() {
+                sync_ui(&w, &rt_c);
+            }
+        }
+    });
+
+    let rt_c = Rc::clone(rt);
+    let ui_w = ui.as_weak();
+    ui.on_increment_habit(move |habit_id, delta| {
+        let now_ms = Local::now().timestamp_millis();
+        if rt_c
+            .state
+            .borrow_mut()
+            .increment_habit(habit_id.as_str(), delta, now_ms)
+            .is_ok()
+        {
+            queue_save_tasks(&rt_c);
+            if let Some(w) = ui_w.upgrade() {
+                sync_ui(&w, &rt_c);
+            }
+        }
+    });
+
+    let rt_c = Rc::clone(rt);
+    let ui_w = ui.as_weak();
+    ui.on_skip_habit(move |habit_id| {
+        let now_ms = Local::now().timestamp_millis();
+        if rt_c
+            .state
+            .borrow_mut()
+            .skip_habit(habit_id.as_str(), now_ms)
+            .is_ok()
+        {
+            queue_save_tasks(&rt_c);
+            if let Some(w) = ui_w.upgrade() {
+                sync_ui(&w, &rt_c);
+            }
         }
     });
 }

@@ -1,3 +1,4 @@
+pub use crate::drive_client::AuthTokenSourceAdapter;
 use crate::drive_client::{AccessTokenSource, DriveClient, DriveEndpoints};
 use crate::error::{SyncError, SyncResult};
 use crate::google_tasks_client::{GoogleTasksApi, GoogleTasksEndpoints, GoogleTasksHttpClient};
@@ -7,15 +8,12 @@ use crate::google_tasks_sync::{
 };
 use crate::reconciler::reconcile_tasks_sync_data;
 use crate::state::{DirtyTracker, SyncReport, SyncSingleFlight};
-use crate::vault_sync::sync_vault_markdown_files;
 use chrono::Utc;
 use notoplus_auth::{AuthError, AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints};
-use notoplus_domain::models::{
-    ActiveWorkspaceManifest, LocaleMode, TaskRecord, TasksFileSnapshot, ThemeMode,
-};
+use notoplus_domain::models::{LocaleMode, TaskRecord, TasksFileSnapshot, ThemeMode};
 use notoplus_storage::{
-    atomic_write_bytes, default_local_data_root, load_tasks_snapshot, resolve_workspace_from_root,
-    save_tasks_snapshot,
+    WorkspaceManifestInput, load_tasks_snapshot, save_tasks_snapshot,
+    write_active_workspace_manifest,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -44,65 +42,6 @@ impl ManualSyncEndpoints {
     }
 }
 
-pub struct AuthTokenSourceAdapter {
-    auth_manager: Arc<AuthSessionManager>,
-    client_cfg: GoogleOAuthClientConfig,
-    oauth_endpoints: GoogleOAuthEndpoints,
-    http: reqwest::Client,
-}
-
-impl AuthTokenSourceAdapter {
-    /// Creates an adapter that resolves and refreshes access tokens via `AuthSessionManager`.
-    ///
-    /// # Errors
-    /// Returns `SyncError::Http` if building the internal token HTTP client fails.
-    pub fn new(
-        auth_manager: Arc<AuthSessionManager>,
-        client_cfg: GoogleOAuthClientConfig,
-        oauth_endpoints: GoogleOAuthEndpoints,
-    ) -> SyncResult<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .build()?;
-        Ok(Self {
-            auth_manager,
-            client_cfg,
-            oauth_endpoints,
-            http,
-        })
-    }
-}
-
-#[async_trait::async_trait]
-impl AccessTokenSource for AuthTokenSourceAdapter {
-    async fn access_token(&self, force_refresh: bool) -> SyncResult<String> {
-        let res = if force_refresh {
-            self.auth_manager
-                .force_refresh_access_token_async(
-                    &self.http,
-                    &self.client_cfg,
-                    &self.oauth_endpoints,
-                )
-                .await
-        } else {
-            self.auth_manager
-                .ensure_fresh_access_token_async(
-                    &self.http,
-                    &self.client_cfg,
-                    &self.oauth_endpoints,
-                )
-                .await
-        };
-        match res {
-            Ok(tok) => Ok(tok),
-            Err(AuthError::Http(err)) if err.is_connect() || err.is_timeout() => {
-                Err(SyncError::Offline(err.to_string()))
-            }
-            Err(other) => Err(SyncError::Auth(other)),
-        }
-    }
-}
-
 pub struct ManualSyncParams<'a> {
     pub vault_dir: &'a Path,
     pub auth_manager: Arc<AuthSessionManager>,
@@ -115,42 +54,6 @@ pub struct ManualSyncParams<'a> {
     pub locale: LocaleMode,
     pub now_ms: Option<i64>,
     pub force_full_google_tasks_sync: bool,
-}
-
-fn sync_widget_workspace_manifest(
-    widget_root: Option<&Path>,
-    account_id: &str,
-    account_name: &str,
-    vault_dir: &Path,
-    theme: ThemeMode,
-    locale: LocaleMode,
-    now_ms: i64,
-) -> SyncResult<()> {
-    let root_buf = match widget_root {
-        Some(p) => p.to_path_buf(),
-        None => match default_local_data_root() {
-            Ok(p) => p,
-            Err(_) => return Ok(()),
-        },
-    };
-    let resolved = resolve_workspace_from_root(&root_buf);
-    let tasks_path = vault_dir.join("task").join("tasks.json");
-    let manifest = ActiveWorkspaceManifest {
-        account_id: account_id.to_string(),
-        account_name: account_name.to_string(),
-        workspace_dir: vault_dir.to_string_lossy().to_string(),
-        tasks_path: tasks_path.to_string_lossy().to_string(),
-        theme: theme.as_str().to_string(),
-        locale: locale.as_str().to_string(),
-        updated_at: u64::try_from(now_ms.max(0)).unwrap_or(0),
-        extra: std::collections::BTreeMap::new(),
-    };
-    let json = serde_json::to_string_pretty(&manifest).map_err(|source| SyncError::Json {
-        context: "active_workspace.json",
-        source,
-    })?;
-    atomic_write_bytes(&resolved.manifest_path, json.as_bytes())?;
-    Ok(())
 }
 
 fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
@@ -290,6 +193,7 @@ pub async fn run_manual_sync_with_clients(
     if gtasks_cfg.is_enabled && gtasks_cfg.mappings.iter().any(|m| m.is_enabled) {
         let gt_res = sync_google_tasks_two_way(GoogleTasksSyncInput {
             tasks: merged.tasks.clone(),
+            projects: merged.projects.clone(),
             tombstones: merged.tombstones.clone(),
             config: gtasks_cfg.clone(),
             api_client: gtasks_api,
@@ -308,6 +212,7 @@ pub async fn run_manual_sync_with_clients(
         gtasks_changed = true;
         if gt_res.should_save_local {
             merged.tasks = gt_res.tasks;
+            merged.projects = gt_res.projects;
             merged.tombstones = Some(gt_res.tombstones);
             merged.updated_at = now_ms.max(merged.updated_at);
             should_push = true;
@@ -341,34 +246,19 @@ pub async fn run_manual_sync_with_clients(
         drive.push_tasks_snapshot(&final_snapshot).await?;
     }
 
-    match sync_vault_markdown_files(params.vault_dir, drive, now_ms).await {
-        Ok(vault_outcome) => {
-            report.vault_files_synced = vault_outcome.total_files;
-            for conflict_rel in vault_outcome.conflicts {
-                report
-                    .warnings
-                    .push(format!("Conflict copy saved: {conflict_rel}"));
-            }
-        }
-        Err(err) => {
-            log::warn!("Vault manifest Drive sync warning: {err}");
-            report.warnings.push(err.to_string());
-        }
-    }
-
     if let Err(err) = params.auth_manager.update_last_synced_at(now_ms) {
         log::warn!("Failed to persist last_synced_at into accounts.json: {err}");
         report.warnings.push(err.to_string());
     }
-    sync_widget_workspace_manifest(
-        params.widget_root_override,
+    write_active_workspace_manifest(&WorkspaceManifestInput {
+        widget_root: params.widget_root_override,
         account_id,
         account_name,
-        params.vault_dir,
-        params.theme,
-        params.locale,
+        vault_dir: params.vault_dir,
+        theme: params.theme,
+        locale: params.locale,
         now_ms,
-    )?;
+    })?;
 
     params.dirty_tracker.mark_synced_up_to(start_rev);
     Ok(report)

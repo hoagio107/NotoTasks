@@ -1,0 +1,1173 @@
+import { Theme } from "../theme.slint";
+import {
+    ProjectOptionItem,
+    QuickAddCalCell,
+    QuickAddReminderOption,
+    QuickAddStrings,
+    QuickAddTagOption,
+    UiStrings,
+} from "../types.slint";
+import { IconBtn, PillBtn, ToggleSwitch } from "ui_controls.slint";
+
+component ShortcutCircleBtn inherits Rectangle {
+    in property <image> icon;
+    callback clicked;
+
+    width: 38px;
+    height: 38px;
+    border-radius: Theme.r-pill;
+    background: touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.bg-hover
+        : transparent;
+
+    Image {
+        width: 19px;
+        height: 19px;
+        x: 9.5px;
+        y: 9.5px;
+        source: root.icon;
+        image-fit: contain;
+        colorize: Theme.text-primary;
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component SubPopHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback close-clicked;
+
+    height: 26px;
+    spacing: 6px;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        font-family: Theme.font-sans;
+        font-size: Theme.fs-xs;
+        font-weight: 600;
+        color: Theme.text-muted;
+        vertical-alignment: center;
+    }
+
+    IconBtn {
+        icon: @image-url("../icons/x.svg");
+        box-size: 24px;
+        icon-size: 14px;
+        clicked => { root.close-clicked(); }
+    }
+}
+
+component SelectRow inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+    in property <bool> has-icon: false;
+    in property <image> icon;
+    in property <color> icon-tint: Theme.text-muted;
+    in property <bool> has-swatch: false;
+    in property <color> swatch-color: Theme.accent;
+    callback clicked;
+
+    height: 32px;
+    border-radius: Theme.r-sm;
+    background: root.selected ? Theme.bg-selected
+        : touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.bg-hover
+        : transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 15px;
+                height: 15px;
+                source: root.icon;
+                image-fit: contain;
+                colorize: root.icon-tint;
+            }
+        }
+
+        if root.has-swatch: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 11px;
+                height: 11px;
+                border-radius: 3px;
+                background: root.swatch-color;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            font-weight: root.selected ? 600 : 400;
+            color: root.selected ? Theme.accent : Theme.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.selected: VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: @image-url("../icons/check.svg");
+                image-fit: contain;
+                colorize: Theme.accent;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component InlineCreateRow inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+
+    height: 32px;
+    border-radius: Theme.r-sm;
+    background: touch.pressed ? Theme.bg-pressed
+        : touch.has-hover ? Theme.accent-soft
+        : transparent;
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: @image-url("../icons/plus.svg");
+                image-fit: contain;
+                colorize: Theme.accent;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.label;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            color: Theme.accent;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Exact replica of desktop `render_qa_schedule_popover`:
+/// 4 circular shortcuts + Month/Year grid jump sub-views + Lunar toggle + Multi-day + Clear/Done.
+export component QaSchedulePopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <string> month-short-label;
+    in property <int> cal-year: 2026;
+    in property <int> cal-month-num: 12;
+    in property <int> cal-sub-view: 0; // 0=Date, 1=MonthGrid, 2=YearGrid
+    in property <int> year-grid-start: 2016;
+    in property <[string]> month-names;
+    in property <[QuickAddCalCell]> cal-cells;
+    in property <bool> show-lunar: true;
+    in property <bool> multi-day: false;
+
+    callback apply-shortcut(int);
+    callback shift-month(int);
+    callback set-sub-view(int);
+    callback pick-month(int);
+    callback pick-year(int);
+    callback shift-years(int);
+    callback toggle-lunar;
+    callback select-day(string);
+    callback toggle-multi-day;
+    callback clear-date;
+    callback done;
+
+    spacing: 8px;
+
+    // 4 circular ghost shortcuts (Today / Tomorrow / Next Week / Next Month)
+    HorizontalLayout {
+        height: 40px;
+        alignment: space-around;
+        ShortcutCircleBtn {
+            icon: @image-url("../icons/sun.svg");
+            clicked => { root.apply-shortcut(0); }
+        }
+        ShortcutCircleBtn {
+            icon: @image-url("../icons/sunrise.svg");
+            clicked => { root.apply-shortcut(1); }
+        }
+        ShortcutCircleBtn {
+            icon: @image-url("../icons/calendar-plus-7.svg");
+            clicked => { root.apply-shortcut(2); }
+        }
+        ShortcutCircleBtn {
+            icon: @image-url("../icons/moon.svg");
+            clicked => { root.apply-shortcut(3); }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    // Sub-view 0: Calendar Date Grid
+    if root.cal-sub-view == 0: VerticalLayout {
+        spacing: 6px;
+
+        HorizontalLayout {
+            height: 28px;
+            spacing: 4px;
+
+            IconBtn {
+                icon: @image-url("../icons/chevron-left.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-month(-1); }
+            }
+
+            HorizontalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 4px;
+
+                PillBtn {
+                    label: root.month-short-label;
+                    ghost: true;
+                    btn-height: 26px;
+                    h-pad: 6px;
+                    clicked => { root.set-sub-view(1); }
+                }
+                PillBtn {
+                    label: "" + root.cal-year;
+                    ghost: true;
+                    btn-height: 26px;
+                    h-pad: 6px;
+                    clicked => { root.set-sub-view(2); }
+                }
+            }
+
+            IconBtn {
+                icon: @image-url("../icons/moon.svg");
+                active: root.show-lunar;
+                box-size: 28px;
+                icon-size: 14px;
+                clicked => { root.toggle-lunar(); }
+            }
+
+            IconBtn {
+                icon: @image-url("../icons/chevron-right.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-month(1); }
+            }
+        }
+
+        HorizontalLayout {
+            height: 18px;
+            spacing: 0px;
+            for wd in [
+                root.qa-strings.wd-mon,
+                root.qa-strings.wd-tue,
+                root.qa-strings.wd-wed,
+                root.qa-strings.wd-thu,
+                root.qa-strings.wd-fri,
+                root.qa-strings.wd-sat,
+                root.qa-strings.wd-sun,
+            ]: Text {
+                horizontal-stretch: 1;
+                text: wd;
+                font-family: Theme.font-sans;
+                font-size: 11.5px;
+                font-weight: 600;
+                color: Theme.text-dim;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            for w-idx in [0, 1, 2, 3, 4, 5]: HorizontalLayout {
+                visible: w-idx * 7 < root.cal-cells.length;
+                height: w-idx * 7 < root.cal-cells.length ? (root.show-lunar ? 36px : 28px) : 0px;
+                spacing: 0px;
+
+                for c-idx in [0, 1, 2, 3, 4, 5, 6]: Rectangle {
+                    property <int> cell-idx: w-idx * 7 + c-idx;
+                    property <QuickAddCalCell> cell: root.cal-cells[cell-idx];
+                    horizontal-stretch: 1;
+                    border-radius: Theme.r-sm;
+                    background: cell.is-selected ? Theme.accent
+                        : cell.is-in-range ? Theme.accent-soft
+                        : cell.is-today ? Theme.bg-selected
+                        : day-t.has-hover ? Theme.bg-hover
+                        : transparent;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 0px;
+
+                        Text {
+                            text: cell.solar-day;
+                            font-family: Theme.font-sans;
+                            font-size: 13px;
+                            font-weight: (cell.is-selected || cell.is-today) ? 700 : 500;
+                            color: cell.is-selected ? Theme.accent-fg
+                                : cell.is-today ? Theme.accent
+                                : cell.is-current-month ? Theme.text-primary
+                                : Theme.text-dim;
+                            horizontal-alignment: center;
+                        }
+
+                        if root.show-lunar && cell.lunar-label != "": Text {
+                            text: cell.lunar-label;
+                            font-family: Theme.font-sans;
+                            font-size: 10px;
+                            color: cell.is-selected ? Theme.accent-fg : Theme.text-dim;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    day-t := TouchArea {
+                        width: 100%;
+                        height: 100%;
+                        mouse-cursor: pointer;
+                        clicked => { root.select-day(cell.date-key); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sub-view 1: 12-Month Grid Picker (exact parity with desktop `render_month_grid_subview`)
+    if root.cal-sub-view == 1: VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 28px;
+            IconBtn {
+                icon: @image-url("../icons/chevron-left.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-years(-1); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: "" + root.cal-year;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-sm;
+                font-weight: 600;
+                color: Theme.text-primary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            IconBtn {
+                icon: @image-url("../icons/chevron-right.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-years(1); }
+            }
+        }
+
+        for r-idx in [0, 1, 2, 3]: HorizontalLayout {
+            spacing: 6px;
+            for c-idx in [0, 1, 2]: PillBtn {
+                property <int> m-num: r-idx * 3 + c-idx + 1;
+                horizontal-stretch: 1;
+                label: root.month-names[m-num - 1];
+                primary: root.cal-month-num == m-num;
+                btn-height: 32px;
+                h-pad: 4px;
+                clicked => { root.pick-month(m-num); }
+            }
+        }
+    }
+
+    // Sub-view 2: 12-Year Grid Picker (exact parity with desktop `render_year_grid_subview`)
+    if root.cal-sub-view == 2: VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            height: 28px;
+            IconBtn {
+                icon: @image-url("../icons/chevron-left.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-years(-12); }
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.year-grid-start + " - " + (root.year-grid-start + 11);
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-sm;
+                font-weight: 600;
+                color: Theme.text-primary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            IconBtn {
+                icon: @image-url("../icons/chevron-right.svg");
+                box-size: 28px;
+                icon-size: 15px;
+                clicked => { root.shift-years(12); }
+            }
+        }
+
+        for r-idx in [0, 1, 2, 3]: HorizontalLayout {
+            spacing: 6px;
+            for c-idx in [0, 1, 2]: PillBtn {
+                property <int> yr: root.year-grid-start + r-idx * 3 + c-idx;
+                horizontal-stretch: 1;
+                label: "" + yr;
+                primary: root.cal-year == yr;
+                btn-height: 32px;
+                h-pad: 4px;
+                clicked => { root.pick-year(yr); }
+            }
+        }
+    }
+
+    // Multi-day toggle row
+    Rectangle {
+        height: 28px;
+        border-radius: Theme.r-sm;
+        background: md-touch.has-hover ? Theme.bg-hover : transparent;
+
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 8px;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 4px;
+                    border-width: root.multi-day ? 0px : 1.5px;
+                    border-color: Theme.border-strong;
+                    background: root.multi-day ? Theme.accent : transparent;
+
+                    if root.multi-day: Image {
+                        width: 11px;
+                        height: 11px;
+                        x: 2.5px;
+                        y: 2.5px;
+                        source: @image-url("../icons/check.svg");
+                        image-fit: contain;
+                        colorize: Theme.accent-fg;
+                    }
+                }
+            }
+
+            Text {
+                text: root.qa-strings.multi-day;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-xs;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+            }
+        }
+
+        md-touch := TouchArea {
+            width: 100%;
+            height: 100%;
+            mouse-cursor: pointer;
+            clicked => { root.toggle-multi-day(); }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    HorizontalLayout {
+        spacing: 8px;
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.clear;
+            btn-height: 32px;
+            clicked => { root.clear-date(); }
+        }
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.done;
+            primary: true;
+            btn-height: 32px;
+            clicked => { root.done(); }
+        }
+    }
+}
+
+/// Exact replica of desktop `render_tauri_time_subview`:
+/// Large clickable `HH : MM` boxes + stacked `AM / PM` + interactive 4x3 hour (1..12) / minute (00..55) grid.
+export component QaTimePopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <string> hour-display: "09";
+    in property <string> min-display: "00";
+    in property <bool> is-pm: false;
+    in property <bool> selecting-minutes: false;
+
+    callback set-selecting-minutes(bool);
+    callback set-am-pm(bool);
+    callback pick-grid-val(int);
+    callback clear-time;
+    callback done;
+
+    spacing: 10px;
+
+    HorizontalLayout {
+        height: 28px;
+        spacing: 6px;
+        IconBtn {
+            icon: @image-url("../icons/chevron-left.svg");
+            box-size: 28px;
+            icon-size: 15px;
+            clicked => { root.done(); }
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.qa-strings.time-title;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            font-weight: 600;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    // Large HH : MM + stacked AM/PM digital selector
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+
+        Rectangle {
+            width: 56px;
+            height: 54px;
+            border-radius: Theme.r-lg;
+            background: !root.selecting-minutes ? Theme.accent-soft : Theme.bg-subtle;
+            Text {
+                text: root.hour-display;
+                font-family: Theme.font-sans;
+                font-size: 24px;
+                font-weight: 700;
+                color: !root.selecting-minutes ? Theme.accent : Theme.text-primary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.set-selecting-minutes(false); }
+            }
+        }
+
+        Text {
+            text: ":";
+            font-family: Theme.font-sans;
+            font-size: 24px;
+            font-weight: 700;
+            color: Theme.text-muted;
+            vertical-alignment: center;
+        }
+
+        Rectangle {
+            width: 56px;
+            height: 54px;
+            border-radius: Theme.r-lg;
+            background: root.selecting-minutes ? Theme.accent-soft : Theme.bg-subtle;
+            Text {
+                text: root.min-display;
+                font-family: Theme.font-sans;
+                font-size: 24px;
+                font-weight: 700;
+                color: root.selecting-minutes ? Theme.accent : Theme.text-primary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                width: 100%;
+                height: 100%;
+                mouse-cursor: pointer;
+                clicked => { root.set-selecting-minutes(true); }
+            }
+        }
+
+        VerticalLayout {
+            width: 44px;
+            spacing: 4px;
+            alignment: center;
+
+            PillBtn {
+                label: "AM";
+                primary: !root.is-pm;
+                btn-height: 25px;
+                h-pad: 4px;
+                clicked => { root.set-am-pm(false); }
+            }
+            PillBtn {
+                label: "PM";
+                primary: root.is-pm;
+                btn-height: 25px;
+                h-pad: 4px;
+                clicked => { root.set-am-pm(true); }
+            }
+        }
+    }
+
+    // 4x3 Hour (1..12) or Minute (00..55) selector grid
+    if !root.selecting-minutes: VerticalLayout {
+        spacing: 5px;
+        for row-vals in [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12]]: HorizontalLayout {
+            spacing: 5px;
+            for v in row-vals: PillBtn {
+                horizontal-stretch: 1;
+                label: "" + v;
+                primary: (v < 10 ? ("0" + v) : ("" + v)) == root.hour-display;
+                btn-height: 32px;
+                h-pad: 4px;
+                clicked => { root.pick-grid-val(v); }
+            }
+        }
+    }
+
+    if root.selecting-minutes: VerticalLayout {
+        spacing: 5px;
+        for row-vals in [[0, 5, 10, 15], [20, 25, 30, 35], [40, 45, 50, 55]]: HorizontalLayout {
+            spacing: 5px;
+            for v in row-vals: PillBtn {
+                horizontal-stretch: 1;
+                label: v < 10 ? ("0" + v) : ("" + v);
+                primary: (v < 10 ? ("0" + v) : ("" + v)) == root.min-display;
+                btn-height: 32px;
+                h-pad: 4px;
+                clicked => { root.pick-grid-val(v); }
+            }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    HorizontalLayout {
+        spacing: 8px;
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.clear-time;
+            btn-height: 32px;
+            clicked => { root.clear-time(); }
+        }
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.done;
+            primary: true;
+            btn-height: 32px;
+            clicked => { root.done(); }
+        }
+    }
+}
+
+export component QaDurationPopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <int> duration-mins: 0;
+    in property <int> duration-unit-idx: 0;
+    in-out property <string> custom-input: "";
+
+    callback select-preset(int);
+    callback select-unit(int);
+    callback clear-duration;
+    callback apply-custom;
+    callback close;
+
+    spacing: 8px;
+
+    SubPopHeader {
+        title: root.qa-strings.duration-title;
+        close-clicked => { root.close(); }
+    }
+
+    HorizontalLayout {
+        spacing: 5px;
+        PillBtn { horizontal-stretch: 1; label: "5m"; primary: root.duration-mins == 5; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(5); } }
+        PillBtn { horizontal-stretch: 1; label: "10m"; primary: root.duration-mins == 10; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(10); } }
+        PillBtn { horizontal-stretch: 1; label: "15m"; primary: root.duration-mins == 15; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(15); } }
+        PillBtn { horizontal-stretch: 1; label: "30m"; primary: root.duration-mins == 30; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(30); } }
+    }
+
+    HorizontalLayout {
+        spacing: 5px;
+        PillBtn { horizontal-stretch: 1; label: "1h"; primary: root.duration-mins == 60; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(60); } }
+        PillBtn { horizontal-stretch: 1; label: "2h"; primary: root.duration-mins == 120; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(120); } }
+        PillBtn { horizontal-stretch: 1; label: "4h"; primary: root.duration-mins == 240; btn-height: 30px; h-pad: 4px; clicked => { root.select-preset(240); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: 1;
+            height: 32px;
+            border-radius: Theme.r-md;
+            border-width: dur-in.has-focus ? 1.5px : 0px;
+            border-color: Theme.accent;
+            background: Theme.bg-subtle;
+
+            dur-in := TextInput {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text <=> root.custom-input;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-sm;
+                color: Theme.text-primary;
+                vertical-alignment: center;
+                accepted => { root.apply-custom(); }
+            }
+        }
+
+        Rectangle {
+            width: 124px;
+            height: 32px;
+            border-radius: Theme.r-md;
+            background: Theme.bg-subtle;
+            HorizontalLayout {
+                padding: 2px;
+                spacing: 2px;
+                for unit-item[u-idx] in ["m", "h", "d", "w"]: PillBtn {
+                    horizontal-stretch: 1;
+                    label: unit-item;
+                    selected: root.duration-unit-idx == u-idx;
+                    ghost: root.duration-unit-idx != u-idx;
+                    btn-height: 28px;
+                    h-pad: 2px;
+                    clicked => { root.select-unit(u-idx); }
+                }
+            }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    HorizontalLayout {
+        spacing: 8px;
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.clear;
+            btn-height: 32px;
+            clicked => { root.clear-duration(); }
+        }
+        PillBtn {
+            horizontal-stretch: 1;
+            label: root.qa-strings.apply;
+            primary: true;
+            btn-height: 32px;
+            clicked => { root.apply-custom(); }
+        }
+    }
+}
+
+export component QaPriorityPopover inherits VerticalLayout {
+    in property <UiStrings> strings;
+    in property <QuickAddStrings> qa-strings;
+    in property <int> priority-idx: 0;
+
+    callback select-priority(int);
+    callback close;
+
+    spacing: 2px;
+
+    SelectRow {
+        has-icon: true;
+        icon: @image-url("../icons/flag.svg");
+        icon-tint: Theme.priority-urgent;
+        label: root.strings.priority-urgent;
+        selected: root.priority-idx == 4;
+        clicked => { root.select-priority(4); }
+    }
+    SelectRow {
+        has-icon: true;
+        icon: @image-url("../icons/flag.svg");
+        icon-tint: Theme.priority-high;
+        label: root.strings.priority-high;
+        selected: root.priority-idx == 3;
+        clicked => { root.select-priority(3); }
+    }
+    SelectRow {
+        has-icon: true;
+        icon: @image-url("../icons/flag.svg");
+        icon-tint: Theme.priority-medium;
+        label: root.strings.priority-medium;
+        selected: root.priority-idx == 2;
+        clicked => { root.select-priority(2); }
+    }
+    SelectRow {
+        has-icon: true;
+        icon: @image-url("../icons/flag.svg");
+        icon-tint: Theme.priority-low;
+        label: root.strings.priority-low;
+        selected: root.priority-idx == 1;
+        clicked => { root.select-priority(1); }
+    }
+    SelectRow {
+        has-icon: true;
+        icon: @image-url("../icons/flag.svg");
+        icon-tint: Theme.text-dim;
+        label: root.strings.priority-none;
+        selected: root.priority-idx == 0;
+        clicked => { root.select-priority(0); }
+    }
+}
+
+export component QaReminderPopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <[QuickAddReminderOption]> options;
+    in property <bool> constant-reminder: false;
+    in property <int> selected-count: 0;
+
+    callback toggle-offset(int);
+    callback toggle-constant;
+    callback clear-reminders;
+    callback close;
+
+    spacing: 3px;
+
+    for opt in root.options: SelectRow {
+        label: opt.label;
+        selected: opt.selected;
+        clicked => { root.toggle-offset(opt.offset-minutes); }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    HorizontalLayout {
+        height: 30px;
+        padding-left: 8px;
+        padding-right: 6px;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.qa-strings.constant-reminder;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            ToggleSwitch {
+                checked: root.constant-reminder;
+                toggled => { root.toggle-constant(); }
+            }
+        }
+    }
+
+    if root.selected-count > 0: VerticalLayout {
+        spacing: 4px;
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+        PillBtn {
+            label: root.qa-strings.clear-reminders;
+            danger: true;
+            btn-height: 30px;
+            clicked => { root.clear-reminders(); }
+        }
+    }
+}
+
+/// Exact replica of desktop `render_qa_tags_popover`:
+/// Auto-focused search input + color-swatched tag rows + inline `+ Tạo "#..."` create row.
+export component QaTagsPopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <int> focus-seq: 0;
+    in-out property <string> tag-search: "";
+    in property <string> can-create-tag: "";
+    in property <[QuickAddTagOption]> options;
+
+    callback search-changed(string);
+    callback create-tag;
+    callback toggle-tag(string);
+    callback close;
+
+    changed focus-seq => {
+        tag-in.focus();
+    }
+
+    spacing: 4px;
+
+    Rectangle {
+        height: 30px;
+        background: transparent;
+
+        if root.tag-search == "": Text {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text: root.qa-strings.tag-search-placeholder;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            color: Theme.text-dim;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        tag-in := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text <=> root.tag-search;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            edited => { root.search-changed(self.text); }
+            accepted => { root.create-tag(); }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    Flickable {
+        height: min(184px, tag-list-col.preferred-height);
+        content-height: tag-list-col.preferred-height;
+
+        tag-list-col := VerticalLayout {
+            width: parent.width;
+            spacing: 2px;
+
+            for opt in root.options: SelectRow {
+                has-swatch: true;
+                swatch-color: opt.dot-color;
+                label: opt.name;
+                selected: opt.selected;
+                clicked => { root.toggle-tag(opt.name); }
+            }
+
+            if root.can-create-tag != "": InlineCreateRow {
+                label: root.qa-strings.tag-create-prefix + " \"#" + root.can-create-tag + "\"";
+                clicked => { root.create-tag(); }
+            }
+        }
+    }
+}
+
+export component QaRepeatPopover inherits VerticalLayout {
+    in property <UiStrings> strings;
+    in property <QuickAddStrings> qa-strings;
+    in property <[string]> preset-labels;
+    in property <int> repeat-preset-idx: 0;
+    in property <int> repeat-interval: 1;
+    in property <bool> repeat-is-lunar: false;
+
+    callback select-preset(int);
+    callback adjust-interval(int);
+    callback set-lunar(bool);
+    callback clear-repeat;
+    callback done;
+
+    spacing: 2px;
+
+    for lbl[p-idx] in root.preset-labels: SelectRow {
+        label: lbl;
+        selected: root.repeat-preset-idx == p-idx;
+        clicked => { root.select-preset(p-idx); }
+    }
+
+    if root.repeat-preset-idx > 0: VerticalLayout {
+        spacing: 6px;
+        padding-top: 4px;
+        Rectangle { height: 1px; background: Theme.border-subtle; }
+
+        HorizontalLayout {
+            height: 30px;
+            padding-left: 6px;
+            padding-right: 4px;
+            spacing: 6px;
+            Text {
+                horizontal-stretch: 1;
+                text: root.qa-strings.repeat-every;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-xs;
+                color: Theme.text-muted;
+                vertical-alignment: center;
+            }
+            PillBtn { label: "-"; btn-height: 26px; h-pad: 10px; clicked => { root.adjust-interval(-1); } }
+            Text {
+                width: 24px;
+                text: root.repeat-interval;
+                font-family: Theme.font-sans;
+                font-size: Theme.fs-sm;
+                font-weight: 600;
+                color: Theme.text-primary;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            PillBtn { label: "+"; btn-height: 26px; h-pad: 10px; clicked => { root.adjust-interval(1); } }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            PillBtn {
+                horizontal-stretch: 1;
+                label: root.strings.calendar-solar;
+                selected: !root.repeat-is-lunar;
+                btn-height: 28px;
+                clicked => { root.set-lunar(false); }
+            }
+            PillBtn {
+                horizontal-stretch: 1;
+                label: root.strings.calendar-lunar;
+                selected: root.repeat-is-lunar;
+                btn-height: 28px;
+                clicked => { root.set-lunar(true); }
+            }
+        }
+    }
+}
+
+/// Exact replica of desktop `render_qa_project_popover` + inline Create Project with color swatches.
+export component QaProjectPopover inherits VerticalLayout {
+    in property <QuickAddStrings> qa-strings;
+    in property <int> focus-seq: 0;
+    in-out property <string> project-search: "";
+    in property <string> can-create-project: "";
+    in property <string> new-project-color: "#4772FA";
+    in property <string> selected-project-id: "";
+    in property <[ProjectOptionItem]> projects;
+
+    callback search-changed(string);
+    callback pick-new-color(string);
+    callback create-project;
+    callback select-project(string);
+    callback close;
+
+    changed focus-seq => {
+        proj-in.focus();
+    }
+
+    spacing: 4px;
+
+    Rectangle {
+        height: 30px;
+        background: transparent;
+
+        if root.project-search == "": Text {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text: root.qa-strings.project-search-placeholder;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            color: Theme.text-dim;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        proj-in := TextInput {
+            x: 6px;
+            width: parent.width - 12px;
+            height: parent.height;
+            text <=> root.project-search;
+            font-family: Theme.font-sans;
+            font-size: Theme.fs-sm;
+            color: Theme.text-primary;
+            vertical-alignment: center;
+            edited => { root.search-changed(self.text); }
+            accepted => { root.create-project(); }
+        }
+    }
+
+    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+    Flickable {
+        height: min(184px, proj-list-col.preferred-height);
+        content-height: proj-list-col.preferred-height;
+
+        proj-list-col := VerticalLayout {
+            width: parent.width;
+            spacing: 2px;
+
+            if root.project-search == "": SelectRow {
+                has-icon: true;
+                icon: @image-url("../icons/inbox.svg");
+                icon-tint: Theme.text-muted;
+                label: root.qa-strings.no-project;
+                selected: root.selected-project-id == "";
+                clicked => { root.select-project(""); }
+            }
+
+            for proj in root.projects: SelectRow {
+                has-icon: true;
+                icon: @image-url("../icons/folder.svg");
+                icon-tint: proj.dot-color;
+                label: proj.name;
+                selected: root.selected-project-id == proj.id;
+                clicked => { root.select-project(proj.id); }
+            }
+
+            if root.can-create-project != "": VerticalLayout {
+                spacing: 6px;
+                padding-top: 4px;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    alignment: start;
+
+                    for sw in [
+                        { hex: "#4772FA", col: #4772FA },
+                        { hex: "#10B981", col: #10B981 },
+                        { hex: "#F59E0B", col: #F59E0B },
+                        { hex: "#EC4899", col: #EC4899 },
+                        { hex: "#8B5CF6", col: #8B5CF6 },
+                        { hex: "#EF4444", col: #EF4444 },
+                    ]: Rectangle {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: sw.col;
+                        border-width: root.new-project-color == sw.hex ? 2px : 0px;
+                        border-color: Theme.text-primary;
+
+                        TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => { root.pick-new-color(sw.hex); }
+                        }
+                    }
+                }
+
+                InlineCreateRow {
+                    label: root.qa-strings.project-create-prefix + " \"" + root.can-create-project + "\"";
+                    clicked => { root.create-project(); }
+                }
+            }
+        }
+    }
+}

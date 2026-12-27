@@ -103,6 +103,21 @@ impl Drop for SyncFlightGuard {
     }
 }
 
+pub const AUTO_SYNC_DEBOUNCE_MS: i64 = 2_500;
+pub const AUTO_SYNC_FOCUS_COOLDOWN_MS: i64 = 10_000;
+pub const AUTO_SYNC_GTASKS_POLL_MS: i64 = 30_000;
+
+/// Shared auto-sync scheduler runtime state used by desktop shells.
+#[derive(Debug, Default, Clone)]
+pub struct AutoSyncRuntimeState {
+    pub last_dirty_rev: u64,
+    pub dirty_since_ms: Option<i64>,
+    pub pending_retry: bool,
+    pub last_focus_sync_ms: i64,
+    pub last_gtasks_poll_ms: i64,
+    pub startup_synced: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SyncReport {

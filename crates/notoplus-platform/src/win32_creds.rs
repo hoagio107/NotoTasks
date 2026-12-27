@@ -42,8 +42,12 @@ pub(crate) fn cred_write(service: &str, account: &str, secret: &str) -> Platform
 
     // SAFETY: All pointers in `cred` remain valid for the duration of `CredWriteW`.
     let write_res = unsafe { CredWriteW(&raw mut cred, 0) };
-    // Zero out in-memory copy of the secret buffer before returning.
-    blob.fill(0);
+    // Volatile-zero in-memory copy of the secret buffer so LLVM cannot elide the wipe.
+    for byte in &mut blob {
+        // SAFETY: `byte` is a valid aligned mutable reference to a `u8` element of `blob`.
+        unsafe { std::ptr::write_volatile(byte, 0) };
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 
     write_res.map_err(|err| PlatformError::Operation {
         operation: "CredWriteW",

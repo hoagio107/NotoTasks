@@ -1,43 +1,28 @@
-# NotoTasks / NotoPlus Workspace Engineering Charter
+# NotoTasks Workspace Engineering Charter
 
-NotoTasks is a unified pnpm + Cargo monorepo (`packages/core`, `packages/tasks`, `packages/notes`, `packages/editor`, `vendor/*`, `crates/notoplus-*`, `apps/desktop-rust`, `apps/widget-rust`, `apps/mobile`, `apps/gas-web`, and frozen `legacy/desktop-tauri`) governed by strict architectural separation, Single Source of Truth (SSOT), pure domain logic, and a unified Design System UI component contract.
+NotoTasks is a standalone Cargo + Gradle monorepo for Tasks, Habits, Calendar/Gantt, Pomodoro, Desktop Widget, Headless Reminder Daemon, and Android (`crates/notoplus-*`, `apps/tasks-desktop`, `apps/widget-rust`, `apps/reminder-daemon`, `apps/mobile-android`) governed by strict architectural separation, Single Source of Truth (SSOT), pure domain logic, and a unified Design System UI component contract.
 
-All detailed always-on rules live in `.agents/rules/` and are mechanically enforced by `eslint.config.js` + `eslint-local-rules.cjs`.
+All detailed always-on rules live in `.agents/rules/`.
 
 ## Core Principles
 
-1. **Thống nhất (Consistency)**: All UI, tokens, naming (`is/has/can/should`, `*_MS`), and user-facing copy come from centralized registries (`tailwind.config.js`, `src/constants/theme.ts`, `src/components/ui/`, `src/i18n/`).
-2. **Minh bạch (Transparency)**: Zero silent `catch` blocks, zero `any`, explicit `import type`, mandatory `-- <reason>` on any non-local `eslint-disable`, and scoped `TODO(scope): ...` comments.
+1. **Thống nhất (Consistency)**: All UI, tokens, naming, and user-facing copy come from centralized registries (`:core-ui`, `crates/notoplus-ui`, `crates/notoplus-domain/src/i18n.rs`).
+2. **Minh bạch (Transparency)**: Zero silent error swallowing, explicit `#[expect(..., reason = "...")]` over `#[allow]`, and scoped `TODO(scope): ...` comments.
 3. **Tách bạch (Separation of Concerns)**: Unidirectional dependencies only:
-   - `packages/core` -> platform-agnostic sync, storage/widget contracts, canonical ID utilities.
-   - `packages/tasks` -> pure task domain, recurring rules (`rrule` + lunar), `useTasksStore` (`IStorageAdapter`).
-   - `packages/editor` -> reusable BlockNote / Shadcn rich document editor package for Desktop.
-   - `crates/notoplus-{platform,domain,storage,auth,sync,editor-core}` -> pure Rust shared workspace crates (Win32 isolated strictly in `notoplus-platform`).
-   - `apps/desktop-rust` -> pure Rust GPUI + `gpui-component` desktop workspace (replacing frozen `legacy/desktop-tauri`).
+   - `crates/notoplus-{platform,domain,storage,auth,sync,mobile-ffi,ui}` -> pure Rust shared workspace crates (Win32 isolated strictly in `notoplus-platform`; UniFFI Android bridge in `notoplus-mobile-ffi`).
+   - `apps/tasks-desktop` -> pure Rust GPUI Tasks & Habits desktop app (`%LOCALAPPDATA%\NotoTasks`, pCloud `/tasks/`, optional Google Tasks 2-way sync).
    - `apps/widget-rust` -> pure Rust Slint native desktop widget reusing `crates/notoplus-*`.
-   - `legacy/desktop-tauri` -> frozen Tauri v2 + React reference app (`desktop-legacy`).
-   - `apps/mobile/src/api` & `src/services` -> React Native / Android / Google SignIn / AsyncStorage / Alarm / Widget adapters.
-   - `apps/mobile/src/hooks` & `src/components/tasks|calendar|settings` -> feature logic + composed UI.
-   - `apps/mobile/src/screens` -> thin route entry shells (never importing each other).
-   - `apps/mobile/src/components/ui` -> 100% pure presentational UI bricks (zero store, service, or native adapter imports).
-4. **Duy nhất, không chồng chéo (Single Source of Truth)**: Never reimplement ID generation, date normalization (`startOfDay`), `TIME_BLOCKS`, pickers, modals, or empty states in feature files.
-5. **Dễ bảo trì & dễ sinh code (Maintainability & AI Codegen)**: Max 300 lines/file, max 150 lines/component, cognitive complexity <= 15, granular Zustand selectors (`useTasksStore(s => ...)`), zero ad-hoc React Native primitives or inline styles outside `src/components/ui/`.
-6. **UI thống nhất, không sinh UI tuỳ tiện**: Every screen and feature component MUST compose UI strictly from `@/components/ui` bricks and semantic theme tokens.
+   - `apps/reminder-daemon` -> headless lightweight Windows background reminder & alarm daemon.
+   - `apps/mobile-android` -> native Kotlin Jetpack Compose + Rust UniFFI Gradle multi-module project (`:app-nototasks`, sharing `:core-rust`, `:core-ui`, `:core-auth`, `:feature-alarm`, `:feature-widget`, `:feature-tasks`).
+4. **Duy nhất, không chồng chéo (Single Source of Truth)**: Never reimplement ID generation, date/lunar normalization, recurrence logic, habit streak math, pickers, modals, or empty states in feature files.
+5. **UI thống nhất, không sinh UI tuỳ tiện**: Every screen and feature component MUST compose UI strictly from centralized UI bricks (`crates/notoplus-ui`, `ui/theme.slint`, `:core-ui`) and semantic theme tokens.
 
-- **Android / Mobile**: Check existing `.agents/rules/01..03`.
-- **Rust (`crates/notoplus-*`, `apps/desktop-rust`, `apps/widget-rust`)**: Follow [04-rust-standards.md](.agents/rules/04-rust-standards.md) (adapted from `Koimsurai/Arke`: strict `clippy::pedantic`, `parking_lot` over `std::sync`, `#[expect(..., reason = "...")]` over `#[allow]`, no `mod.rs`, single `// SAFETY:` op per `unsafe` block, `notoplus-platform` Win32 isolation, lossless serde + `tempfile` tests).
+- **Rust (`crates/notoplus-*`, `apps/tasks-desktop`, `apps/widget-rust`, `apps/reminder-daemon`)**: Follow [04-rust-standards.md](.agents/rules/04-rust-standards.md).
+- **Android (`apps/mobile-android`, `crates/notoplus-mobile-ffi`)**: Follow [05-android-kotlin-uniffi.md](.agents/rules/05-android-kotlin-uniffi.md).
 
 ## Mandatory Verification Commands
 
-Before considering any task complete, run from `e:\NotoTasks`:
-
-```powershell
-pnpm test:tasks
-pnpm typecheck
-pnpm lint:strict
-```
-
-And whenever Rust files are modified:
+Before considering any task complete, run from `E:\NotoTasks`:
 
 ```powershell
 cargo fmt --all -- --check
@@ -45,3 +30,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+And whenever Android / FFI files are modified:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-mobile-android.ps1 -SkipReleaseApk
+```

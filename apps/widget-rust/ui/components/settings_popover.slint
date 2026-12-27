@@ -7,23 +7,24 @@ component OptionTab inherits Rectangle {
     in property <bool> selected: false;
     callback clicked;
 
-    height: 30px;
+    height: 28px;
     preferred-width: 0px;
     horizontal-stretch: 1;
     border-radius: Theme.r-sm;
-    border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border;
-    background: root.selected ? Theme.accent
+    background: root.selected ? Theme.bg-card
         : touch.pressed ? Theme.bg-pressed
         : touch.has-hover ? Theme.bg-hover
-        : Theme.bg-subtle;
+        : transparent;
+    drop-shadow-blur: root.selected ? 4px : 0px;
+    drop-shadow-offset-y: root.selected ? 1px : 0px;
+    drop-shadow-color: root.selected ? Theme.shadow-popover : transparent;
 
     Text {
         text: root.label;
         font-family: Theme.font-sans;
         font-size: Theme.fs-xs;
         font-weight: root.selected ? 600 : 500;
-        color: root.selected ? Theme.accent-fg : Theme.text-primary;
+        color: root.selected ? Theme.accent : Theme.text-muted;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -38,12 +39,15 @@ component OptionTab inherits Rectangle {
 
 export component SettingsPopover inherits Rectangle {
     in property <UiStrings> strings;
+    in property <bool> is-pinned: true;
     in property <int> theme-idx: 0;
     in property <int> opacity-pct: 92;
     in property <bool> hide-completed: false;
     in property <bool> run-on-startup: false;
     in property <int> locale-idx: 0;
 
+    callback toggle-pin;
+    callback hide-widget;
     callback select-theme(int);
     callback change-opacity(int);
     callback toggle-hide-completed;
@@ -54,7 +58,7 @@ export component SettingsPopover inherits Rectangle {
 
     width: 100%;
     height: 100%;
-    background: rgba(0, 0, 0, 0.35);
+    background: transparent;
 
     TouchArea {
         width: 100%;
@@ -66,39 +70,69 @@ export component SettingsPopover inherits Rectangle {
         x: root.width - self.width - 12px;
         y: 52px;
         width: min(296px, root.width - 24px);
-        height: 344px;
+        height: pop-col.preferred-height;
         border-radius: Theme.r-lg;
         border-width: 1px;
         border-color: Theme.border;
         background: Theme.bg-popover;
-        drop-shadow-blur: 20px;
-        drop-shadow-color: rgba(0, 0, 0, 0.45);
+        drop-shadow-blur: 22px;
+        drop-shadow-offset-y: 6px;
+        drop-shadow-color: Theme.shadow-popover;
 
         TouchArea {
             width: 100%;
             height: 100%;
         }
 
-        VerticalLayout {
-            padding: 14px;
-            spacing: 11px;
+        pop-col := VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
 
+            // Top quick controls (Pin / Open App / Hide Widget) moved out of the minimal header
             HorizontalLayout {
+                spacing: 6px;
+                alignment: space-between;
+
                 Text {
                     horizontal-stretch: 1;
                     text: root.strings.settings-title;
                     font-family: Theme.font-sans;
-                    font-size: Theme.fs-md;
+                    font-size: Theme.fs-sm;
                     font-weight: 600;
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
                 IconBtn {
-                    icon: @image-url("../icons/x.svg");
-                    box-size: 24px;
-                    icon-size: 14px;
-                    clicked => { root.dismiss(); }
+                    icon: root.is-pinned ? @image-url("../icons/pin.svg") : @image-url("../icons/pin-off.svg");
+                    active: root.is-pinned;
+                    box-size: 28px;
+                    icon-size: 15px;
+                    clicked => { root.toggle-pin(); }
                 }
+                IconBtn {
+                    icon: @image-url("../icons/external-link.svg");
+                    box-size: 28px;
+                    icon-size: 15px;
+                    clicked => {
+                        root.open-desktop-app();
+                        root.dismiss();
+                    }
+                }
+                IconBtn {
+                    icon: @image-url("../icons/x.svg");
+                    danger: true;
+                    box-size: 28px;
+                    icon-size: 15px;
+                    clicked => {
+                        root.dismiss();
+                        root.hide-widget();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
             }
 
             // Theme picker
@@ -108,14 +142,20 @@ export component SettingsPopover inherits Rectangle {
                     text: root.strings.theme-label;
                     font-family: Theme.font-sans;
                     font-size: Theme.fs-xs;
-                    font-weight: 600;
+                    font-weight: 500;
                     color: Theme.text-muted;
                 }
-                HorizontalLayout {
-                    spacing: 4px;
-                    OptionTab { label: root.strings.theme-dark; selected: root.theme-idx == 0; clicked => { root.select-theme(0); } }
-                    OptionTab { label: root.strings.theme-light; selected: root.theme-idx == 1; clicked => { root.select-theme(1); } }
-                    OptionTab { label: root.strings.theme-system; selected: root.theme-idx == 2; clicked => { root.select-theme(2); } }
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.r-md;
+                    background: Theme.bg-subtle;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        OptionTab { label: root.strings.theme-dark; selected: root.theme-idx == 0; clicked => { root.select-theme(0); } }
+                        OptionTab { label: root.strings.theme-light; selected: root.theme-idx == 1; clicked => { root.select-theme(1); } }
+                        OptionTab { label: root.strings.theme-system; selected: root.theme-idx == 2; clicked => { root.select-theme(2); } }
+                    }
                 }
             }
 
@@ -128,7 +168,7 @@ export component SettingsPopover inherits Rectangle {
                         text: root.strings.opacity-label;
                         font-family: Theme.font-sans;
                         font-size: Theme.fs-xs;
-                        font-weight: 600;
+                        font-weight: 500;
                         color: Theme.text-muted;
                     }
                     Text {
@@ -136,22 +176,20 @@ export component SettingsPopover inherits Rectangle {
                         font-family: Theme.font-sans;
                         font-size: Theme.fs-xs;
                         font-weight: 600;
-                        color: Theme.text-primary;
+                        color: Theme.accent;
                     }
                 }
                 opacity-track := Rectangle {
-                    height: 18px;
-                    border-radius: 9px;
+                    height: 14px;
+                    border-radius: 7px;
                     background: Theme.bg-subtle;
-                    border-width: 1px;
-                    border-color: Theme.border;
 
                     Rectangle {
                         x: 2px;
                         y: 2px;
                         height: parent.height - 4px;
                         width: max(10px, (parent.width - 4px) * (root.opacity-pct - 40) / 60);
-                        border-radius: 7px;
+                        border-radius: 5px;
                         background: Theme.accent;
                     }
 
@@ -173,7 +211,7 @@ export component SettingsPopover inherits Rectangle {
 
             // Hide completed switch
             HorizontalLayout {
-                height: 26px;
+                height: 28px;
                 Text {
                     horizontal-stretch: 1;
                     text: root.strings.hide-completed-label;
@@ -182,15 +220,38 @@ export component SettingsPopover inherits Rectangle {
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
-                ToggleSwitch {
-                    checked: root.hide-completed;
-                    toggled => { root.toggle-hide-completed(); }
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        checked: root.hide-completed;
+                        toggled => { root.toggle-hide-completed(); }
+                    }
+                }
+            }
+
+            // Lock position on Desktop switch (widget always stays on desktop layer, never floats over apps)
+            HorizontalLayout {
+                height: 28px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.strings.pin-desktop-label;
+                    font-family: Theme.font-sans;
+                    font-size: Theme.fs-sm;
+                    color: Theme.text-primary;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        checked: root.is-pinned;
+                        toggled => { root.toggle-pin(); }
+                    }
                 }
             }
 
             // Run on startup switch
             HorizontalLayout {
-                height: 26px;
+                height: 28px;
                 Text {
                     horizontal-stretch: 1;
                     text: root.strings.startup-label;
@@ -199,9 +260,12 @@ export component SettingsPopover inherits Rectangle {
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
-                ToggleSwitch {
-                    checked: root.run-on-startup;
-                    toggled => { root.toggle-startup(); }
+                VerticalLayout {
+                    alignment: center;
+                    ToggleSwitch {
+                        checked: root.run-on-startup;
+                        toggled => { root.toggle-startup(); }
+                    }
                 }
             }
 
@@ -216,17 +280,23 @@ export component SettingsPopover inherits Rectangle {
                     color: Theme.text-primary;
                     vertical-alignment: center;
                 }
-                HorizontalLayout {
+                Rectangle {
                     width: 96px;
-                    spacing: 4px;
-                    OptionTab { label: "VI"; selected: root.locale-idx == 0; clicked => { root.select-locale(0); } }
-                    OptionTab { label: "EN"; selected: root.locale-idx == 1; clicked => { root.select-locale(1); } }
+                    height: 34px;
+                    border-radius: Theme.r-md;
+                    background: Theme.bg-subtle;
+                    HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        OptionTab { label: "VI"; selected: root.locale-idx == 0; clicked => { root.select-locale(0); } }
+                        OptionTab { label: "EN"; selected: root.locale-idx == 1; clicked => { root.select-locale(1); } }
+                    }
                 }
             }
 
             PillBtn {
                 label: root.strings.open-app;
-                btn-height: 34px;
+                btn-height: 32px;
                 clicked => {
                     root.open-desktop-app();
                     root.dismiss();

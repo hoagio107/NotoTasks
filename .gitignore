@@ -32,7 +32,10 @@ build/
 .gradle/
 local.properties
 *.iml
-apps/mobile/android/.cxx/
+apps/mobile-android/core-rust/src/main/jniLibs/
+apps/mobile-android/app-nototasks/src/main/jniLibs/
+*.jks
+*.keystore
 
 # Rust & Cargo
 target/

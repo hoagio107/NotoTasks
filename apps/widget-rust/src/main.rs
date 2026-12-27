@@ -2,7 +2,9 @@
 
 mod app_state;
 mod bridge;
+mod bridge_quick_add;
 mod error;
+mod quick_add;
 mod slint_ui;
 mod tray;
 

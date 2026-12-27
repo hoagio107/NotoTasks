@@ -1,10 +1,22 @@
+pub mod workspace_ops;
+
+pub use workspace_ops::{
+    MatrixQuadrant, apply_matrix_drop_in_snapshot, classify_matrix_quadrant,
+    create_section_in_snapshot, delete_section_in_snapshot, empty_trash_in_snapshot,
+    move_task_to_section_in_snapshot, purge_task_permanently_in_snapshot,
+    rename_section_in_snapshot, restore_task_from_trash_in_snapshot, sections_for_project,
+    soft_delete_task_in_snapshot, trashed_root_tasks,
+};
+
 use crate::error::{DomainError, DomainResult};
+use crate::filters::task_appears_on_date;
 use crate::models::{
-    Priority, ProjectRecord, ReminderRecord, RepeatConfig, TagRecord, TaskRecord,
+    Priority, ProjectRecord, ReminderMode, ReminderRecord, RepeatConfig, TagRecord, TaskRecord,
     TasksFileSnapshot, TombstonesRecord,
 };
 use crate::recurrence::{
-    local_ms_to_naive_date, naive_date_to_local_midnight_ms, preserve_time_of_day,
+    compute_reminder_timestamp, local_ms_to_naive_date, naive_date_to_local_midnight_ms,
+    preserve_time_of_day,
 };
 use chrono::NaiveDate;
 use std::collections::HashSet;
@@ -16,8 +28,10 @@ pub struct NewTaskInput {
     pub scheduled_date: Option<i64>,
     pub due_date: Option<i64>,
     pub has_time: bool,
+    pub duration: Option<i64>,
     pub priority: Priority,
     pub project_id: Option<String>,
+    pub section_id: Option<String>,
     pub tags: Vec<String>,
     pub repeat_config: Option<RepeatConfig>,
     pub reminders: Option<Vec<ReminderRecord>>,
@@ -30,11 +44,41 @@ pub struct TaskPatch {
     pub scheduled_date: Option<Option<i64>>,
     pub due_date: Option<Option<i64>>,
     pub has_time: Option<bool>,
+    pub duration: Option<Option<i64>>,
     pub priority: Option<Priority>,
     pub project_id: Option<Option<String>>,
+    pub section_id: Option<Option<String>>,
     pub tags: Option<Vec<String>>,
     pub repeat_config: Option<Option<RepeatConfig>>,
     pub reminders: Option<Option<Vec<ReminderRecord>>>,
+}
+
+/// Converts legacy `BlockNote` JSON array descriptions into clean multi-line plain text.
+#[must_use]
+pub fn parse_task_description_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') {
+        return raw.to_string();
+    }
+    let Ok(serde_json::Value::Array(blocks)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    else {
+        return raw.to_string();
+    };
+    blocks
+        .iter()
+        .map(|block| {
+            block
+                .get("content")
+                .and_then(serde_json::Value::as_array)
+                .map_or_else(String::new, |items| {
+                    items
+                        .iter()
+                        .filter_map(|c| c.get("text").and_then(serde_json::Value::as_str))
+                        .collect::<String>()
+                })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn tags_match_ci(a: &str, b: &str) -> bool {
@@ -80,8 +124,10 @@ pub fn create_task_in_snapshot(
         scheduled_date: input.scheduled_date,
         due_date: input.due_date.or(input.scheduled_date),
         has_time: Some(input.has_time),
+        duration: input.duration.filter(|&d| d > 0),
         priority: Some(input.priority),
         project_id: input.project_id,
+        section_id: input.section_id,
         tags,
         repeat_config: input.repeat_config,
         reminders: input.reminders,
@@ -91,6 +137,107 @@ pub fn create_task_in_snapshot(
     snapshot.tasks.push(task);
     snapshot.updated_at = now_ms;
     Ok(id)
+}
+
+enum ProjectCascade {
+    Keep,
+    Set(Option<String>),
+}
+
+fn recalculate_relative_reminders(task: &mut TaskRecord, now_ms: i64) {
+    let Some(anchor_ms) = task.scheduled_date.or(task.due_date) else {
+        return;
+    };
+    let has_time = task.has_time.unwrap_or(false);
+    let Some(reminders) = task.reminders.as_mut() else {
+        return;
+    };
+    for rem in reminders.iter_mut() {
+        let is_relative = rem.reminder_mode == Some(ReminderMode::Relative)
+            || (rem.reminder_mode.is_none() && rem.offset_minutes.is_some());
+        if !is_relative {
+            continue;
+        }
+        let raw_offset = rem.offset_minutes.unwrap_or(0);
+        let signed_offset = if has_time && raw_offset > 0 {
+            -raw_offset
+        } else {
+            raw_offset
+        };
+        let next_time = compute_reminder_timestamp(anchor_ms, signed_offset, has_time);
+        rem.offset_minutes = Some(signed_offset);
+        rem.time = next_time;
+        if next_time > now_ms && rem.status.as_deref() == Some("triggered") {
+            rem.status = None;
+            rem.snoozed_until = None;
+        }
+    }
+}
+
+fn apply_task_patch_fields(
+    task: &mut TaskRecord,
+    patch: TaskPatch,
+    now_ms: i64,
+) -> DomainResult<ProjectCascade> {
+    let mut cascade = ProjectCascade::Keep;
+    let schedule_changed =
+        patch.scheduled_date.is_some() || patch.due_date.is_some() || patch.has_time.is_some();
+    let reminders_explicitly_patched = patch.reminders.is_some();
+    if let Some(title) = patch.title {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Err(DomainError::Validation(
+                "Task title cannot be empty".to_string(),
+            ));
+        }
+        task.title = trimmed.to_string();
+    }
+    if let Some(desc) = patch.description {
+        task.description = desc.filter(|s| !s.trim().is_empty());
+    }
+    if let Some(sched) = patch.scheduled_date {
+        task.scheduled_date = sched;
+    }
+    if let Some(due) = patch.due_date {
+        task.due_date = due;
+    }
+    if let Some(has_time) = patch.has_time {
+        task.has_time = Some(has_time);
+    }
+    if let Some(duration) = patch.duration {
+        task.duration = duration.filter(|&d| d > 0);
+    }
+    if let Some(priority) = patch.priority {
+        task.priority = Some(priority);
+    }
+    if let Some(project_id) = patch.project_id {
+        if task.project_id != project_id {
+            task.section_id = None;
+        }
+        cascade = ProjectCascade::Set(project_id.clone());
+        task.project_id = project_id;
+    }
+    if let Some(section_id) = patch.section_id {
+        task.section_id = section_id;
+    }
+    if let Some(tags) = patch.tags {
+        task.tags = (!tags.is_empty()).then_some(tags);
+    }
+    if let Some(repeat_opt) = patch.repeat_config {
+        if repeat_opt.is_some() && task.series_id.is_none() {
+            task.series_id = Some(task.id.clone());
+        } else if repeat_opt.is_none() && !task.completed {
+            task.series_id = None;
+        }
+        task.repeat_config = repeat_opt;
+    }
+    if let Some(rem) = patch.reminders {
+        task.reminders = rem.filter(|list| !list.is_empty());
+    } else if schedule_changed && !reminders_explicitly_patched {
+        recalculate_relative_reminders(task, now_ms);
+    }
+    task.updated_at = now_ms;
+    Ok(cascade)
 }
 
 /// Applies a partial metadata/content update to an existing task in `snapshot`.
@@ -103,55 +250,12 @@ pub fn update_task_in_snapshot(
     patch: TaskPatch,
     now_ms: i64,
 ) -> DomainResult<()> {
-    let mut cascade_project: Option<Option<String>> = None;
-    {
+    let cascade_project = {
         let task = find_task_mut(snapshot, task_id)?;
-        if let Some(title) = patch.title {
-            let trimmed = title.trim();
-            if trimmed.is_empty() {
-                return Err(DomainError::Validation(
-                    "Task title cannot be empty".to_string(),
-                ));
-            }
-            task.title = trimmed.to_string();
-        }
-        if let Some(desc) = patch.description {
-            task.description = desc.filter(|s| !s.trim().is_empty());
-        }
-        if let Some(sched) = patch.scheduled_date {
-            task.scheduled_date = sched;
-        }
-        if let Some(due) = patch.due_date {
-            task.due_date = due;
-        }
-        if let Some(has_time) = patch.has_time {
-            task.has_time = Some(has_time);
-        }
-        if let Some(priority) = patch.priority {
-            task.priority = Some(priority);
-        }
-        if let Some(project_id) = patch.project_id {
-            cascade_project = Some(project_id.clone());
-            task.project_id = project_id;
-        }
-        if let Some(tags) = patch.tags {
-            task.tags = (!tags.is_empty()).then_some(tags);
-        }
-        if let Some(repeat_opt) = patch.repeat_config {
-            if repeat_opt.is_some() && task.series_id.is_none() {
-                task.series_id = Some(task.id.clone());
-            } else if repeat_opt.is_none() && !task.completed {
-                task.series_id = None;
-            }
-            task.repeat_config = repeat_opt;
-        }
-        if let Some(rem) = patch.reminders {
-            task.reminders = rem.filter(|list| !list.is_empty());
-        }
-        task.updated_at = now_ms;
-    }
+        apply_task_patch_fields(task, patch, now_ms)?
+    };
 
-    if let Some(next_proj) = cascade_project {
+    if let ProjectCascade::Set(next_proj) = cascade_project {
         let mut queue = vec![task_id.to_string()];
         let mut seen = HashSet::new();
         while let Some(parent) = queue.pop() {
@@ -208,6 +312,7 @@ pub fn reschedule_task_to_date(
     };
     task.scheduled_date = Some(next_sched);
     task.due_date = Some(next_due);
+    recalculate_relative_reminders(task, now_ms);
     task.updated_at = now_ms;
     snapshot.updated_at = now_ms;
     Ok(())
@@ -246,7 +351,7 @@ pub fn duplicate_task_in_snapshot(
     let level1: Vec<TaskRecord> = snapshot
         .tasks
         .iter()
-        .filter(|t| t.parent_id.as_deref() == Some(task_id) && !t.is_cancelled())
+        .filter(|t| t.parent_id.as_deref() == Some(task_id) && !t.is_cancelled() && !t.is_trashed())
         .cloned()
         .collect();
     let mut id_remap: Vec<(String, String)> = Vec::with_capacity(level1.len());
@@ -271,7 +376,11 @@ pub fn duplicate_task_in_snapshot(
         let level2: Vec<TaskRecord> = snapshot
             .tasks
             .iter()
-            .filter(|t| t.parent_id.as_deref() == Some(old_parent.as_str()) && !t.is_cancelled())
+            .filter(|t| {
+                t.parent_id.as_deref() == Some(old_parent.as_str())
+                    && !t.is_cancelled()
+                    && !t.is_trashed()
+            })
             .cloned()
             .collect();
         for sub2 in level2 {
@@ -349,10 +458,15 @@ pub fn create_project_in_snapshot(
     }
     let id = uuid::Uuid::new_v4().to_string();
     let order = f64::from(u32::try_from(snapshot.projects.len()).unwrap_or(u32::MAX));
+    let color_trimmed = color_class.trim();
+    let hex_color = color_trimmed
+        .starts_with('#')
+        .then(|| color_trimmed.to_string());
     snapshot.projects.push(ProjectRecord {
         id: id.clone(),
         name: trimmed.to_string(),
-        color_class: color_class.to_string(),
+        color_class: color_trimmed.to_string(),
+        color: hex_color,
         status: Some("active".to_string()),
         created_at: Some(now_ms),
         updated_at: Some(now_ms),
@@ -403,13 +517,26 @@ pub fn delete_project_in_snapshot(
     for task in &mut snapshot.tasks {
         if task.project_id.as_deref() == Some(project_id) {
             task.project_id = None;
+            task.section_id = None;
             task.updated_at = now_ms;
         }
     }
+    let mut removed_section_ids = Vec::new();
+    snapshot.sections.retain(|s| {
+        if s.project_id == project_id {
+            removed_section_ids.push(s.id.clone());
+            false
+        } else {
+            true
+        }
+    });
     let tombstones = snapshot
         .tombstones
         .get_or_insert_with(TombstonesRecord::default);
     tombstones.projects.insert(project_id.to_string(), now_ms);
+    for sid in removed_section_ids {
+        tombstones.sections.insert(sid, now_ms);
+    }
     snapshot.updated_at = now_ms;
     Ok(())
 }
@@ -535,6 +662,7 @@ pub struct DueReminderAlert {
     pub title: String,
     pub project_label: String,
     pub time_label: String,
+    pub is_alarm: bool,
 }
 
 const REMINDER_LOOKBACK_WINDOW_MS: i64 = 86_400_000;
@@ -555,7 +683,11 @@ pub fn mark_due_reminders_triggered(
     let mut any_changed = false;
 
     for task in &mut snapshot.tasks {
-        if task.completed || task.is_cancelled() || task.is_virtual_occurrence() {
+        if task.completed
+            || task.is_cancelled()
+            || task.is_trashed()
+            || task.is_virtual_occurrence()
+        {
             continue;
         }
         let anchor_ms = task.scheduled_date.or(task.due_date);
@@ -579,13 +711,24 @@ pub fn mark_due_reminders_triggered(
             } else if rem.time > 0 {
                 rem.time
             } else if let Some(base_ms) = anchor_ms {
-                let offset_ms = rem.offset_minutes.unwrap_or(0).saturating_mul(60_000);
-                base_ms.saturating_sub(offset_ms)
+                let raw_offset = rem.offset_minutes.unwrap_or(0);
+                let signed_offset = if task.has_time.unwrap_or(false) && raw_offset > 0 {
+                    -raw_offset
+                } else {
+                    raw_offset
+                };
+                let offset_ms = signed_offset.saturating_mul(60_000);
+                base_ms.saturating_add(offset_ms)
             } else {
                 continue;
             };
             if effective_ms >= min_due_ms && effective_ms <= now_ms {
-                rem.status = Some("triggered".to_string());
+                if rem.constant.unwrap_or(false) {
+                    let snooze_ms = rem.snooze_minutes.unwrap_or(5).clamp(1, 1440) * 60_000;
+                    rem.snoozed_until = Some(now_ms.saturating_add(snooze_ms));
+                } else {
+                    rem.status = Some("triggered".to_string());
+                }
                 task_dirty = true;
                 any_changed = true;
                 let (hh, mm) = crate::recurrence::local_hh_mm(effective_ms);
@@ -595,6 +738,7 @@ pub fn mark_due_reminders_triggered(
                     title: task.title.clone(),
                     project_label: project_label.clone(),
                     time_label: format!("{hh:02}:{mm:02}"),
+                    is_alarm: rem.is_alarm.unwrap_or(false),
                 });
             }
         }
@@ -606,4 +750,349 @@ pub fn mark_due_reminders_triggered(
         snapshot.updated_at = now_ms;
     }
     alerts
+}
+
+/// Scans timed tasks with no explicit reminders whose clock time fell due within the recent lookback window.
+#[must_use]
+pub fn collect_due_timed_task_fallbacks<S: std::hash::BuildHasher>(
+    snapshot: &TasksFileSnapshot,
+    now_ms: i64,
+    already_fired_keys: &std::collections::HashSet<String, S>,
+) -> Vec<DueReminderAlert> {
+    const DUE_FALLBACK_WINDOW_MS: i64 = 120_000;
+    let project_names: std::collections::HashMap<String, String> = snapshot
+        .projects
+        .iter()
+        .map(|p| (p.id.clone(), p.name.clone()))
+        .collect();
+    let min_ms = now_ms.saturating_sub(DUE_FALLBACK_WINDOW_MS);
+    let mut alerts = Vec::new();
+    for task in &snapshot.tasks {
+        if task.completed
+            || task.is_cancelled()
+            || task.is_trashed()
+            || task.is_virtual_occurrence()
+            || !task.has_time.unwrap_or(false)
+        {
+            continue;
+        }
+        if task.reminders.as_ref().is_some_and(|r| !r.is_empty()) {
+            continue;
+        }
+        let Some(due_ms) = task.scheduled_date.or(task.due_date) else {
+            continue;
+        };
+        if due_ms < min_ms || due_ms > now_ms {
+            continue;
+        }
+        let dedup_key = format!("due:{}:{due_ms}", task.id);
+        if already_fired_keys.contains(&dedup_key) {
+            continue;
+        }
+        let (hh, mm) = crate::recurrence::local_hh_mm(due_ms);
+        let project_label = task
+            .project_id
+            .as_deref()
+            .and_then(|pid| project_names.get(pid))
+            .cloned()
+            .unwrap_or_else(|| "Inbox".to_string());
+        alerts.push(DueReminderAlert {
+            task_id: task.id.clone(),
+            reminder_id: dedup_key,
+            title: task.title.clone(),
+            project_label,
+            time_label: format!("{hh:02}:{mm:02}"),
+            is_alarm: false,
+        });
+    }
+    alerts
+}
+
+/// Counts `(today_pending, overdue_pending)` root tasks for Daily Digest notifications.
+#[must_use]
+pub fn compute_daily_digest_counts(
+    snapshot: &TasksFileSnapshot,
+    today: chrono::NaiveDate,
+) -> (usize, usize) {
+    let mut today_pending = 0usize;
+    let mut overdue_pending = 0usize;
+    for task in &snapshot.tasks {
+        if task.completed || task.is_cancelled() || task.is_trashed() || task.parent_id.is_some() {
+            continue;
+        }
+        if task_appears_on_date(task, today) {
+            today_pending += 1;
+        } else if let Some(end_ms) = task.due_date.or(task.scheduled_date)
+            && local_ms_to_naive_date(end_ms) < today
+        {
+            overdue_pending += 1;
+        }
+    }
+    (today_pending, overdue_pending)
+}
+
+/// Updates an existing project's name, hex color, and optional icon in `snapshot`.
+///
+/// # Errors
+/// Returns `DomainError::Validation` if the name is empty or project does not exist.
+pub fn update_project_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    project_id: &str,
+    name: &str,
+    color_hex: &str,
+    icon: Option<&str>,
+    now_ms: i64,
+) -> DomainResult<()> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::Validation(
+            "Project name cannot be empty".to_string(),
+        ));
+    }
+    let proj = snapshot
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| DomainError::Validation(format!("Project not found: {project_id}")))?;
+    proj.name = trimmed.to_string();
+    let clean_col = color_hex.trim();
+    if !clean_col.is_empty() {
+        proj.color = Some(clean_col.to_string());
+    }
+    proj.icon = icon
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    proj.updated_at = Some(now_ms);
+    snapshot.updated_at = now_ms;
+    Ok(())
+}
+
+/// Sets or clears a project's planned `start_date` / `end_date` timestamps (clamping `end >= start`).
+///
+/// # Errors
+/// Returns `DomainError::Validation` if the project does not exist.
+pub fn set_project_dates_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    project_id: &str,
+    start_date: Option<i64>,
+    end_date: Option<i64>,
+    now_ms: i64,
+) -> DomainResult<()> {
+    let proj = snapshot
+        .projects
+        .iter_mut()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| DomainError::Validation(format!("Project not found: {project_id}")))?;
+    let (norm_start, norm_end) = match (start_date, end_date) {
+        (Some(s), Some(e)) if e < s => (Some(s), Some(s)),
+        pair => pair,
+    };
+    proj.start_date = norm_start;
+    proj.end_date = norm_end;
+    proj.updated_at = Some(now_ms);
+    snapshot.updated_at = now_ms;
+    Ok(())
+}
+
+/// Returns a task's inclusive local `(start_day, end_day)` date range, normalized so `start <= end`.
+#[must_use]
+pub fn task_date_span(task: &TaskRecord) -> Option<(NaiveDate, NaiveDate)> {
+    let s = task.scheduled_date.map(local_ms_to_naive_date);
+    let d = task.due_date.map(local_ms_to_naive_date);
+    match (s, d) {
+        (Some(a), Some(b)) => Some((a.min(b), a.max(b))),
+        (Some(a), None) => Some((a, a)),
+        (None, Some(b)) => Some((b, b)),
+        (None, None) => None,
+    }
+}
+
+/// Resolves a project's `(start_day, end_day, is_explicit)` timeline span.
+/// Uses explicit `start_date`/`end_date` when configured; otherwise infers from its child tasks.
+#[must_use]
+pub fn project_date_span(
+    project: &ProjectRecord,
+    tasks: &[&TaskRecord],
+) -> Option<(NaiveDate, NaiveDate, bool)> {
+    let s = project.start_date.map(local_ms_to_naive_date);
+    let e = project.end_date.map(local_ms_to_naive_date);
+    match (s, e) {
+        (Some(a), Some(b)) => return Some((a.min(b), a.max(b), true)),
+        (Some(a), None) => {
+            let max_task = tasks
+                .iter()
+                .filter_map(|t| task_date_span(t).map(|(_, end)| end))
+                .max()
+                .unwrap_or(a);
+            return Some((a, max_task.max(a), true));
+        }
+        (None, Some(b)) => {
+            let min_task = tasks
+                .iter()
+                .filter_map(|t| task_date_span(t).map(|(start, _)| start))
+                .min()
+                .unwrap_or(b);
+            return Some((min_task.min(b), b, true));
+        }
+        (None, None) => {}
+    }
+    let mut min_d: Option<NaiveDate> = None;
+    let mut max_d: Option<NaiveDate> = None;
+    for t in tasks {
+        if let Some((ts, te)) = task_date_span(t) {
+            min_d = Some(min_d.map_or(ts, |cur| cur.min(ts)));
+            max_d = Some(max_d.map_or(te, |cur| cur.max(te)));
+        }
+    }
+    min_d.zip(max_d).map(|(a, b)| (a, b, false))
+}
+
+/// Updates `ProjectRecord.order` sequentially based on `ordered_ids`.
+pub fn reorder_projects_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    ordered_ids: &[String],
+    now_ms: i64,
+) {
+    let mut changed = false;
+    for (idx, pid) in ordered_ids.iter().enumerate() {
+        if let Some(proj) = snapshot.projects.iter_mut().find(|p| &p.id == pid) {
+            proj.order = Some(f64::from(u32::try_from(idx).unwrap_or(u32::MAX)));
+            proj.updated_at = Some(now_ms);
+            changed = true;
+        }
+    }
+    if changed {
+        snapshot.updated_at = now_ms;
+    }
+}
+
+/// Updates a global tag color or creates a `TagRecord` with that color if only inline so far.
+///
+/// # Errors
+/// Returns `DomainError::Validation` if `tag_name` is empty.
+pub fn update_tag_color_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    tag_name: &str,
+    color_hex: &str,
+    now_ms: i64,
+) -> DomainResult<()> {
+    let clean = tag_name.trim().trim_start_matches('#');
+    if clean.is_empty() {
+        return Err(DomainError::Validation(
+            "Tag name cannot be empty".to_string(),
+        ));
+    }
+    if let Some(existing) = snapshot
+        .tags
+        .iter_mut()
+        .find(|t| tags_match_ci(&t.name, clean))
+    {
+        existing.color = color_hex.to_string();
+        existing.updated_at = now_ms;
+    } else {
+        snapshot.tags.push(TagRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: clean.to_string(),
+            color: color_hex.to_string(),
+            created_at: now_ms,
+            updated_at: now_ms,
+            ..TagRecord::default()
+        });
+    }
+    snapshot.updated_at = now_ms;
+    Ok(())
+}
+
+/// Renames a subtask inline inside `snapshot`.
+///
+/// # Errors
+/// Returns `DomainError::Validation` on empty title or `DomainError::TaskNotFound`.
+pub fn rename_subtask_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    subtask_id: &str,
+    title: &str,
+    now_ms: i64,
+) -> DomainResult<()> {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return Err(DomainError::Validation(
+            "Subtask title cannot be empty".to_string(),
+        ));
+    }
+    let task = find_task_mut(snapshot, subtask_id)?;
+    task.title = trimmed.to_string();
+    task.updated_at = now_ms;
+    snapshot.updated_at = now_ms;
+    Ok(())
+}
+
+/// Reorders sibling tasks/subtasks by assigning dense fractional `order` values.
+pub fn reorder_tasks_by_ids(snapshot: &mut TasksFileSnapshot, ordered_ids: &[String], now_ms: i64) {
+    let mut changed = false;
+    for (idx, tid) in ordered_ids.iter().enumerate() {
+        if let Some(task) = snapshot.tasks.iter_mut().find(|t| &t.id == tid) {
+            task.order = Some(f64::from(u32::try_from(idx).unwrap_or(u32::MAX)));
+            task.updated_at = now_ms;
+            changed = true;
+        }
+    }
+    if changed {
+        snapshot.updated_at = now_ms;
+    }
+}
+
+/// Finds an existing active project linked to `google_task_list_id` (or matching `name` case-insensitively),
+/// links `google_task_list_id` onto it, or creates a new project when none exists. Returns the project ID.
+///
+/// # Errors
+/// Returns `DomainError::Validation` if `name` is empty.
+pub fn create_or_link_project_for_google_list_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    google_task_list_id: &str,
+    name: &str,
+    now_ms: i64,
+) -> DomainResult<String> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() {
+        return Err(DomainError::Validation(
+            "Project name cannot be empty".to_string(),
+        ));
+    }
+    let clean_list_id = google_task_list_id.trim();
+    if !clean_list_id.is_empty()
+        && let Some(existing) = snapshot.projects.iter_mut().find(|p| {
+            p.status.as_deref() != Some("archived")
+                && p.google_task_list_id.as_deref() == Some(clean_list_id)
+        })
+    {
+        return Ok(existing.id.clone());
+    }
+    let target_lower = trimmed_name.to_lowercase();
+    if let Some(existing) = snapshot.projects.iter_mut().find(|p| {
+        p.status.as_deref() != Some("archived") && p.name.trim().to_lowercase() == target_lower
+    }) {
+        if !clean_list_id.is_empty() {
+            existing.google_task_list_id = Some(clean_list_id.to_string());
+            existing.updated_at = Some(now_ms);
+            snapshot.updated_at = now_ms;
+        }
+        return Ok(existing.id.clone());
+    }
+    let new_id = uuid::Uuid::new_v4().to_string();
+    let order = f64::from(u32::try_from(snapshot.projects.len()).unwrap_or(u32::MAX));
+    snapshot.projects.push(ProjectRecord {
+        id: new_id.clone(),
+        name: trimmed_name.to_string(),
+        color: Some("#3B82F6".to_string()),
+        icon: None,
+        status: Some("active".to_string()),
+        order: Some(order),
+        created_at: Some(now_ms),
+        updated_at: Some(now_ms),
+        google_task_list_id: (!clean_list_id.is_empty()).then(|| clean_list_id.to_string()),
+        ..ProjectRecord::default()
+    });
+    snapshot.updated_at = now_ms;
+    Ok(new_id)
 }

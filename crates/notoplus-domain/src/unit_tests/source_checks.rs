@@ -141,6 +141,7 @@ fn workspace_never_logs_oauth_secrets() {
                 assert!(
                     !trimmed.contains("refresh_token")
                         && !trimmed.contains("access_token")
+                        && !trimmed.contains("pcloud_token")
                         && !trimmed.contains("client_secret"),
                     "Potential OAuth secret logged at {rel}:{}",
                     line_no + 1
@@ -158,18 +159,350 @@ fn workspace_never_logs_oauth_secrets() {
                 "PublicGoogleAccount metadata must never store OAuth tokens"
             );
         }
-        if rel.starts_with("apps/desktop-rust/src/") {
+        if rel.starts_with("apps/tasks-desktop/src/") {
             for forbidden in [
-                "client_secret",
                 "GOCSPX",
                 "apps.googleusercontent.com",
                 "save_client_config",
+                "client_secret",
             ] {
                 assert!(
                     !content.contains(forbidden),
-                    "Desktop frontend {rel} must not contain OAuth credential input/secret symbol `{forbidden}`"
+                    "Desktop frontend {rel} must not contain hardcoded OAuth secret or bypass AuthSessionManager::configure_oauth_client (`{forbidden}`)"
+                );
+            }
+        }
+        assert!(
+            !content.to_lowercase().contains("pcloud_client_secret")
+                && !content.to_lowercase().contains("pcloud_secret"),
+            "pCloud Token Flow must never accept or store any pCloud client_secret ({rel})"
+        );
+    }
+}
+
+fn collect_kt_files(dir: &Path, include_tests: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if matches!(name, "build" | ".gradle" | "uniffi")
+                || (!include_tests && matches!(name, "test" | "androidTest"))
+            {
+                continue;
+            }
+            collect_kt_files(&path, include_tests, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("kt") {
+            out.push(path);
+        }
+    }
+}
+
+fn collect_android_main_kt_sources() -> Vec<(PathBuf, String)> {
+    let root = workspace_root();
+    let android_dir = root.join("apps/mobile-android");
+    if !android_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut files = Vec::new();
+    collect_kt_files(&android_dir, false, &mut files);
+    files
+        .into_iter()
+        .map(|abs| {
+            let rel_norm = abs
+                .strip_prefix(&root)
+                .unwrap_or(&abs)
+                .to_string_lossy()
+                .replace('\\', "/");
+            (abs, rel_norm)
+        })
+        .collect()
+}
+
+#[test]
+fn android_kotlin_sources_never_contain_oauth_secrets() {
+    let root = workspace_root();
+    let android_dir = root.join("apps/mobile-android");
+    if !android_dir.is_dir() {
+        return;
+    }
+    let mut files = Vec::new();
+    collect_kt_files(&android_dir, true, &mut files);
+    for abs in files {
+        let rel = abs
+            .strip_prefix(&root)
+            .unwrap_or(&abs)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        let lower = content.to_lowercase();
+        for forbidden in ["gocspx", "pcloud_client_secret", "pcloud_secret"] {
+            assert!(
+                !lower.contains(forbidden),
+                "Android Kotlin source {rel} must never contain `{forbidden}`"
+            );
+        }
+        for (line_no, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.contains("Log.d(")
+                || trimmed.contains("Log.i(")
+                || trimmed.contains("Log.w(")
+                || trimmed.contains("Log.e(")
+                || trimmed.contains("Log.v(")
+            {
+                let low = trimmed.to_lowercase();
+                for secret_word in [
+                    "accesstoken",
+                    "refreshtoken",
+                    "pcloudtoken",
+                    "clientsecret",
+                    "pastedurl",
+                    "rawurl",
+                ] {
+                    assert!(
+                        !low.contains(secret_word),
+                        "Potential OAuth secret logged at {rel}:{}",
+                        line_no + 1
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn android_kotlin_enforces_file_size_budget() {
+    for (abs, rel) in collect_android_main_kt_sources() {
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        let code_lines = content
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                !t.is_empty() && !t.starts_with("//") && !t.starts_with('*') && !t.starts_with("/*")
+            })
+            .count();
+        assert!(
+            code_lines <= 300,
+            "Android Kotlin source {rel} has {code_lines} code lines (max 300)"
+        );
+    }
+}
+
+#[test]
+fn android_kotlin_forbids_unsafe_patterns() {
+    for (abs, rel) in collect_android_main_kt_sources() {
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") || trimmed.starts_with('*') || trimmed.starts_with("/*") {
+                continue;
+            }
+            for forbidden in ["!!", "GlobalScope", "println(", "System.out", "runBlocking"] {
+                assert!(
+                    !trimmed.contains(forbidden),
+                    "Forbidden Kotlin pattern `{forbidden}` at {rel}:{}",
+                    line_no + 1
                 );
             }
         }
     }
+}
+
+#[test]
+fn android_kotlin_enforces_layer_and_theme_isolation() {
+    for (abs, rel) in collect_android_main_kt_sources() {
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        if rel.starts_with("apps/mobile-android/core-ui/") {
+            for forbidden in [
+                "import uniffi.",
+                "import com.notoplus.core.auth.",
+                "import com.notoplus.feature.",
+                "NotoCoreRuntime",
+            ] {
+                assert!(
+                    !content.contains(forbidden),
+                    ":core-ui must remain pure UI without `{forbidden}` ({rel})"
+                );
+            }
+        }
+        if rel.starts_with("apps/mobile-android/core-auth/") {
+            assert!(
+                !content.contains("import com.notoplus.feature."),
+                ":core-auth must not depend on feature modules ({rel})"
+            );
+        }
+        if rel.starts_with("apps/mobile-android/feature-tasks/") {
+            assert!(
+                !content.contains("import com.notoplus.feature.notes."),
+                ":feature-tasks must stay decoupled from :feature-notes ({rel})"
+            );
+        }
+        if rel
+            != "apps/mobile-android/core-ui/src/main/java/com/notoplus/core/ui/theme/NotoTheme.kt"
+        {
+            for raw_color in [
+                "Color(0x",
+                "Color.White",
+                "Color.Black",
+                "Color.Red",
+                "Color.Blue",
+                "Color.Green",
+                "Color.Gray",
+            ] {
+                assert!(
+                    !content.contains(raw_color),
+                    "Use semantic NotoThemeTokens.colors instead of `{raw_color}` in {rel}"
+                );
+            }
+        }
+    }
+}
+
+fn extract_string_table_keys(path: &Path) -> Vec<String> {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    let mut keys = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some((lhs, rhs)) = trimmed.split_once(" = ") {
+            let key = lhs.trim();
+            if !key.is_empty()
+                && key
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                assert!(
+                    rhs.trim() != "\"\",",
+                    "Empty i18n string for key `{key}` in {}",
+                    path.display()
+                );
+                keys.push(key.to_string());
+            }
+        }
+    }
+    keys
+}
+
+#[test]
+fn android_strings_have_vi_en_parity() {
+    let base = workspace_root()
+        .join("apps/mobile-android/core-ui/src/main/java/com/notoplus/core/ui/i18n");
+    let vi = base.join("NotoStringsVi.kt");
+    let en = base.join("NotoStringsEn.kt");
+    if !vi.is_file() || !en.is_file() {
+        return;
+    }
+    let vi_keys = extract_string_table_keys(&vi);
+    let en_keys = extract_string_table_keys(&en);
+    assert!(
+        !vi_keys.is_empty(),
+        "Expected non-empty NotoStringsVi key table"
+    );
+    assert_eq!(
+        vi_keys, en_keys,
+        "NotoStringsVi.kt and NotoStringsEn.kt must define identical keys in identical order"
+    );
+}
+
+#[test]
+fn android_manifests_enforce_security_invariants() {
+    let root = workspace_root().join("apps/mobile-android");
+    if !root.is_dir() {
+        return;
+    }
+    let app = "app-nototasks";
+    let manifest_path = root.join(app).join("src/main/AndroidManifest.xml");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap_or_default();
+    assert!(
+        !manifest.contains("USE_EXACT_ALARM"),
+        "{app} manifest must not request Play-restricted USE_EXACT_ALARM"
+    );
+    assert!(
+        manifest.contains("data_extraction_rules") && manifest.contains("backup_rules"),
+        "{app} manifest must declare backup_rules and data_extraction_rules"
+    );
+    let extraction = std::fs::read_to_string(
+        root.join(app)
+            .join("src/main/res/xml/data_extraction_rules.xml"),
+    )
+    .unwrap_or_default();
+    let backup = std::fs::read_to_string(root.join(app).join("src/main/res/xml/backup_rules.xml"))
+        .unwrap_or_default();
+    for (kind, xml) in [
+        ("data_extraction_rules.xml", extraction),
+        ("backup_rules.xml", backup),
+    ] {
+        assert!(
+            xml.contains("notoplus_encrypted_secrets_v1.xml")
+                && xml.contains("notoplus_oauth_pending_v1.xml"),
+            "{app} {kind} must exclude encrypted secrets and OAuth pending SharedPreferences"
+        );
+    }
+    let widget_manifest =
+        std::fs::read_to_string(root.join("feature-widget/src/main/AndroidManifest.xml"))
+            .unwrap_or_default();
+    assert!(
+        !widget_manifest.contains("com.notoplus.widget.ACTION_"),
+        "feature-widget manifest must not expose internal widget actions in exported intent-filters"
+    );
+    assert!(
+        !widget_manifest.contains("showWhenLocked=\"true\""),
+        "QuickVoiceActivity must not bypass the Android lock screen"
+    );
+}
+
+#[test]
+fn workspace_forbids_swallowing_tasks_snapshot_load_errors() {
+    let mut violations = Vec::new();
+    for (abs, rel) in collect_active_rust_sources() {
+        if rel.contains("/unit_tests/") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        let lines: Vec<&str> = content.lines().collect();
+        for (idx, line) in lines.iter().enumerate() {
+            if !line.contains("load_tasks_snapshot(") {
+                continue;
+            }
+            let next_line = lines.get(idx + 1).copied().unwrap_or("");
+            if line.contains("unwrap_or_default") || next_line.contains("unwrap_or_default") {
+                violations.push(format!("{rel}:{}", idx + 1));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "Never swallow load_tasks_snapshot errors with unwrap_or_default() (causes silent tasks.json overwrite): {violations:?}"
+    );
+}
+
+#[test]
+fn workspace_has_single_manifest_writer_and_auto_sync_state() {
+    let mut manifest_writers = Vec::new();
+    let mut auto_sync_defs = Vec::new();
+    for (abs, rel) in collect_active_rust_sources() {
+        if rel.contains("/unit_tests/") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        if rel != "crates/notoplus-domain/src/models/config.rs"
+            && content.contains("ActiveWorkspaceManifest {")
+        {
+            manifest_writers.push(rel.clone());
+        }
+        if content.contains("struct AutoSyncRuntimeState") {
+            auto_sync_defs.push(rel);
+        }
+    }
+    assert_eq!(
+        manifest_writers,
+        vec!["crates/notoplus-storage/src/manifest.rs".to_string()],
+        "Expected single ActiveWorkspaceManifest writer in crates/notoplus-storage/src/manifest.rs"
+    );
+    assert_eq!(
+        auto_sync_defs,
+        vec!["crates/notoplus-sync/src/state.rs".to_string()],
+        "Expected single AutoSyncRuntimeState definition in crates/notoplus-sync/src/state.rs"
+    );
 }

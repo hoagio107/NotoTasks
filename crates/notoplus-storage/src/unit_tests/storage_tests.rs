@@ -189,156 +189,6 @@ fn loads_google_tasks_synced_snapshot_with_numeric_timestamps_and_fractional_ord
 }
 
 #[test]
-fn markdown_frontmatter_roundtrip_preserves_unknown_yaml_fields_losslessly() {
-    let raw = "---\nid: note-abc\ntitle: Ghi chú kiến trúc\ncustomPluginMeta:\n  pinned: true\n  weight: 42\ntags:\n  - rust\n  - architecture\n---\n\nNội dung chính liên kết [[Tài liệu đích]] #sprint1";
-    let parsed = crate::parse_markdown_note("fallback", "Arch/note-abc.md", "Arch", raw, 100);
-    assert!(parsed.is_ok());
-    let Ok(mut doc) = parsed else { return };
-    assert_eq!(doc.meta.title, "Ghi chú kiến trúc");
-    assert_eq!(doc.outgoing_links.len(), 1);
-    assert_eq!(doc.outgoing_links[0].target_title, "Tài liệu đích");
-    assert_eq!(doc.inline_tags, vec!["sprint1".to_string()]);
-    assert!(doc.frontmatter_extra.contains_key("customPluginMeta"));
-
-    doc.meta.is_favorite = Some(true);
-    let serialized = crate::serialize_markdown_note(&doc);
-    assert!(serialized.is_ok());
-    let out = serialized.unwrap_or_default();
-    assert!(out.contains("customPluginMeta:"));
-    assert!(out.contains("weight: 42"));
-    assert!(out.contains("isFavorite: true"));
-    assert!(out.contains("[[Tài liệu đích]]"));
-}
-
-#[test]
-fn fts5_search_vietnamese_backlinks_tags_and_incremental_reindex() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-
-    let target = crate::create_markdown_note(
-        &vault,
-        Some("Work"),
-        "Kế hoạch Đồng Bộ Tiếng Việt",
-        "Chi tiết kiến trúc Local-First cho Windows. #sync #core",
-    );
-    assert!(target.is_ok());
-    let Ok(target_doc) = target else { return };
-
-    let linker_body = format!(
-        "Tham khảo [[{}]] và [[{}|{}]] #review",
-        target_doc.meta.title, target_doc.meta.title, target_doc.meta.id
-    );
-    let linker = crate::create_markdown_note(&vault, None, "Nhật ký họp tuần", &linker_body);
-    assert!(linker.is_ok());
-    let Ok(linker_doc) = linker else { return };
-
-    // Also include a legacy BlockNote JSON file to verify cross-format indexing.
-    let legacy_path = vault.join("Workspace").join("note-legacy99.json");
-    let legacy_json = r#"[{"id":"b1","type":"paragraph","content":[{"type":"text","text":"Legacy Vietnamese kiến trúc","styles":{}}]}]"#;
-    assert!(std::fs::write(&legacy_path, legacy_json).is_ok());
-
-    let idx_res = crate::VaultSearchIndex::open_for_vault(&vault);
-    assert!(idx_res.is_ok());
-    let Ok(mut idx) = idx_res else { return };
-
-    let synced_first = idx.sync_vault(&vault).unwrap_or(0);
-    assert_eq!(synced_first, 3);
-    // Running immediately again without changes should do 0 work.
-    assert_eq!(idx.sync_vault(&vault).unwrap_or(99), 0);
-
-    // Accent-insensitive Vietnamese search matches accented note cleanly.
-    let hits = idx.search("ke hoach dong bo", 10).unwrap_or_default();
-    assert!(!hits.is_empty());
-    assert_eq!(hits[0].note_id, target_doc.meta.id);
-
-    let backlinks = idx
-        .incoming_backlinks(&target_doc.meta.id, &target_doc.meta.title)
-        .unwrap_or_default();
-    assert!(!backlinks.is_empty());
-    assert_eq!(backlinks[0].source_note_id, linker_doc.meta.id);
-
-    let tagged = idx.notes_with_tag("sync").unwrap_or_default();
-    assert_eq!(tagged, vec![target_doc.meta.id.clone()]);
-
-    // Trashing linker note triggers incremental removal from active search + backlinks.
-    assert!(crate::set_markdown_note_trashed(&vault, &linker_doc.meta.rel_path, true).is_ok());
-    let resynced = idx.sync_vault(&vault).unwrap_or(0);
-    assert_eq!(resynced, 1);
-    let backlinks_after = idx
-        .incoming_backlinks(&target_doc.meta.id, &target_doc.meta.title)
-        .unwrap_or_default();
-    assert!(backlinks_after.is_empty());
-
-    let summary = crate::summarize_vault(&vault).unwrap_or_default();
-    assert_eq!(summary.total_notes, 2);
-    assert_eq!(summary.trashed_notes, 1);
-    assert_eq!(summary.total_folders, 1);
-}
-
-#[test]
-fn markdown_parser_handles_windows_crlf_and_empty_frontmatter() {
-    let crlf_raw = "---\r\nid: crlf-1\r\ntitle: Windows CRLF Note\r\ncustomFlag: yes-keep\r\n---\r\n\r\nBody line 1\r\nBody line 2";
-    let parsed = crate::parse_markdown_note("fb", "crlf-1.md", "default", crlf_raw, 500);
-    assert!(parsed.is_ok());
-    let Ok(doc) = parsed else { return };
-    assert_eq!(doc.meta.id, "crlf-1");
-    assert_eq!(doc.meta.title, "Windows CRLF Note");
-    assert_eq!(
-        doc.frontmatter_extra
-            .get("customFlag")
-            .and_then(serde_json::Value::as_str),
-        Some("yes-keep")
-    );
-    assert!(doc.body_markdown.starts_with("Body line 1"));
-
-    let empty_fm = "---\r\n---\r\n# Heading Fallback\r\nContent";
-    let parsed_empty = crate::parse_markdown_note("empty-id", "empty.md", "default", empty_fm, 700);
-    assert!(parsed_empty.is_ok());
-    let Ok(empty_doc) = parsed_empty else { return };
-    assert_eq!(empty_doc.meta.title, "Heading Fallback");
-}
-
-#[test]
-fn fts5_reindexes_external_body_edit_with_same_updated_at_and_finds_deep_snippet() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-
-    let filler = "Đoạn mở đầu dài để kiểm tra trích đoạn sâu trong ghi chú. ".repeat(12);
-    let note_path = vault.join("Workspace").join("deep-note.md");
-    let v1 = format!(
-        "---\nid: deep-1\ntitle: Tài liệu dài\nupdatedAt: 1000\n---\n\n{filler}\nTừ khóa cũ nằm cuối tài liệu."
-    );
-    assert!(std::fs::write(&note_path, v1).is_ok());
-
-    let idx_res = crate::VaultSearchIndex::open_for_vault(&vault);
-    assert!(idx_res.is_ok());
-    let Ok(mut idx) = idx_res else { return };
-    assert_eq!(idx.sync_vault(&vault).unwrap_or(0), 1);
-
-    // Edit body externally WITHOUT changing updatedAt in YAML frontmatter.
-    let v2 = format!(
-        "---\nid: deep-1\ntitle: Tài liệu dài\nupdatedAt: 1000\n---\n\n{filler}\nKết luận chiến lược bảo mật mới nằm cuối bài."
-    );
-    assert!(std::fs::write(&note_path, v2).is_ok());
-    assert_eq!(idx.sync_vault(&vault).unwrap_or(0), 1);
-
-    let hits = idx.search("chien luoc bao mat", 5).unwrap_or_default();
-    assert_eq!(hits.len(), 1);
-    assert_eq!(hits[0].note_id, "deep-1");
-    assert!(
-        crate::normalize_search_text(&hits[0].snippet).contains("chien luoc bao mat"),
-        "Expected deep snippet to contain matched phrase, got: {}",
-        hits[0].snippet
-    );
-}
-
-#[test]
 fn tasks_watcher_suppresses_marked_self_write_and_tracks_window() {
     let temp_res = tempfile::tempdir();
     assert!(temp_res.is_ok());
@@ -359,143 +209,6 @@ fn tasks_watcher_suppresses_marked_self_write_and_tracks_window() {
     assert!(crate::atomic_write_bytes(&tasks_path, br#"{"schemaVersion":2}"#).is_ok());
     std::thread::sleep(std::time::Duration::from_millis(320));
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
-}
-
-#[test]
-fn diary_argon2_pin_lock_and_clear() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-
-    assert!(!crate::is_diary_pin_configured(&vault));
-    assert!(crate::verify_diary_pin(&vault, "anything").unwrap_or(false));
-
-    assert!(crate::set_diary_pin(&vault, "2468").is_ok());
-    assert!(crate::is_diary_pin_configured(&vault));
-    let raw_lock = std::fs::read_to_string(vault.join(".localnote").join("diary_lock.json"))
-        .unwrap_or_default();
-    assert!(!raw_lock.contains("2468"));
-    assert!(raw_lock.contains("$argon2id$"));
-
-    assert!(!crate::verify_diary_pin(&vault, "0000").unwrap_or(true));
-    assert!(crate::verify_diary_pin(&vault, "2468").unwrap_or(false));
-    assert!(!crate::clear_diary_pin(&vault, "9999").unwrap_or(true));
-    assert!(crate::clear_diary_pin(&vault, "2468").unwrap_or(false));
-    assert!(!crate::is_diary_pin_configured(&vault));
-}
-
-#[test]
-fn diary_markdown_and_legacy_json_roundtrip() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-
-    let entry = notoplus_domain::models::DiaryEntry {
-        id: "d-2026-12-06".to_string(),
-        title: "Ngày làm việc tập trung".to_string(),
-        emotion: "happy".to_string(),
-        weather: Some("cloudy".to_string()),
-        location: Some(serde_json::json!({ "name": "Hồ Chí Minh" })),
-        tags: vec!["dev".to_string()],
-        created_at: 2_000,
-        updated_at: 2_100,
-        body_markdown: "# Tóm tắt\n\nHoàn thành Phase 4 Storage.".to_string(),
-        extra: std::collections::BTreeMap::new(),
-    };
-    assert!(crate::save_diary_entry_atomic(&vault, &entry).is_ok());
-
-    let legacy_json = r#"{"id":"d-legacy","title":"Nhật ký cũ","createdAt":1000,"updatedAt":1000,"bodyMarkdown":"Dữ liệu JSON legacy"}"#;
-    assert!(std::fs::write(vault.join("diary").join("d-legacy.json"), legacy_json).is_ok());
-
-    let entries = crate::list_diary_entries(&vault).unwrap_or_default();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].id, "d-2026-12-06");
-    assert_eq!(entries[1].id, "d-legacy");
-    assert_eq!(entries[0].emotion, "happy");
-}
-
-#[test]
-fn notes_folders_move_favorite_templates_and_permanent_delete() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-
-    assert!(crate::create_workspace_folder(&vault, None, "Projects").is_ok());
-    let tpl = crate::save_markdown_template(
-        &vault,
-        "Weekly Review",
-        "## Wins\n- Item\n\n## Next\n- Plan",
-    );
-    assert!(tpl.is_ok());
-    let templates = crate::list_templates(&vault).unwrap_or_default();
-    assert_eq!(templates.len(), 1);
-    assert_eq!(templates[0].meta.title, "Weekly Review");
-
-    let created =
-        crate::create_note_from_template(&vault, None, "Tuần 49", &templates[0].body_markdown);
-    assert!(created.is_ok());
-    let Ok(note) = created else { return };
-
-    let moved_rel = crate::move_workspace_entry(&vault, &note.meta.rel_path, Some("Projects"))
-        .unwrap_or_default();
-    assert!(moved_rel.starts_with("Projects/"));
-
-    let fav = crate::toggle_markdown_note_favorite(&vault, &moved_rel);
-    assert!(fav.is_ok());
-    assert_eq!(fav.ok().and_then(|d| d.meta.is_favorite), Some(true));
-
-    let updated = crate::update_markdown_note_content(
-        &vault,
-        &moved_rel,
-        "Tuần 49 (Đã cập nhật)",
-        "# Updated\n\nBody text",
-    );
-    assert!(updated.is_ok());
-    assert_eq!(
-        crate::read_note_document(&vault, &moved_rel)
-            .ok()
-            .map(|d| d.meta.title),
-        Some("Tuần 49 (Đã cập nhật)".to_string())
-    );
-
-    assert!(crate::delete_markdown_note_permanently(&vault, &moved_rel).is_ok());
-    assert!(crate::read_note_document(&vault, &moved_rel).is_err());
-}
-
-#[test]
-fn move_workspace_entry_handles_noop_and_rejects_overwrite() {
-    let temp_res = tempfile::tempdir();
-    assert!(temp_res.is_ok());
-    let Ok(temp) = temp_res else { return };
-    let vault = temp.path().join("Vault");
-    assert!(crate::ensure_vault_structure(&vault).is_ok());
-    assert!(crate::create_workspace_folder(&vault, None, "Projects").is_ok());
-
-    let root_dup = vault.join("Workspace").join("duplicate.md");
-    let proj_dup = vault
-        .join("Workspace")
-        .join("Projects")
-        .join("duplicate.md");
-    assert!(std::fs::write(&root_dup, "# Root copy").is_ok());
-    assert!(std::fs::write(&proj_dup, "# Existing target").is_ok());
-
-    assert_eq!(
-        crate::move_workspace_entry(&vault, "Projects/duplicate.md", Some("Projects"))
-            .unwrap_or_default(),
-        "Projects/duplicate.md"
-    );
-    assert!(crate::move_workspace_entry(&vault, "duplicate.md", Some("Projects")).is_err());
-    assert!(
-        std::fs::read_to_string(&proj_dup)
-            .unwrap_or_default()
-            .contains("Existing target")
-    );
 }
 
 #[test]
@@ -581,4 +294,427 @@ fn cross_platform_android_v2_schema_roundtrips_tombstones_lunar_and_extra() {
     assert!(roundtrip.contains("\"mobileAlarmUuid\": \"alarm-uuid-123\""));
     assert!(roundtrip.contains("gt:list-home:old-remote-1"));
     assert!(roundtrip.contains("\"calendarType\": \"lunar\""));
+}
+
+#[test]
+fn desktop_prefs_roundtrip_preserves_tabs_notifications_and_window_bounds() {
+    use crate::{load_desktop_prefs, save_desktop_prefs};
+    use notoplus_domain::models::{
+        DateFormatMode, DesktopPrefs, LocaleMode, NotificationKind, NotificationSoundKind,
+        PersistedTabItem, PersistedTabKind, PersistedWindowBounds, PersistedWorkspaceTabs,
+        StoredNotification, ThemeMode,
+    };
+
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let prefs_path = tmp.path().join("desktop_prefs.json");
+    let mut prefs = DesktopPrefs {
+        theme_mode: ThemeMode::System,
+        locale: LocaleMode::En,
+        date_format: DateFormatMode::Mdy,
+        sidebar_collapsed: true,
+        auto_sync_enabled: true,
+        window_bounds: Some(PersistedWindowBounds {
+            x: 100.0,
+            y: 80.0,
+            width: 1360.0,
+            height: 820.0,
+            is_maximized: false,
+        }),
+        last_daily_digest_date: Some("2026-12-08".to_string()),
+        ..DesktopPrefs::default()
+    };
+    prefs.notifications.dnd_enabled = true;
+    prefs.notifications.sound_kind = NotificationSoundKind::Subtle;
+    prefs.task_view_prefs.sort_by = notoplus_domain::models::TaskSortOption::PriorityDesc;
+    prefs.task_view_prefs.filter_overdue = true;
+    prefs.task_view_prefs.show_lunar_calendar = false;
+    prefs.notification_history.push(StoredNotification {
+        id: "n-1".to_string(),
+        task_id: Some("task-1".to_string()),
+        title: "Review PR".to_string(),
+        detail: "Inbox • 10:00".to_string(),
+        created_at_ms: 1_796_400_000_000,
+        unread: true,
+        kind: NotificationKind::TaskReminder,
+    });
+    prefs.workspace_tabs.insert(
+        "ws-1".to_string(),
+        PersistedWorkspaceTabs {
+            tabs: vec![PersistedTabItem {
+                id: "tab-1".to_string(),
+                kind: PersistedTabKind::Section {
+                    section: "tasks".to_string(),
+                },
+                is_pinned: true,
+                group_id: None,
+                closed_at_ms: None,
+            }],
+            active_tab_id: "tab-1".to_string(),
+            ..PersistedWorkspaceTabs::default()
+        },
+    );
+
+    assert!(save_desktop_prefs(&prefs_path, &prefs).is_ok());
+    let Ok(loaded) = load_desktop_prefs(&prefs_path) else {
+        return;
+    };
+    assert_eq!(loaded.theme_mode, ThemeMode::System);
+    assert_eq!(loaded.locale, LocaleMode::En);
+    assert_eq!(loaded.date_format, DateFormatMode::Mdy);
+    assert!(loaded.sidebar_collapsed);
+    assert!(loaded.notifications.dnd_enabled);
+    assert_eq!(
+        loaded.notifications.sound_kind,
+        NotificationSoundKind::Subtle
+    );
+    assert_eq!(loaded.notification_history.len(), 1);
+    assert_eq!(
+        loaded.workspace_tabs.get("ws-1").map(|w| w.tabs.len()),
+        Some(1)
+    );
+    assert_eq!(
+        loaded.task_view_prefs.sort_by,
+        notoplus_domain::models::TaskSortOption::PriorityDesc
+    );
+    assert!(loaded.task_view_prefs.filter_overdue);
+    assert!(!loaded.task_view_prefs.show_lunar_calendar);
+}
+
+#[test]
+fn save_desktop_prefs_merged_locked_preserves_concurrent_external_focus_sessions_and_local_deletes()
+{
+    use crate::persistence::{
+        load_desktop_prefs, save_desktop_prefs, save_desktop_prefs_merged_locked,
+        update_desktop_prefs_locked,
+    };
+    use notoplus_domain::models::{DesktopPrefs, FocusSessionRecord, LocaleMode, ThemeMode};
+    use std::collections::HashSet;
+
+    let temp_res = tempfile::tempdir();
+    assert!(temp_res.is_ok());
+    let Ok(temp) = temp_res else { return };
+    let prefs_path = temp.path().join("tasks_desktop_prefs.json");
+
+    let mk = |id: &str, start: i64| FocusSessionRecord {
+        id: id.to_string(),
+        task_id: Some("t-1".to_string()),
+        label: id.to_string(),
+        started_at_ms: start,
+        ended_at_ms: start + 1_500_000,
+        duration_minutes: 25,
+        is_stopwatch: false,
+    };
+
+    // Initial state on disk known by Desktop
+    let initial = DesktopPrefs {
+        theme_mode: ThemeMode::Dark,
+        locale: LocaleMode::Vi,
+        focus_sessions: vec![mk("s-keep", 100_000), mk("s-del", 200_000)],
+        ..DesktopPrefs::default()
+    };
+    assert!(save_desktop_prefs(&prefs_path, &initial).is_ok());
+    let known_ids: HashSet<String> = initial
+        .focus_sessions
+        .iter()
+        .map(|s| s.id.clone())
+        .collect();
+
+    // Smooth concurrently appends "s-smooth" before Desktop's watcher fires (<250ms window)
+    let ext_res = update_desktop_prefs_locked(&prefs_path, |disk| {
+        disk.focus_sessions.push(mk("s-smooth", 250_000));
+    });
+    assert!(ext_res.is_ok());
+
+    // Desktop deletes "s-del", adds "s-desktop", changes theme/locale, and saves with merge lock
+    let desktop_local = DesktopPrefs {
+        theme_mode: ThemeMode::Light,
+        locale: LocaleMode::En,
+        focus_sessions: vec![mk("s-keep", 100_000), mk("s-desktop", 300_000)],
+        ..DesktopPrefs::default()
+    };
+    let saved_res = save_desktop_prefs_merged_locked(&prefs_path, &desktop_local, &known_ids);
+    assert!(saved_res.is_ok());
+
+    let loaded = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    let ids: Vec<&str> = loaded
+        .focus_sessions
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["s-keep", "s-smooth", "s-desktop"]);
+    assert_eq!(loaded.theme_mode, ThemeMode::Light);
+    assert_eq!(loaded.locale, LocaleMode::En);
+}
+
+#[test]
+fn update_desktop_prefs_locked_serializes_concurrent_writers_without_lost_updates() {
+    use crate::persistence::{load_desktop_prefs, update_desktop_prefs_locked};
+    use notoplus_domain::models::FocusSessionRecord;
+    use std::sync::Arc;
+
+    let temp_res = tempfile::tempdir();
+    assert!(temp_res.is_ok());
+    let Ok(temp) = temp_res else { return };
+    let prefs_path = Arc::new(temp.path().join("tasks_desktop_prefs.json"));
+
+    let mut handles = Vec::new();
+    for worker in 0..4_u32 {
+        let path = Arc::clone(&prefs_path);
+        handles.push(std::thread::spawn(move || {
+            for idx in 0..5_u32 {
+                let id = format!("w{worker}-s{idx}");
+                let start = i64::from(worker * 100 + idx) * 60_000;
+                let res = update_desktop_prefs_locked(&path, |prefs| {
+                    prefs.focus_sessions.push(FocusSessionRecord {
+                        id,
+                        task_id: None,
+                        label: "Concurrent".to_string(),
+                        started_at_ms: start,
+                        ended_at_ms: start + 1_500_000,
+                        duration_minutes: 25,
+                        is_stopwatch: false,
+                    });
+                });
+                assert!(res.is_ok(), "locked prefs update failed: {res:?}");
+            }
+        }));
+    }
+    for h in handles {
+        assert!(h.join().is_ok());
+    }
+
+    let final_prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    assert_eq!(final_prefs.focus_sessions.len(), 20);
+}
+
+#[test]
+fn save_desktop_prefs_three_way_locked_preserves_disjoint_scalar_and_focus_changes() {
+    use crate::persistence::{
+        load_desktop_prefs, save_desktop_prefs, save_desktop_prefs_three_way_locked,
+        update_desktop_prefs_locked,
+    };
+    use notoplus_domain::models::{
+        AccentPreset, DesktopPrefs, FocusSessionRecord, LocaleMode, ThemeMode,
+    };
+
+    let temp_res = tempfile::tempdir();
+    assert!(temp_res.is_ok());
+    let Ok(temp) = temp_res else { return };
+    let prefs_path = temp.path().join("tasks_desktop_prefs.json");
+
+    let mk = |id: &str, start: i64| FocusSessionRecord {
+        id: id.to_string(),
+        task_id: Some("t-1".to_string()),
+        label: id.to_string(),
+        started_at_ms: start,
+        ended_at_ms: start + 1_500_000,
+        duration_minutes: 25,
+        is_stopwatch: false,
+    };
+
+    // Baseline shared by both processes
+    let base = DesktopPrefs {
+        theme_mode: ThemeMode::Dark,
+        accent_color: AccentPreset::Blue,
+        locale: LocaleMode::Vi,
+        ui_zoom: 1.0,
+        focus_sessions: vec![
+            mk("s-keep", 100_000),
+            mk("s-ext-del", 150_000),
+            mk("s-local-del", 200_000),
+        ],
+        ..DesktopPrefs::default()
+    };
+    assert!(save_desktop_prefs(&prefs_path, &base).is_ok());
+
+    // Process B concurrently modifies locale + ui_zoom, deletes s-ext-del, adds s-smooth
+    let ext = update_desktop_prefs_locked(&prefs_path, |disk| {
+        disk.locale = LocaleMode::En;
+        disk.ui_zoom = 1.25;
+        disk.focus_sessions.retain(|s| s.id != "s-ext-del");
+        disk.focus_sessions.push(mk("s-smooth", 250_000));
+    });
+    assert!(ext.is_ok());
+
+    // Process A (Desktop) only changed theme_mode + accent_color, deleted s-local-del, added s-desktop
+    let mut local = base.clone();
+    local.theme_mode = ThemeMode::Light;
+    local.accent_color = AccentPreset::Green;
+    local.focus_sessions.retain(|s| s.id != "s-local-del");
+    local.focus_sessions.push(mk("s-desktop", 300_000));
+
+    let saved = save_desktop_prefs_three_way_locked(&prefs_path, &base, &local);
+    assert!(saved.is_ok());
+
+    let loaded = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    // Both disjoint scalar changes survived!
+    assert_eq!(loaded.theme_mode, ThemeMode::Light);
+    assert_eq!(loaded.accent_color, AccentPreset::Green);
+    assert_eq!(loaded.locale, LocaleMode::En);
+    assert!((loaded.ui_zoom - 1.25).abs() < 0.001);
+    // Both additions and both deletions survived!
+    let ids: Vec<&str> = loaded
+        .focus_sessions
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["s-keep", "s-smooth", "s-desktop"]);
+}
+
+#[test]
+fn lww_register_prevents_delayed_stale_writer_from_clobbering_newer_same_field_edit() {
+    use crate::persistence::{
+        load_desktop_prefs, save_desktop_prefs, save_desktop_prefs_three_way_locked_at,
+        stamp_changed_desktop_prefs_fields,
+    };
+    use notoplus_domain::models::{DesktopPrefs, ThemeMode};
+
+    let temp_res = tempfile::tempdir();
+    assert!(temp_res.is_ok());
+    let Ok(temp) = temp_res else { return };
+    let prefs_path = temp.path().join("tasks_desktop_prefs.json");
+
+    let base = DesktopPrefs {
+        theme_mode: ThemeMode::Dark,
+        ui_zoom: 1.0,
+        ..DesktopPrefs::default()
+    };
+    assert!(save_desktop_prefs(&prefs_path, &base).is_ok());
+
+    // Process A edits theme_mode=System & ui_zoom=1.1 at t=1500, but its async save is delayed.
+    let mut proc_a = base.clone();
+    proc_a.theme_mode = ThemeMode::System;
+    proc_a.ui_zoom = 1.1;
+    stamp_changed_desktop_prefs_fields(&base, &mut proc_a, 1_500);
+
+    // Process B edits theme_mode=Light & ui_zoom=1.4 later at t=2000 and acquires lock first.
+    let mut proc_b = base.clone();
+    proc_b.theme_mode = ThemeMode::Light;
+    proc_b.ui_zoom = 1.4;
+    stamp_changed_desktop_prefs_fields(&base, &mut proc_b, 2_000);
+    assert!(save_desktop_prefs_three_way_locked_at(&prefs_path, &base, &proc_b, 2_000).is_ok());
+
+    // Process A finally acquires lock later (t=2050) with its stale t=1500 edits -> MUST NOT clobber!
+    assert!(save_desktop_prefs_three_way_locked_at(&prefs_path, &base, &proc_a, 2_050).is_ok());
+
+    let loaded = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    assert_eq!(loaded.theme_mode, ThemeMode::Light);
+    assert!((loaded.ui_zoom - 1.4).abs() < 0.001);
+}
+
+#[test]
+fn lww_register_same_millisecond_same_field_conflict_is_commutative() {
+    use crate::persistence::{
+        merge_desktop_prefs_three_way_at, stamp_changed_desktop_prefs_fields,
+    };
+    use notoplus_domain::models::{DesktopPrefs, LocaleMode, ThemeMode};
+
+    let base = DesktopPrefs {
+        theme_mode: ThemeMode::Dark,
+        locale: LocaleMode::Vi,
+        ui_zoom: 1.0,
+        ..DesktopPrefs::default()
+    };
+
+    let mut proc_a = base.clone();
+    proc_a.theme_mode = ThemeMode::Light;
+    proc_a.ui_zoom = 1.2;
+    stamp_changed_desktop_prefs_fields(&base, &mut proc_a, 5_000);
+
+    let mut proc_b = base.clone();
+    proc_b.theme_mode = ThemeMode::System;
+    proc_b.ui_zoom = 1.5;
+    stamp_changed_desktop_prefs_fields(&base, &mut proc_b, 5_000);
+
+    // Order 1: A arrives first, then B merges onto A
+    let mut ab = base.clone();
+    merge_desktop_prefs_three_way_at(&mut ab, &base, &proc_a, 5_000);
+    merge_desktop_prefs_three_way_at(&mut ab, &base, &proc_b, 5_000);
+
+    // Order 2: B arrives first, then A merges onto B
+    let mut ba = base.clone();
+    merge_desktop_prefs_three_way_at(&mut ba, &base, &proc_b, 5_000);
+    merge_desktop_prefs_three_way_at(&mut ba, &base, &proc_a, 5_000);
+
+    // Both delivery orders MUST converge to the exact same values!
+    assert_eq!(ab.theme_mode, ba.theme_mode);
+    assert!((ab.ui_zoom - ba.ui_zoom).abs() < f32::EPSILON);
+    assert_eq!(ab.field_updated_at, ba.field_updated_at);
+}
+
+#[test]
+fn hlc_preserves_causality_under_60s_cross_device_clock_skew_and_deserializes_legacy_ms() {
+    use crate::persistence::{
+        merge_desktop_prefs_three_way_hlc, resolve_local_hlc_node_id,
+        stamp_changed_desktop_prefs_fields_hlc,
+    };
+    use notoplus_domain::models::{DesktopPrefs, HlcStamp, ThemeMode};
+
+    // 1. Legacy plain-integer fieldUpdatedAt JSON deserializes cleanly to HlcStamp.
+    let legacy: DesktopPrefs = serde_json::from_str(
+        r#"{"themeMode":"dark","fieldUpdatedAt":{"themeMode":1700000000000}}"#,
+    )
+    .unwrap_or_default();
+    assert_eq!(
+        legacy.field_updated_at.get("themeMode"),
+        Some(&HlcStamp {
+            wall_ms: 1_700_000_000_000,
+            logical: 0,
+            node_id: String::new(),
+        })
+    );
+
+    // 2. Device B has its system clock +60s ahead (t=60_000) and switches theme to Light.
+    let initial = DesktopPrefs {
+        theme_mode: ThemeMode::System,
+        ..DesktopPrefs::default()
+    };
+    let mut dev_b = initial.clone();
+    dev_b.theme_mode = ThemeMode::Light;
+    stamp_changed_desktop_prefs_fields_hlc(&initial, &mut dev_b, 60_000, "dev-B");
+    assert_eq!(
+        dev_b.field_updated_at.get("themeMode"),
+        Some(&HlcStamp {
+            wall_ms: 60_000,
+            logical: 0,
+            node_id: "dev-B".to_string(),
+        })
+    );
+
+    // 3. Device A (clock 60s behind at t=5_000) syncs dev_b, then causally edits theme to Dark.
+    let dev_a_base = dev_b.clone();
+    let mut dev_a = dev_a_base.clone();
+    dev_a.theme_mode = ThemeMode::Dark;
+    stamp_changed_desktop_prefs_fields_hlc(&dev_a_base, &mut dev_a, 5_000, "dev-A");
+    assert_eq!(
+        dev_a.field_updated_at.get("themeMode"),
+        Some(&HlcStamp {
+            wall_ms: 60_000,
+            logical: 1,
+            node_id: "dev-A".to_string(),
+        })
+    );
+
+    // 4. Merging Device A's causally newer edit onto Device B's state MUST win despite -55s skew!
+    let mut converged = dev_b.clone();
+    merge_desktop_prefs_three_way_hlc(&mut converged, &initial, &dev_a, 5_000, "dev-A");
+    assert_eq!(converged.theme_mode, ThemeMode::Dark);
+
+    // 5. Reverse delivery order converges identically.
+    let mut reverse = dev_a.clone();
+    merge_desktop_prefs_three_way_hlc(&mut reverse, &initial, &dev_b, 60_000, "dev-B");
+    assert_eq!(reverse.theme_mode, ThemeMode::Dark);
+    assert_eq!(converged.field_updated_at, reverse.field_updated_at);
+
+    // 6. Local node ID is stable across calls in the same directory.
+    let temp_res = tempfile::tempdir();
+    assert!(temp_res.is_ok());
+    let Ok(temp) = temp_res else { return };
+    let prefs_path = temp.path().join("tasks_desktop_prefs.json");
+    let id1 = resolve_local_hlc_node_id(&prefs_path);
+    let id2 = resolve_local_hlc_node_id(&prefs_path);
+    assert_ne!(id1, "");
+    assert_eq!(id1, id2);
 }

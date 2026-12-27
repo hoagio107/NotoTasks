@@ -48,7 +48,7 @@ fn slint_ui_uses_vector_icons_without_raw_emoji() {
     let ui_dir = manifest_dir().join("ui");
     let mut slint_files = Vec::new();
     collect_files(&ui_dir, "slint", &mut slint_files);
-    assert!(!slint_files.is_empty());
+    assert_ne!(slint_files.len(), 0);
 
     let forbidden = ['📌', '⚙', '📥', '⚠', '🔔', '⚑', '◷', '☑', '↻', '◢'];
     for file in slint_files {

@@ -1,10 +1,14 @@
 use crate::error::WidgetResult;
-use chrono::{Days, Local, NaiveDate, NaiveTime, TimeZone};
+use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use notoplus_domain::DomainError;
 use notoplus_domain::dedup::sanitize_and_deduplicate_tasks;
+use notoplus_domain::habits_ops::{
+    increment_habit_log_in_snapshot, toggle_habit_checkin_in_snapshot,
+    toggle_habit_skip_in_snapshot,
+};
 use notoplus_domain::models::{
     LocaleMode, Priority, ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit, TaskRecord,
-    TasksFileSnapshot, ThemeMode, WidgetConfig, WidgetViewMode,
+    TasksFileSnapshot, ThemeMode, WidgetConfig,
 };
 use notoplus_domain::recurrence::{
     compute_reminder_timestamp, delete_task_with_cascade, local_hh_mm, local_ms_to_naive_date,
@@ -12,23 +16,6 @@ use notoplus_domain::recurrence::{
 };
 use notoplus_storage::ResolvedWorkspace;
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuickDatePreset {
-    Today,
-    Tomorrow,
-    Inbox,
-}
-
-impl QuickDatePreset {
-    pub(crate) const fn from_index(idx: i32) -> Self {
-        match idx {
-            1 => Self::Tomorrow,
-            2 => Self::Inbox,
-            _ => Self::Today,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReminderPreset {
@@ -122,6 +109,7 @@ pub(crate) struct AppState {
     pub(crate) is_completed_expanded: bool,
     pub(crate) active_detail_id: Option<String>,
     pub(crate) show_delete_confirm: bool,
+    pub(crate) corrupt_load_guard: bool,
 }
 
 impl AppState {
@@ -138,6 +126,7 @@ impl AppState {
             is_completed_expanded: false,
             active_detail_id: None,
             show_delete_confirm: false,
+            corrupt_load_guard: false,
         }
     }
 
@@ -152,6 +141,7 @@ impl AppState {
     pub(crate) fn apply_external_snapshot(&mut self, mut next: TasksFileSnapshot) {
         sanitize_and_deduplicate_tasks(&mut next);
         self.snapshot = next;
+        self.corrupt_load_guard = false;
         if let Some(detail_id) = &self.active_detail_id
             && !self.snapshot.tasks.iter().any(|t| &t.id == detail_id)
         {
@@ -160,72 +150,47 @@ impl AppState {
         }
     }
 
-    pub(crate) fn apply_manifest_preferences(
-        &mut self,
-        manifest_theme: Option<ThemeMode>,
-        manifest_locale: Option<LocaleMode>,
-    ) {
-        if let Some(theme) = manifest_theme {
-            self.config.theme = theme;
-        }
+    pub(crate) fn apply_manifest_preferences(&mut self, manifest_locale: Option<LocaleMode>) {
         if let Some(locale) = manifest_locale {
             self.config.locale = locale;
         }
     }
 
-    pub(crate) fn add_quick_task(
-        &mut self,
-        title: &str,
-        date_preset: QuickDatePreset,
-        priority: Priority,
-        project_id: Option<String>,
-        now_ms: i64,
-    ) -> bool {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let today = Local::now().date_naive();
-        let target_date = match date_preset {
-            QuickDatePreset::Today => {
-                if self.config.view_mode == WidgetViewMode::Timeline {
-                    Some(self.selected_date)
-                } else {
-                    Some(today)
-                }
-            }
-            QuickDatePreset::Tomorrow => Some(today + Days::new(1)),
-            QuickDatePreset::Inbox => None,
-        };
-        let due_date = target_date.map(naive_date_to_local_midnight_ms);
-        let effective_project = project_id.or_else(|| {
-            if self.config.view_mode == WidgetViewMode::Project {
-                self.config.selected_project_id.clone()
-            } else {
-                None
-            }
-        });
-
-        let task = TaskRecord {
-            id: uuid::Uuid::new_v4().to_string(),
-            title: trimmed.to_string(),
-            created_at: now_ms,
-            updated_at: now_ms,
-            due_date,
-            scheduled_date: due_date,
-            has_time: Some(false),
-            project_id: effective_project,
-            priority: Some(priority),
-            ..TaskRecord::default()
-        };
-        self.snapshot.tasks.push(task);
-        self.snapshot.updated_at = now_ms;
-        true
-    }
-
     pub(crate) fn toggle_task(&mut self, task_id: &str, now_ms: i64) -> WidgetResult<()> {
         let _completed = toggle_task_completion(&mut self.snapshot, task_id, now_ms)?;
         sanitize_and_deduplicate_tasks(&mut self.snapshot);
+        Ok(())
+    }
+
+    pub(crate) fn toggle_habit(&mut self, habit_id: &str, now_ms: i64) -> WidgetResult<()> {
+        toggle_habit_checkin_in_snapshot(&mut self.snapshot, habit_id, self.selected_date, now_ms)?;
+        Ok(())
+    }
+
+    pub(crate) fn increment_habit(
+        &mut self,
+        habit_id: &str,
+        delta: i32,
+        now_ms: i64,
+    ) -> WidgetResult<()> {
+        increment_habit_log_in_snapshot(
+            &mut self.snapshot,
+            habit_id,
+            self.selected_date,
+            delta,
+            now_ms,
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn skip_habit(&mut self, habit_id: &str, now_ms: i64) -> WidgetResult<()> {
+        toggle_habit_skip_in_snapshot(
+            &mut self.snapshot,
+            habit_id,
+            self.selected_date,
+            None,
+            now_ms,
+        )?;
         Ok(())
     }
 
@@ -360,6 +325,11 @@ fn apply_detail_reminder(
         existing.reminders = None;
         return;
     };
+    let prev_is_alarm = existing
+        .reminders
+        .as_ref()
+        .and_then(|list| list.first())
+        .and_then(|rem| rem.is_alarm);
     let base_due =
         new_due_ms.unwrap_or_else(|| naive_date_to_local_midnight_ms(Local::now().date_naive()));
     let rem_time = compute_reminder_timestamp(base_due, offset, has_time);
@@ -374,7 +344,7 @@ fn apply_detail_reminder(
         reminder_mode: Some(ReminderMode::Relative),
         offset_minutes: Some(offset),
         constant: Some(false),
-        is_alarm: Some(false),
+        is_alarm: prev_is_alarm.or(Some(false)),
         snooze_minutes: None,
         snoozed_until: None,
         ringtone_path: None,

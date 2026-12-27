@@ -8,13 +8,20 @@ mod unit_tests;
 #[cfg(target_os = "windows")]
 mod win32;
 #[cfg(target_os = "windows")]
+mod win32_audio;
+#[cfg(target_os = "windows")]
 mod win32_creds;
+#[cfg(target_os = "windows")]
+mod win32_daemon;
 
 pub use credentials::{CredentialStore, OsCredentialStore};
 pub use dialogs::{pick_attachment_file, pick_export_save_file, pick_vault_folder};
 pub use error::{PlatformError, PlatformResult};
 pub use notifications::{
-    TaskToastPayload, build_toast_xml, escape_xml_text, send_local_task_toast,
+    TaskToastPayload, ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
+    build_toast_xml_with_audio, build_toast_xml_with_options, escape_xml_text,
+    send_local_task_toast, send_local_task_toast_with_alarm, send_local_task_toast_with_audio,
+    send_local_task_toast_with_options,
 };
 use std::path::{Component, Path, PathBuf};
 
@@ -33,6 +40,12 @@ pub struct WindowBounds {
 }
 
 pub const WIDGET_WINDOW_TITLE: &str = "NotoPlus Widget";
+pub const DESKTOP_WINDOW_TITLE: &str = "NotoPlus";
+pub const TASKS_WINDOW_TITLE: &str = "NotoTasks";
+pub const WIDGET_STARTUP_VALUE_NAME: &str = "NotoPlusWidget";
+pub const DESKTOP_STARTUP_VALUE_NAME: &str = "NotoPlusDesktop";
+pub const TASKS_STARTUP_VALUE_NAME: &str = "NotoTasksDesktop";
+pub const REMINDER_DAEMON_STARTUP_VALUE_NAME: &str = "NotoTasksReminderDaemon";
 
 /// Spawns a named background thread so OS diagnostics and crash dumps identify worker roles.
 ///
@@ -59,10 +72,158 @@ pub fn acquire_single_instance(quick_add: bool) -> SingleInstanceState {
 }
 
 #[must_use]
+pub fn acquire_desktop_single_instance() -> SingleInstanceState {
+    #[cfg(target_os = "windows")]
+    {
+        win32::acquire_desktop_single_instance()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SingleInstanceState::Primary
+    }
+}
+
+#[must_use]
+pub fn acquire_tasks_single_instance() -> SingleInstanceState {
+    #[cfg(target_os = "windows")]
+    {
+        win32::acquire_tasks_single_instance()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SingleInstanceState::Primary
+    }
+}
+
+#[must_use]
+pub fn acquire_reminder_daemon_single_instance() -> SingleInstanceState {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::acquire_reminder_daemon_single_instance()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        SingleInstanceState::Primary
+    }
+}
+
+#[must_use]
+pub fn is_tasks_app_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::is_tasks_app_running()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[must_use]
+pub fn is_reminder_daemon_running() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::is_reminder_daemon_running()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+pub fn reset_reminder_daemon_stop_signal() {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::reset_reminder_daemon_stop_signal();
+    }
+}
+
+#[must_use]
+pub fn wait_reminder_daemon_stop(timeout_ms: u32) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::wait_reminder_daemon_stop(timeout_ms)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms)));
+        false
+    }
+}
+
+pub fn signal_stop_reminder_daemon() {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::signal_stop_reminder_daemon();
+    }
+}
+
+/// Launches the headless `NotoTasks` background reminder & alarm daemon if not already running.
+///
+/// # Errors
+/// Returns `PlatformError` if the sibling daemon binary cannot be found or spawned.
+pub fn launch_reminder_daemon(workspace_hint: Option<&Path>) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::launch_reminder_daemon(workspace_hint)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = workspace_hint;
+        Ok(())
+    }
+}
+
+#[must_use]
+pub fn is_reminder_daemon_startup_enabled() -> bool {
+    is_app_startup_enabled(REMINDER_DAEMON_STARTUP_VALUE_NAME)
+}
+
+/// Registers or removes the headless `NotoTasks` reminder daemon in OS startup entries.
+///
+/// # Errors
+/// Returns `PlatformError` if the daemon binary cannot be located or updating startup registry fails.
+pub fn set_reminder_daemon_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_daemon::write_reminder_daemon_startup_enabled(enabled)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
+}
+
+#[must_use]
 pub fn find_widget_window_handle() -> Option<isize> {
     #[cfg(target_os = "windows")]
     {
         win32::find_own_window_by_title(WIDGET_WINDOW_TITLE)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+#[must_use]
+pub fn find_desktop_window_handle() -> Option<isize> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::find_own_window_by_title(DESKTOP_WINDOW_TITLE)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+#[must_use]
+pub fn find_tasks_window_handle() -> Option<isize> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::find_own_window_by_title(TASKS_WINDOW_TITLE)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -155,6 +316,17 @@ pub fn hide_window(hwnd: isize) {
     }
 }
 
+pub fn toggle_maximize_window(hwnd: isize) {
+    #[cfg(target_os = "windows")]
+    {
+        win32::toggle_maximize(hwnd);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = hwnd;
+    }
+}
+
 #[must_use]
 pub fn is_window_visible(hwnd: isize) -> bool {
     #[cfg(target_os = "windows")]
@@ -182,28 +354,84 @@ pub fn system_prefers_dark() -> bool {
 
 #[must_use]
 pub fn is_startup_enabled() -> bool {
+    is_app_startup_enabled(WIDGET_STARTUP_VALUE_NAME)
+}
+
+#[must_use]
+pub fn is_app_startup_enabled(value_name: &str) -> bool {
     #[cfg(target_os = "windows")]
     {
-        win32::query_startup_enabled()
+        win32::query_app_startup_enabled(value_name)
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = value_name;
         false
     }
 }
 
-/// Enables or disables launch-on-startup in the current OS user session.
+#[must_use]
+pub fn is_desktop_startup_enabled() -> bool {
+    is_app_startup_enabled(DESKTOP_STARTUP_VALUE_NAME)
+}
+
+#[must_use]
+pub fn is_tasks_startup_enabled() -> bool {
+    is_app_startup_enabled(TASKS_STARTUP_VALUE_NAME)
+}
+
+/// Enables or disables launch-on-startup in the current OS user session for the widget app.
 ///
 /// # Errors
 /// Returns `PlatformError` if reading the executable path or updating the registry key fails.
 pub fn set_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    set_app_startup_enabled(WIDGET_STARTUP_VALUE_NAME, enabled)
+}
+
+/// Enables or disables launch-on-startup in the current OS user session for a named registry value.
+///
+/// # Errors
+/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
+pub fn set_app_startup_enabled(value_name: &str, enabled: bool) -> PlatformResult<()> {
     #[cfg(target_os = "windows")]
     {
-        win32::write_startup_enabled(enabled)
+        win32::write_app_startup_enabled(value_name, enabled)
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = enabled;
+        let _ = (value_name, enabled);
+        Ok(())
+    }
+}
+
+/// Enables or disables launch-on-startup in the current OS user session for the desktop app.
+///
+/// # Errors
+/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
+pub fn set_desktop_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    set_app_startup_enabled(DESKTOP_STARTUP_VALUE_NAME, enabled)
+}
+
+/// Enables or disables launch-on-startup in the current OS user session for the standalone `NotoTasks` desktop app.
+///
+/// # Errors
+/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
+pub fn set_tasks_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    set_app_startup_enabled(TASKS_STARTUP_VALUE_NAME, enabled)
+}
+
+/// Launches or brings to foreground the standalone `NotoTasks` desktop binary (falling back to `notoplus-desktop.exe`).
+///
+/// # Errors
+/// Returns `PlatformError` if no sibling tasks executable can be located or spawned.
+pub fn launch_tasks_app(workspace_hint: Option<&Path>) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::launch_tasks_exe(workspace_hint)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = workspace_hint;
         Ok(())
     }
 }
@@ -229,13 +457,51 @@ pub fn launch_desktop_app(workspace_hint: Option<&Path>) -> PlatformResult<()> {
 /// # Errors
 /// Returns `PlatformError` if no sibling widget executable can be located or spawned.
 pub fn launch_widget_app() -> PlatformResult<()> {
+    launch_widget_with_mode(false)
+}
+
+/// Launches the sibling `NotoPlus` desktop widget executable, optionally in `--quick-add` mode.
+///
+/// # Errors
+/// Returns `PlatformError` if no sibling widget executable can be located or spawned.
+pub fn launch_widget_with_mode(quick_add: bool) -> PlatformResult<()> {
     #[cfg(target_os = "windows")]
     {
-        win32::launch_widget_exe()
+        win32::launch_widget_exe(quick_add)
     }
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = quick_add;
         Ok(())
+    }
+}
+
+/// Opens an existing local directory in the OS file explorer (Windows Explorer).
+///
+/// # Errors
+/// Returns `PlatformError` if `dir` does not exist or launching Explorer fails.
+pub fn open_folder_in_explorer(dir: &Path) -> PlatformResult<()> {
+    if !dir.is_dir() {
+        return Err(PlatformError::Operation {
+            operation: "open_folder_in_explorer",
+            detail: format!("Directory does not exist: {}", dir.display()),
+        });
+    }
+    let canon = dir.canonicalize().map_err(|source| PlatformError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
+    #[cfg(target_os = "windows")]
+    {
+        win32_creds::shell_open_path(&canon)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = canon;
+        Err(PlatformError::Operation {
+            operation: "open_folder_in_explorer",
+            detail: "Opening folders in Explorer is only implemented on Windows".to_string(),
+        })
     }
 }
 
@@ -339,6 +605,55 @@ pub fn open_vault_attachment(vault_dir: &Path, rel_path: &str) -> PlatformResult
     }
 }
 
+/// Plays a gentle asynchronous task completion chime using an in-memory PCM waveform.
+pub fn play_completion_chime(mode: ToastAudioMode) {
+    #[cfg(target_os = "windows")]
+    {
+        win32_audio::play_completion_chime(mode);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = mode;
+    }
+}
+
+/// Spawns a detached, hidden PowerShell script on Windows (used for self-update swap-and-relaunch).
+///
+/// # Errors
+/// Returns `PlatformError::Io` if spawning `powershell.exe` fails or `PlatformError::Operation` on non-Windows.
+pub fn spawn_hidden_powershell_script(script_path: &Path) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
+            .arg(script_path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|source| PlatformError::Io {
+                path: script_path.display().to_string(),
+                source,
+            })?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = script_path;
+        Err(PlatformError::Operation {
+            operation: "spawn_hidden_powershell_script",
+            detail: "Hidden PowerShell launcher is only supported on Windows".to_string(),
+        })
+    }
+}
+
 /// Validates and opens an HTTP/HTTPS URL in the user's default web browser.
 ///
 /// # Errors
@@ -370,17 +685,29 @@ pub fn open_external_url(url: &str) -> PlatformResult<()> {
 /// # Errors
 /// Returns `PlatformError::Operation` when no local application data directory variable is available.
 pub fn resolve_desktop_app_data_root() -> PlatformResult<PathBuf> {
+    resolve_named_app_data_root("NotoPlus")
+}
+
+/// Resolves `%LOCALAPPDATA%\NotoTasks` (or XDG/HOME fallback) for standalone `NotoTasks` Desktop metadata.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` when no local application data directory variable is available.
+pub fn resolve_tasks_app_data_root() -> PlatformResult<PathBuf> {
+    resolve_named_app_data_root("NotoTasks")
+}
+
+fn resolve_named_app_data_root(app_folder: &str) -> PlatformResult<PathBuf> {
     if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(dir).join("NotoPlus"));
+        return Ok(PathBuf::from(dir).join(app_folder));
     }
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(dir).join("NotoPlus"));
+        return Ok(PathBuf::from(dir).join(app_folder));
     }
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Ok(PathBuf::from(home).join(".local/share/NotoPlus"));
+        return Ok(PathBuf::from(home).join(".local/share").join(app_folder));
     }
     Err(PlatformError::Operation {
-        operation: "resolve_desktop_app_data_root",
+        operation: "resolve_named_app_data_root",
         detail: "LOCALAPPDATA/XDG_DATA_HOME/HOME environment variables are all unset".to_string(),
     })
 }

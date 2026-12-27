@@ -5,14 +5,28 @@ use crate::filters::{
 use crate::i18n::WidgetStrings;
 use crate::lunar::format_lunar_badge;
 use crate::models::{Priority, TaskRecord, TasksFileSnapshot};
-use crate::recurrence::local_ms_to_naive_date;
-use chrono::{Datelike, Days, NaiveDate, Weekday};
-use std::collections::HashMap;
+use crate::recurrence::{
+    get_occurrences_between, is_recurring_series_ended, local_ms_to_naive_date,
+};
+use chrono::{Datelike, Days, Local, NaiveDate, Weekday};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default)]
 pub struct RecurringOverview {
     pub active: Vec<TaskRecord>,
     pub ended: Vec<TaskRecord>,
+}
+
+/// Full parent-to-child occurrence snapshot for a recurring series.
+#[derive(Debug, Clone)]
+pub struct RecurringSeriesSnapshot {
+    pub series_id: String,
+    /// Concrete spawned occurrences sharing this series, sorted newest date first.
+    pub concrete_occurrences: Vec<TaskRecord>,
+    /// Upcoming virtual dates after the current head occurrence.
+    pub upcoming_dates: Vec<NaiveDate>,
+    pub completed_count: usize,
+    pub total_spawned_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -92,17 +106,19 @@ pub struct TaskStatisticsSummary {
 /// Splits non-cancelled root recurring tasks into active vs ended series.
 #[must_use]
 pub fn partition_recurring_tasks(snapshot: &TasksFileSnapshot) -> RecurringOverview {
+    let today = Local::now().date_naive();
     let mut overview = RecurringOverview::default();
     for task in &snapshot.tasks {
         if task.parent_id.is_some()
             || task.is_cancelled()
+            || task.is_trashed()
             || task.is_virtual_occurrence()
             || task.repeat_config.is_none()
             || task.next_occurrence_id.is_some()
         {
             continue;
         }
-        if task.completed {
+        if task.completed || is_recurring_series_ended(task, today) {
             overview.ended.push(task.clone());
         } else {
             overview.active.push(task.clone());
@@ -118,6 +134,86 @@ pub fn partition_recurring_tasks(snapshot: &TasksFileSnapshot) -> RecurringOverv
         .ended
         .sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     overview
+}
+
+/// Collects all concrete spawned occurrences belonging to `head_task`'s recurring series
+/// along with up to `max_upcoming` future virtual dates for the series tree UI.
+#[must_use]
+pub fn collect_recurring_series_snapshot(
+    snapshot: &TasksFileSnapshot,
+    head_task: &TaskRecord,
+    today: NaiveDate,
+    max_upcoming: usize,
+) -> RecurringSeriesSnapshot {
+    let series_id = head_task
+        .series_id
+        .as_deref()
+        .unwrap_or(head_task.id.as_str())
+        .to_string();
+
+    let mut concrete_occurrences: Vec<TaskRecord> = snapshot
+        .tasks
+        .iter()
+        .filter(|t| {
+            t.parent_id.is_none()
+                && !t.is_trashed()
+                && !t.is_virtual_occurrence()
+                && (t.id == head_task.id
+                    || t.id == series_id
+                    || t.series_id.as_deref() == Some(series_id.as_str()))
+        })
+        .cloned()
+        .collect();
+
+    concrete_occurrences.sort_by(|a, b| {
+        let a_ts = a.due_date.or(a.scheduled_date).unwrap_or(a.created_at);
+        let b_ts = b.due_date.or(b.scheduled_date).unwrap_or(b.created_at);
+        b_ts.cmp(&a_ts)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+    });
+
+    let completed_count = concrete_occurrences
+        .iter()
+        .filter(|t| t.completed && !t.is_cancelled())
+        .count();
+    let total_spawned_count = concrete_occurrences.len();
+
+    let concrete_dates: HashSet<NaiveDate> = concrete_occurrences
+        .iter()
+        .filter_map(|t| t.due_date.or(t.scheduled_date).map(local_ms_to_naive_date))
+        .collect();
+
+    let mut upcoming_dates = Vec::new();
+    if max_upcoming > 0
+        && !head_task.completed
+        && !head_task.is_cancelled()
+        && head_task.next_occurrence_id.is_none()
+        && let (Some(cfg), Some(anchor_ms)) = (
+            head_task.repeat_config.as_ref(),
+            head_task.due_date.or(head_task.scheduled_date),
+        )
+    {
+        let anchor_date = local_ms_to_naive_date(anchor_ms);
+        let search_start = today.max(anchor_date);
+        let search_end = search_start + Days::new(400);
+        for d in get_occurrences_between(cfg, anchor_ms, search_start, search_end) {
+            if d <= anchor_date || concrete_dates.contains(&d) {
+                continue;
+            }
+            upcoming_dates.push(d);
+            if upcoming_dates.len() >= max_upcoming {
+                break;
+            }
+        }
+    }
+
+    RecurringSeriesSnapshot {
+        series_id,
+        concrete_occurrences,
+        upcoming_dates,
+        completed_count,
+        total_spawned_count,
+    }
 }
 
 /// Aggregates global tags and inline task tags with live counts, filtering, and sorting.
@@ -144,7 +240,7 @@ pub fn collect_tag_summaries(
         );
     }
     for task in &snapshot.tasks {
-        if task.is_cancelled() {
+        if task.is_cancelled() || task.is_trashed() {
             continue;
         }
         if let Some(tags) = &task.tags {
@@ -201,6 +297,7 @@ pub fn build_kanban_columns(
         .filter(|t| {
             t.parent_id.is_none()
                 && !t.is_cancelled()
+                && !t.is_trashed()
                 && t.project_id.as_deref() == Some(project_id)
                 && (show_completed || !t.completed)
                 && (q.is_empty() || t.title.to_lowercase().contains(&q))
@@ -274,7 +371,7 @@ pub fn build_month_grid(
     let root_tasks: Vec<&TaskRecord> = snapshot
         .tasks
         .iter()
-        .filter(|t| t.parent_id.is_none() && !t.is_cancelled())
+        .filter(|t| t.parent_id.is_none() && !t.is_cancelled() && !t.is_trashed())
         .collect();
     let virtual_map = collect_virtual_recurring_matches(&root_tasks, grid_start, grid_end, today);
 
@@ -394,7 +491,12 @@ pub fn compute_task_statistics(
     let root_tasks: Vec<&TaskRecord> = snapshot
         .tasks
         .iter()
-        .filter(|t| t.parent_id.is_none() && !t.is_cancelled() && !t.is_virtual_occurrence())
+        .filter(|t| {
+            t.parent_id.is_none()
+                && !t.is_cancelled()
+                && !t.is_trashed()
+                && !t.is_virtual_occurrence()
+        })
         .collect();
 
     let total_tasks = root_tasks.len();

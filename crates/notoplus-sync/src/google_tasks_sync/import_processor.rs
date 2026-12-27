@@ -1,4 +1,4 @@
-use crate::google_tasks_client::GoogleTaskResource;
+use crate::google_tasks_client::{GoogleTaskMutationPayload, GoogleTaskResource};
 use crate::google_tasks_mapper::{
     build_task_semantic_fingerprint, find_matching_unlinked_local_task,
     format_local_date_to_google_due, map_remote_fields_to_local_task, normalize_remote_due_key,
@@ -8,7 +8,10 @@ use crate::google_tasks_sync::GoogleTaskLinkEntry;
 use crate::google_tasks_sync::list_processor::ReconcileMappingContext;
 use crate::google_tasks_sync::push_processor::resolve_target_project_id;
 use notoplus_domain::dedup::build_deterministic_google_task_local_id;
-use notoplus_domain::models::TaskRecord;
+use notoplus_domain::models::{ProjectRecord, TaskRecord};
+use notoplus_domain::nlp_parser::{
+    GoogleTaskEnrichOptions, KnownProjectRef, enrich_imported_google_task,
+};
 use std::collections::{HashMap, HashSet};
 
 const COMPLETED_TWIN_SKEW_MS: i64 = 60_000;
@@ -250,21 +253,101 @@ async fn process_single_unlinked_remote(
         has_time: Some(has_time),
         project_id: state.target_project_id.clone(),
         google_task_id: Some(remote.id.clone()),
-        google_task_list_id: Some(list_id),
+        google_task_list_id: Some(list_id.clone()),
         google_remote_updated_at: Some(serde_json::json!(remote_updated_ms)),
         google_etag: remote.etag.clone(),
         ..TaskRecord::default()
+    };
+    let (created, effective_remote_updated_ms) = if !is_completed && !remote.title.trim().is_empty()
+    {
+        enrich_and_patch_imported_task(ctx, &list_id, remote, created, remote_updated_ms).await
+    } else {
+        (created, remote_updated_ms)
     };
     register_imported_task(
         ctx,
         created,
         remote,
-        remote_updated_ms,
+        effective_remote_updated_ms,
         state.remote_winner_pairs,
     );
     state.seen_remote_keys.insert(remote_key);
     ctx.stats.pulled_created += 1;
     Ok(true)
+}
+
+async fn enrich_and_patch_imported_task(
+    ctx: &mut ReconcileMappingContext<'_>,
+    list_id: &str,
+    remote: &GoogleTaskResource,
+    mut created: TaskRecord,
+    remote_updated_ms: i64,
+) -> (TaskRecord, i64) {
+    let known_projects: Vec<KnownProjectRef> = ctx
+        .projects
+        .iter()
+        .filter(|p| p.status.as_deref() != Some("archived"))
+        .map(|p| KnownProjectRef {
+            id: p.id.clone(),
+            name: p.name.clone(),
+        })
+        .collect();
+    let enrich_res = enrich_imported_google_task(
+        &created,
+        &GoogleTaskEnrichOptions {
+            default_snooze_minutes: Some(5),
+            known_projects,
+            now_ms: Some(ctx.now_ms),
+        },
+    );
+    if !enrich_res.was_enriched {
+        return (created, remote_updated_ms);
+    }
+    created = enrich_res.task;
+    created.updated_at = ctx.now_ms.max(remote_updated_ms);
+    if let Some(new_proj_name) = enrich_res.new_project_name {
+        let target_lower = new_proj_name.trim().to_lowercase();
+        let pid = if let Some(existing) = ctx.projects.iter().find(|p| {
+            p.status.as_deref() != Some("archived") && p.name.trim().to_lowercase() == target_lower
+        }) {
+            existing.id.clone()
+        } else {
+            let new_id = uuid::Uuid::new_v4().to_string();
+            let order = f64::from(u32::try_from(ctx.projects.len()).unwrap_or(u32::MAX));
+            ctx.projects.push(ProjectRecord {
+                id: new_id.clone(),
+                name: new_proj_name,
+                color: Some("#3B82F6".to_string()),
+                status: Some("active".to_string()),
+                order: Some(order),
+                created_at: Some(ctx.now_ms),
+                updated_at: Some(ctx.now_ms),
+                ..ProjectRecord::default()
+            });
+            new_id
+        };
+        created.project_id = Some(pid);
+    }
+    let mut effective_remote_updated_ms = remote_updated_ms;
+    if created.title != remote.title
+        && let Ok(patched) = ctx
+            .api_client
+            .patch_task(
+                list_id,
+                &remote.id,
+                &GoogleTaskMutationPayload {
+                    title: Some(created.title.clone()),
+                    ..GoogleTaskMutationPayload::default()
+                },
+            )
+            .await
+    {
+        effective_remote_updated_ms = parse_rfc3339_ms(patched.updated.as_deref(), ctx.now_ms);
+        created.google_remote_updated_at = Some(serde_json::json!(effective_remote_updated_ms));
+        created.google_etag = patched.etag;
+        ctx.stats.pushed_updated += 1;
+    }
+    (created, effective_remote_updated_ms)
 }
 
 pub(super) async fn import_unlinked_remote_tasks(

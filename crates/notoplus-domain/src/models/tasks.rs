@@ -1,3 +1,5 @@
+use crate::models::config::FocusSessionRecord;
+use crate::models::habits::{HabitLogRecord, HabitRecord};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
@@ -212,6 +214,10 @@ pub struct TaskRecord {
     pub completed_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cancelled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub created_at: i64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -265,6 +271,11 @@ impl TaskRecord {
     }
 
     #[must_use]
+    pub const fn is_trashed(&self) -> bool {
+        self.deleted_at.is_some()
+    }
+
+    #[must_use]
     pub fn is_virtual_occurrence(&self) -> bool {
         self.extra
             .get("isVirtualOccurrence")
@@ -288,6 +299,10 @@ pub struct ProjectRecord {
     pub emoji: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_date: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_date: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -317,6 +332,24 @@ pub struct TagRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ProjectSectionRecord {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapsed: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<i64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TombstonesRecord {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tasks: HashMap<String, i64>,
@@ -324,6 +357,30 @@ pub struct TombstonesRecord {
     pub projects: HashMap<String, i64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: HashMap<String, i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub sections: HashMap<String, i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub habits: HashMap<String, i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub habit_logs: HashMap<String, i64>,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub focus_sessions: HashMap<String, i64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -339,6 +396,30 @@ pub struct TasksFileSnapshot {
     pub projects: Vec<ProjectRecord>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tags: Vec<TagRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub sections: Vec<ProjectSectionRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub habits: Vec<HabitRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub habit_logs: Vec<HabitLogRecord>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub focus_sessions: Vec<FocusSessionRecord>,
     #[serde(default)]
     pub tombstones: Option<TombstonesRecord>,
     #[serde(default, deserialize_with = "deserialize_null_default")]

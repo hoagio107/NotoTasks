@@ -5,16 +5,18 @@ pub mod google_tasks_mapper;
 pub mod google_tasks_sync;
 mod http_retry;
 pub mod manual_sync;
+pub mod pcloud_client;
+pub mod pcloud_tasks_sync;
 pub mod reconciler;
 pub mod state;
-pub mod vault_sync;
+pub mod updater;
 
 #[cfg(test)]
 mod unit_tests;
 
 pub use drive_client::{
-    AccessTokenSource, DRIVE_DATA_FILE_NAME, DRIVE_VAULT_MANIFEST_NAME, DriveClient,
-    DriveEndpoints, DriveFileMeta, DriveVaultManifest, DriveVaultNoteManifestEntry,
+    AccessTokenSource, AuthTokenSourceAdapter, DRIVE_DATA_FILE_NAME, DRIVE_VAULT_MANIFEST_NAME,
+    DriveClient, DriveEndpoints, DriveFileMeta, DriveVaultManifest, DriveVaultNoteManifestEntry,
 };
 pub use error::{SyncError, SyncResult};
 pub use google_tasks_client::{
@@ -28,9 +30,19 @@ pub use google_tasks_sync::{
     save_google_tasks_sync_config, sync_google_tasks_two_way,
 };
 pub use manual_sync::{
-    AuthTokenSourceAdapter, ManualSyncEndpoints, ManualSyncParams, run_manual_sync_async,
-    run_manual_sync_with_clients,
+    ManualSyncEndpoints, ManualSyncParams, run_manual_sync_async, run_manual_sync_with_clients,
 };
+pub use pcloud_client::{PCloudClient, PCloudEntry};
+pub use pcloud_tasks_sync::sync_tasks_via_pcloud_and_gtasks;
 pub use reconciler::{DriveReconcileResult, TOMBSTONE_TTL_MS, reconcile_tasks_sync_data};
-pub use state::{DirtyTracker, SyncFlightGuard, SyncReport, SyncSingleFlight};
-pub use vault_sync::{VaultSyncOutcome, sha256_hex, sync_vault_markdown_files};
+pub use state::{
+    AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_SYNC_GTASKS_POLL_MS,
+    AutoSyncRuntimeState, DirtyTracker, SyncFlightGuard, SyncReport, SyncSingleFlight,
+};
+pub use updater::{
+    AUTO_UPDATE_CHECK_COOLDOWN_MS, DEFAULT_UPDATE_REPO, ReleaseAssetKind, ReleaseInfo, SemVer,
+    StagedUpdate, UpdateCheckOutcome, UpdateError, check_latest_github_release_async,
+    check_latest_github_release_blocking, compute_sha256_hex, download_and_stage_update_async,
+    download_and_stage_update_blocking, is_nsis_installed, is_trusted_github_url,
+    launch_staged_update, parse_github_release_json, parse_sha256sums, validate_github_repo,
+};

@@ -1,0 +1,20 @@
+[package]
+name = "notoplus-reminder-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless lightweight background reminder and alarm daemon for NotoTasks"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { workspace = true }
+env_logger = { workspace = true }
+log = { workspace = true }
+notoplus-domain = { path = "../../crates/notoplus-domain" }
+notoplus-platform = { path = "../../crates/notoplus-platform" }
+notoplus-storage = { path = "../../crates/notoplus-storage" }
+
+[dev-dependencies]
+tempfile = { workspace = true }

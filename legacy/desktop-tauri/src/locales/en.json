@@ -1,9 +1,0 @@
-{
-  "tabGroup": {
-    "placeholder": "Name this group",
-    "newTab": "New tab in group",
-    "close": "Close group",
-    "ungroup": "Ungroup",
-    "delete": "Delete group & close tabs"
-  }
-}

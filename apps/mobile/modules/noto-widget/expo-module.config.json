@@ -1,7 +1,0 @@
-{
-  "platforms": ["apple", "android", "web"],
-  "android": {
-    "modules": ["expo.modules.notowidget.NotoWidgetModule"]
-  }
-}
-

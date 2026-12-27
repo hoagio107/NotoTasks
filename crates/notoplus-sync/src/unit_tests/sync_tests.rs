@@ -377,6 +377,7 @@ async fn google_tasks_sync_handles_lookback_dedup_move_and_tombstone() -> TestRe
 
     let res = sync_google_tasks_two_way(GoogleTasksSyncInput {
         tasks,
+        projects: Vec::new(),
         tombstones: None,
         config: cfg,
         api_client: &api,
@@ -527,6 +528,7 @@ async fn remote_deleted_google_task_records_both_uuid_and_gt_tombstone() -> Test
 
     let res = sync_google_tasks_two_way(GoogleTasksSyncInput {
         tasks: vec![local_linked],
+        projects: Vec::new(),
         tombstones: None,
         config: cfg,
         api_client: &api,
@@ -540,4 +542,262 @@ async fn remote_deleted_google_task_records_both_uuid_and_gt_tombstone() -> Test
     assert!(res.tombstones.tasks.contains_key("uuid-local-99"));
     assert!(res.tombstones.tasks.contains_key("gt:list-a:gt-del-1"));
     Ok(())
+}
+
+#[tokio::test]
+async fn google_tasks_import_enriches_voice_title_creates_project_and_patches_remote() -> TestResult
+{
+    let now_ms = 1_765_000_000_000_i64;
+    let api = FakeGoogleTasksApi::default();
+    {
+        let mut g = api.state.lock();
+        g.tasks_by_list.insert(
+            "list-voice".to_string(),
+            vec![GoogleTaskResource {
+                id: "gt-voice-1".to_string(),
+                title: "Họp khách hàng lúc 8 giờ sáng vào dự án Khách hàng VIP và bật báo thức"
+                    .to_string(),
+                status: "needsAction".to_string(),
+                due: Some("2026-11-15T00:00:00.000Z".to_string()),
+                updated: Some("2026-11-14T10:00:00.000Z".to_string()),
+                ..GoogleTaskResource::default()
+            }],
+        );
+    }
+
+    let cfg = GoogleTasksSyncConfig {
+        is_enabled: true,
+        last_synced_at: None,
+        mappings: vec![GoogleTaskListMapping {
+            google_task_list_id: "list-voice".to_string(),
+            google_task_list_title: "My Tasks".to_string(),
+            is_enabled: true,
+            target_type: GoogleTaskTargetType::Inbox,
+            project_id: None,
+            last_synced_at: None,
+        }],
+        links: HashMap::new(),
+    };
+
+    let res = sync_google_tasks_two_way(GoogleTasksSyncInput {
+        tasks: Vec::new(),
+        projects: Vec::new(),
+        tombstones: None,
+        config: cfg,
+        api_client: &api,
+        now_ms,
+        completed_lookback_ms: None,
+        force_full_sync: true,
+    })
+    .await?;
+
+    assert_eq!(res.tasks.len(), 1);
+    assert_eq!(res.tasks[0].title, "Họp khách hàng");
+    assert_eq!(res.tasks[0].has_time, Some(true));
+    assert_eq!(res.projects.len(), 1);
+    assert_eq!(res.projects[0].name, "Khách hàng VIP");
+    assert_eq!(
+        res.tasks[0].project_id.as_deref(),
+        Some(res.projects[0].id.as_str())
+    );
+    let reminders = res.tasks[0].reminders.as_deref().unwrap_or(&[]);
+    assert_eq!(reminders.len(), 1);
+    assert_eq!(reminders[0].is_alarm, Some(true));
+
+    // Verify cleaned title was patched back to remote Google Tasks API
+    let remote_title = api
+        .state
+        .lock()
+        .tasks_by_list
+        .get("list-voice")
+        .and_then(|v| v.first())
+        .map(|t| t.title.clone());
+    assert_eq!(remote_title.as_deref(), Some("Họp khách hàng"));
+    Ok(())
+}
+
+#[test]
+fn reconciler_merges_project_sections_and_respects_section_tombstones() {
+    use notoplus_domain::models::ProjectSectionRecord;
+
+    let now_ms = 1_765_000_000_000_i64;
+    let sec_keep_local = ProjectSectionRecord {
+        id: "sec-1".to_string(),
+        project_id: "p-1".to_string(),
+        name: "Local Updated".to_string(),
+        order: Some(0.0),
+        created_at: Some(1_000),
+        updated_at: Some(now_ms - 100),
+        ..ProjectSectionRecord::default()
+    };
+    let sec_keep_remote_old = ProjectSectionRecord {
+        id: "sec-1".to_string(),
+        project_id: "p-1".to_string(),
+        name: "Stale Remote".to_string(),
+        order: Some(0.0),
+        created_at: Some(1_000),
+        updated_at: Some(now_ms - 5_000),
+        ..ProjectSectionRecord::default()
+    };
+    let sec_deleted_remote = ProjectSectionRecord {
+        id: "sec-del".to_string(),
+        project_id: "p-1".to_string(),
+        name: "To Be Tombstoned".to_string(),
+        order: Some(1.0),
+        created_at: Some(1_000),
+        updated_at: Some(now_ms - 2_000),
+        ..ProjectSectionRecord::default()
+    };
+
+    let local = TasksFileSnapshot {
+        schema_version: 2,
+        sections: vec![sec_keep_local, sec_deleted_remote],
+        ..TasksFileSnapshot::default()
+    };
+    let remote = TasksFileSnapshot {
+        schema_version: 2,
+        sections: vec![sec_keep_remote_old],
+        tombstones: Some(TombstonesRecord {
+            sections: HashMap::from([("sec-del".to_string(), now_ms - 500)]),
+            ..TombstonesRecord::default()
+        }),
+        ..TasksFileSnapshot::default()
+    };
+
+    let res = reconcile_tasks_sync_data(&local, Some(&remote), now_ms);
+    assert_eq!(res.merged.sections.len(), 1);
+    assert_eq!(res.merged.sections[0].id, "sec-1");
+    assert_eq!(res.merged.sections[0].name, "Local Updated");
+}
+
+#[test]
+fn reconciler_merges_habits_and_logs_lww_and_respects_tombstones() {
+    use notoplus_domain::models::{HabitLogRecord, HabitLogStatus, HabitRecord, habit_log_id};
+    let now_ms = 1_764_000_000_000_i64;
+    let h_keep_local = HabitRecord {
+        id: "h-1".to_string(),
+        name: "Drink Water (Local)".to_string(),
+        created_at: 1_000,
+        updated_at: now_ms - 100,
+        ..HabitRecord::default()
+    };
+    let h_keep_remote_old = HabitRecord {
+        id: "h-1".to_string(),
+        name: "Drink Water (Old)".to_string(),
+        created_at: 1_000,
+        updated_at: now_ms - 5_000,
+        ..HabitRecord::default()
+    };
+    let h_deleted = HabitRecord {
+        id: "h-del".to_string(),
+        name: "Deleted Habit".to_string(),
+        created_at: 1_000,
+        updated_at: now_ms - 2_000,
+        ..HabitRecord::default()
+    };
+    let log_id = habit_log_id("h-1", "2026-12-26");
+    let local_log = HabitLogRecord {
+        id: log_id.clone(),
+        habit_id: "h-1".to_string(),
+        date_ymd: "2026-12-26".to_string(),
+        value: 3,
+        status: HabitLogStatus::Done,
+        created_at: 1_000,
+        updated_at: now_ms - 2_000,
+        ..HabitLogRecord::default()
+    };
+    let remote_log = HabitLogRecord {
+        id: log_id,
+        habit_id: "h-1".to_string(),
+        date_ymd: "2026-12-26".to_string(),
+        value: 8,
+        status: HabitLogStatus::Done,
+        created_at: 1_000,
+        updated_at: now_ms - 100,
+        ..HabitLogRecord::default()
+    };
+
+    let local = TasksFileSnapshot {
+        schema_version: 2,
+        habits: vec![h_keep_local, h_deleted],
+        habit_logs: vec![local_log],
+        ..TasksFileSnapshot::default()
+    };
+    let remote = TasksFileSnapshot {
+        schema_version: 2,
+        habits: vec![h_keep_remote_old],
+        habit_logs: vec![remote_log],
+        tombstones: Some(TombstonesRecord {
+            habits: HashMap::from([("h-del".to_string(), now_ms - 500)]),
+            ..TombstonesRecord::default()
+        }),
+        ..TasksFileSnapshot::default()
+    };
+
+    let res = reconcile_tasks_sync_data(&local, Some(&remote), now_ms);
+    assert_eq!(res.merged.habits.len(), 1);
+    assert_eq!(res.merged.habits[0].name, "Drink Water (Local)");
+    assert_eq!(res.merged.habit_logs.len(), 1);
+    assert_eq!(res.merged.habit_logs[0].value, 8);
+}
+
+#[test]
+fn reconciler_merges_focus_sessions_and_respects_tombstones() {
+    use notoplus_domain::models::FocusSessionRecord;
+
+    let now_ms = 1_767_000_000_000_i64;
+    let s_local = FocusSessionRecord {
+        id: "fs-local".to_string(),
+        task_id: Some("t-1".to_string()),
+        label: "Mobile Focus".to_string(),
+        started_at_ms: now_ms - 1_600_000,
+        ended_at_ms: now_ms - 100_000,
+        duration_minutes: 25,
+        is_stopwatch: false,
+    };
+    let s_deleted = FocusSessionRecord {
+        id: "fs-del".to_string(),
+        task_id: None,
+        label: "Removed".to_string(),
+        started_at_ms: now_ms - 3_000_000,
+        ended_at_ms: now_ms - 1_500_000,
+        duration_minutes: 25,
+        is_stopwatch: false,
+    };
+    let s_remote = FocusSessionRecord {
+        id: "fs-remote".to_string(),
+        task_id: Some("t-2".to_string()),
+        label: "Desktop Focus".to_string(),
+        started_at_ms: now_ms - 2_000_000,
+        ended_at_ms: now_ms - 500_000,
+        duration_minutes: 45,
+        is_stopwatch: false,
+    };
+
+    let local = TasksFileSnapshot {
+        schema_version: 2,
+        focus_sessions: vec![s_local, s_deleted],
+        ..TasksFileSnapshot::default()
+    };
+    let remote = TasksFileSnapshot {
+        schema_version: 2,
+        focus_sessions: vec![s_remote],
+        tombstones: Some(TombstonesRecord {
+            focus_sessions: HashMap::from([("fs-del".to_string(), now_ms - 10_000)]),
+            ..TombstonesRecord::default()
+        }),
+        ..TasksFileSnapshot::default()
+    };
+
+    let res = reconcile_tasks_sync_data(&local, Some(&remote), now_ms);
+    let ids: Vec<&str> = res
+        .merged
+        .focus_sessions
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert!(ids.contains(&"fs-local"));
+    assert!(ids.contains(&"fs-remote"));
+    assert!(!ids.contains(&"fs-del"));
 }

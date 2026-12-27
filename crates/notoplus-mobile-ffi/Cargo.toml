@@ -1,0 +1,43 @@
+[package]
+name = "notoplus-mobile-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UniFFI bridge exposing NotoTasks Rust core engines (Tasks, Habits, Auth, Sync) to native Android Kotlin"
+
+[lints]
+workspace = true
+
+[lib]
+name = "notoplus_mobile_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[dependencies]
+chrono = { workspace = true }
+log = { workspace = true }
+notoplus-auth = { path = "../notoplus-auth" }
+notoplus-domain = { path = "../notoplus-domain" }
+notoplus-platform = { path = "../notoplus-platform" }
+notoplus-storage = { path = "../notoplus-storage" }
+notoplus-sync = { path = "../notoplus-sync" }
+parking_lot = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uniffi = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

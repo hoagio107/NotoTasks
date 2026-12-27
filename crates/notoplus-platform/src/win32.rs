@@ -1,12 +1,15 @@
 use crate::error::{PlatformError, PlatformResult};
-use crate::{SingleInstanceState, WIDGET_WINDOW_TITLE, WindowBounds};
+use crate::{
+    DESKTOP_WINDOW_TITLE, SingleInstanceState, TASKS_WINDOW_TITLE, WIDGET_WINDOW_TITLE,
+    WindowBounds,
+};
 use parking_lot::Mutex;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -20,21 +23,29 @@ use windows::Win32::System::Registry::{
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Accessibility::SetWinEventHook;
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWLP_WNDPROC, GetWindow,
-    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsWindowVisible, PostMessageW, SC_MINIMIZE, SW_HIDE, SW_RESTORE, SW_SHOW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, WINDOWPOS, WM_SYSCOMMAND, WM_USER,
-    WM_WINDOWPOSCHANGING, WNDPROC, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    EVENT_SYSTEM_FOREGROUND, EnumWindows, FindWindowExW, FindWindowW, GW_HWNDPREV, GW_OWNER,
+    GWL_EXSTYLE, GWLP_HWNDPARENT, GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_BOTTOM, HWND_NOTOPMOST, HWND_TOP, IsIconic, IsWindow,
+    IsWindowVisible, IsZoomed, PostMessageW, SC_MINIMIZE, SW_HIDE, SW_MAXIMIZE, SW_NORMAL,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowTextW,
+    ShowWindow, ShowWindowAsync, WINDOWPOS, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+    WM_DISPLAYCHANGE, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_USER, WM_WINDOWPOSCHANGING,
+    WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{BOOL, PCWSTR};
 
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\NotoPlusWidgetSingleInstanceMutex";
-const STARTUP_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const STARTUP_VALUE_NAME: &str = "NotoPlusWidget";
+const DESKTOP_SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\NotoPlusDesktopSingleInstanceMutex";
+pub(crate) const TASKS_SINGLE_INSTANCE_MUTEX_NAME: &str =
+    "Local\\NotoTasksDesktopSingleInstanceMutex";
+pub(crate) const STARTUP_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const PERSONALIZE_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const WM_NOTO_WAKE: u32 = WM_USER + 42;
+const WIDGET_SUBCLASS_ID: usize = 0x4E4F_544F;
 
 struct SendHandle(
     #[expect(
@@ -47,8 +58,12 @@ struct SendHandle(
 type WakeCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 static MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
-static ALWAYS_ON_TOP: AtomicBool = AtomicBool::new(true);
-static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+static DESKTOP_MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
+static TASKS_MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
+static WIDGET_HWND: AtomicIsize = AtomicIsize::new(0);
+static USER_HIDDEN: AtomicBool = AtomicBool::new(false);
+static ALLOW_RAISE_ONCE: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_HOOK: AtomicIsize = AtomicIsize::new(0);
 static WAKE_CALLBACK: OnceLock<Mutex<Option<WakeCallback>>> = OnceLock::new();
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
@@ -58,7 +73,7 @@ pub(crate) fn wide(value: &str) -> Vec<u16> {
         .collect()
 }
 
-fn wide_le_bytes(value: &str) -> Vec<u8> {
+pub(crate) fn wide_le_bytes(value: &str) -> Vec<u8> {
     let units = wide(value);
     let mut bytes = Vec::with_capacity(units.len() * 2);
     for u in units {
@@ -71,18 +86,203 @@ const fn hwnd_from_raw(raw: isize) -> HWND {
     HWND(raw as *mut core::ffi::c_void)
 }
 
-unsafe extern "system" fn widget_wnd_proc(
+unsafe extern "system" fn enum_find_defview_parent(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let def_view_cls = wide("SHELLDLL_DefView");
+    // SAFETY: `hwnd` comes from `EnumWindows` and `def_view_cls` is NUL-terminated UTF-16.
+    let child = unsafe { FindWindowExW(Some(hwnd), None, PCWSTR(def_view_cls.as_ptr()), None) };
+    if let Ok(def_hwnd) = child
+        && !def_hwnd.is_invalid()
+    {
+        let out_ptr = lparam.0 as *mut isize;
+        if !out_ptr.is_null() {
+            // SAFETY: `lparam` points to stack-allocated `found_raw` in `find_desktop_shell_owner`.
+            unsafe {
+                *out_ptr = hwnd.0 as isize;
+            }
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
+fn find_desktop_shell_owner() -> Option<HWND> {
+    let progman_cls = wide("Progman");
+    let def_view_cls = wide("SHELLDLL_DefView");
+    // SAFETY: `progman_cls` is NUL-terminated UTF-16.
+    let progman = unsafe { FindWindowW(PCWSTR(progman_cls.as_ptr()), None) }
+        .ok()
+        .filter(|h| !h.is_invalid());
+    if let Some(pm) = progman {
+        // SAFETY: `pm` is a valid top-level `Progman` HWND and `def_view_cls` is UTF-16.
+        let child = unsafe { FindWindowExW(Some(pm), None, PCWSTR(def_view_cls.as_ptr()), None) };
+        if child.is_ok_and(|c| !c.is_invalid()) {
+            return Some(pm);
+        }
+    }
+
+    let mut found_raw: isize = 0;
+    let out_param = LPARAM((&raw mut found_raw) as isize);
+    // SAFETY: `enum_find_defview_parent` writes into stack-allocated `found_raw` synchronously.
+    let _ = unsafe { EnumWindows(Some(enum_find_defview_parent), out_param) };
+    if found_raw != 0 {
+        return Some(hwnd_from_raw(found_raw));
+    }
+    progman
+}
+
+fn is_desktop_shell_window(hwnd: HWND) -> bool {
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut buf = [0_u16; 64];
+    // SAFETY: `buf` is a valid writable UTF-16 buffer for `GetClassNameW`.
+    let len = usize::try_from(unsafe { GetClassNameW(hwnd, &mut buf) }.max(0)).unwrap_or(0);
+    let cls = String::from_utf16_lossy(&buf[..len]);
+    if cls == "Progman" || cls == "SHELLDLL_DefView" {
+        return true;
+    }
+    if cls == "WorkerW" {
+        let def_view_cls = wide("SHELLDLL_DefView");
+        // SAFETY: `hwnd` is the foreground `WorkerW` and `def_view_cls` is NUL-terminated UTF-16.
+        let has_def =
+            unsafe { FindWindowExW(Some(hwnd), None, PCWSTR(def_view_cls.as_ptr()), None) }
+                .is_ok_and(|h| !h.is_invalid());
+        if has_def {
+            return true;
+        }
+        // SAFETY: Querying visibility of foreground `WorkerW` (Win+D raises visible desktop WorkerW).
+        return unsafe { IsWindowVisible(hwnd) }.as_bool();
+    }
+    false
+}
+
+fn attach_desktop_owner(widget_hwnd: HWND) -> Option<HWND> {
+    let desktop_owner = find_desktop_shell_owner()?;
+    // SAFETY: Querying current owner of our widget HWND.
+    let current_owner = unsafe { GetWindow(widget_hwnd, GW_OWNER) }
+        .ok()
+        .map_or(0, |h| h.0 as isize);
+    let desired = desktop_owner.0 as isize;
+    if current_owner != desired {
+        // SAFETY: Setting `GWLP_HWNDPARENT` on a top-level window sets its owner (not child parent)
+        // so Win32 keeps the widget above the Desktop shell during Win+D without breaking DWM/input.
+        let _ = unsafe { SetWindowLongPtrW(widget_hwnd, GWLP_HWNDPARENT, desired) };
+    }
+    Some(desktop_owner)
+}
+
+/// Computes the exact `hwndInsertAfter` placing `widget_hwnd` immediately above `desktop_owner`
+/// (`Progman`/`WorkerW`) and strictly below all normal application windows (never `HWND_TOPMOST`).
+/// Returns `None` if `widget_hwnd` is already directly above `desktop_owner`.
+fn compute_above_desktop_insert_after(widget_hwnd: HWND, desktop_owner: HWND) -> Option<HWND> {
+    // SAFETY: Querying the immediate Z-order predecessor above `desktop_owner`.
+    let Ok(prev) = (unsafe { GetWindow(desktop_owner, GW_HWNDPREV) }) else {
+        return Some(HWND_TOP);
+    };
+    if prev.is_invalid() {
+        return Some(HWND_TOP);
+    }
+    if prev == widget_hwnd {
+        return None;
+    }
+    // SAFETY: Reading extended style flags of `prev` to detect the topmost/normal Z-order boundary.
+    let prev_ex = unsafe { GetWindowLongPtrW(prev, GWL_EXSTYLE) };
+    let topmost_bit = isize::try_from(WS_EX_TOPMOST.0).unwrap_or(0x8);
+    if (prev_ex & topmost_bit) != 0 {
+        // `desktop_owner` is currently at the very top of the normal Z-order band (e.g. Win+D).
+        Some(HWND_TOP)
+    } else {
+        // Place widget directly below `prev` (a normal app) and directly above `desktop_owner`.
+        Some(prev)
+    }
+}
+
+fn place_on_desktop_layer(widget_hwnd: HWND, restore_if_hidden_by_shell: bool) {
+    let desktop_owner = attach_desktop_owner(widget_hwnd);
+    if restore_if_hidden_by_shell && USER_HIDDEN.load(Ordering::Relaxed) {
+        return;
+    }
+    ALLOW_RAISE_ONCE.store(true, Ordering::SeqCst);
+    if restore_if_hidden_by_shell {
+        // SAFETY: Querying whether Windows minimized our widget during Show Desktop.
+        let is_iconic = unsafe { IsIconic(widget_hwnd) }.as_bool();
+        // SAFETY: Querying current visibility of our widget HWND.
+        let is_vis = unsafe { IsWindowVisible(widget_hwnd) }.as_bool();
+        if is_iconic || !is_vis {
+            // SAFETY: Restoring widget visibility on the desktop without stealing keyboard focus.
+            let _ = unsafe { ShowWindow(widget_hwnd, SW_SHOWNOACTIVATE) };
+        }
+    }
+    // SAFETY: Always clear any topmost bit so the widget never floats over other apps.
+    let _ = unsafe {
+        SetWindowPos(
+            widget_hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        )
+    };
+    let insert_after = desktop_owner.map_or(Some(HWND_BOTTOM), |owner| {
+        compute_above_desktop_insert_after(widget_hwnd, owner)
+    });
+    if let Some(target_after) = insert_after {
+        // SAFETY: Placing widget immediately above desktop owner and strictly below normal apps.
+        let _ = unsafe {
+            SetWindowPos(
+                widget_hwnd,
+                Some(target_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            )
+        };
+    }
+    ALLOW_RAISE_ONCE.store(false, Ordering::SeqCst);
+}
+
+unsafe extern "system" fn foreground_event_proc(
+    _hook: windows::Win32::UI::Accessibility::HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _event_thread: u32,
+    _event_time: u32,
+) {
+    let widget_raw = WIDGET_HWND.load(Ordering::Relaxed);
+    if widget_raw == 0 || USER_HIDDEN.load(Ordering::Relaxed) {
+        return;
+    }
+    let widget_hwnd = hwnd_from_raw(widget_raw);
+    if hwnd == widget_hwnd {
+        return;
+    }
+    if is_desktop_shell_window(hwnd) {
+        place_on_desktop_layer(widget_hwnd, true);
+    } else {
+        place_on_desktop_layer(widget_hwnd, false);
+    }
+}
+
+unsafe extern "system" fn widget_subclass_proc(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
+    _uid_subclass: usize,
+    _dw_ref_data: usize,
 ) -> LRESULT {
     if msg == WM_NOTO_WAKE {
         let is_quick_add = wparam.0 != 0;
-        if let Some(lock) = WAKE_CALLBACK.get()
-            && let Some(cb) = lock.lock().clone()
-        {
-            cb(is_quick_add);
+        // Release the mutex guard BEFORE invoking the callback so synchronous re-entry never deadlocks.
+        let cb = WAKE_CALLBACK.get().and_then(|lock| lock.lock().clone());
+        if let Some(cb) = cb {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(is_quick_add)));
         }
         return LRESULT(0);
     }
@@ -91,30 +291,43 @@ unsafe extern "system" fn widget_wnd_proc(
         return LRESULT(0);
     }
 
-    if msg == WM_WINDOWPOSCHANGING && !ALWAYS_ON_TOP.load(Ordering::Relaxed) && lparam.0 != 0 {
+    if msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE {
+        let _ = attach_desktop_owner(hwnd);
+    }
+
+    if msg == WM_WINDOWPOSCHANGING && lparam.0 != 0 {
         let pos_ptr = lparam.0 as *mut WINDOWPOS;
         // SAFETY: `lparam` points to a valid mutable `WINDOWPOS` struct during `WM_WINDOWPOSCHANGING`.
-        let flags = unsafe { (*pos_ptr).flags };
-        if (flags & SWP_NOZORDER)
-            == windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
+        let pos = unsafe { *pos_ptr };
+        let mut next_flags = pos.flags;
+        if pos.x <= -30_000 && pos.y <= -30_000 {
+            next_flags |= SWP_NOMOVE | SWP_NOSIZE;
+        }
+        if !ALLOW_RAISE_ONCE.load(Ordering::SeqCst)
+            && (pos.flags & SWP_NOZORDER)
+                == windows::Win32::UI::WindowsAndMessaging::SET_WINDOW_POS_FLAGS(0)
         {
-            // SAFETY: `pos_ptr` points to valid `WINDOWPOS` within `WM_WINDOWPOSCHANGING`.
+            let target = find_desktop_shell_owner()
+                .and_then(|owner| compute_above_desktop_insert_after(hwnd, owner));
+            if let Some(insert_after) = target {
+                // SAFETY: Keep widget right above its desktop owner and strictly below normal apps.
+                unsafe {
+                    (*pos_ptr).hwndInsertAfter = insert_after;
+                }
+            } else {
+                next_flags |= SWP_NOZORDER;
+            }
+        }
+        if next_flags != pos.flags {
+            // SAFETY: Updating `WINDOWPOS.flags` within `WM_WINDOWPOSCHANGING`.
             unsafe {
-                (*pos_ptr).hwndInsertAfter = HWND_BOTTOM;
+                (*pos_ptr).flags = next_flags;
             }
         }
     }
 
-    let prev_raw = PREV_WNDPROC.load(Ordering::Relaxed);
-    let prev_fn: WNDPROC = if prev_raw != 0 {
-        // SAFETY: `prev_raw` was returned verbatim by `SetWindowLongPtrW(GWLP_WNDPROC)` on this HWND.
-        unsafe { std::mem::transmute::<isize, WNDPROC>(prev_raw) }
-    } else {
-        None
-    };
-
-    // SAFETY: Calling original subclassed window procedure with original Win32 arguments.
-    unsafe { CallWindowProcW(prev_fn, hwnd, msg, wparam, lparam) }
+    // SAFETY: Forwarding unhandled messages to the next subclass handler in the ComCtl32 chain.
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 pub(crate) fn acquire_single_instance(quick_add: bool) -> SingleInstanceState {
@@ -135,9 +348,57 @@ pub(crate) fn acquire_single_instance(quick_add: bool) -> SingleInstanceState {
                 // SAFETY: `existing_hwnd` is a top-level window returned by `FindWindowW`.
                 let _ = unsafe { PostMessageW(Some(existing_hwnd), WM_NOTO_WAKE, wp, LPARAM(0)) };
             }
+            // SAFETY: Secondary instance closes its duplicate mutex handle before exiting.
+            let _ = unsafe { CloseHandle(handle) };
             return SingleInstanceState::ExistingActivated;
         }
         let _ = MUTEX_GUARD.set(SendHandle(handle.0 as isize));
+    }
+
+    SingleInstanceState::Primary
+}
+
+pub(crate) fn acquire_desktop_single_instance() -> SingleInstanceState {
+    acquire_named_window_single_instance(
+        DESKTOP_SINGLE_INSTANCE_MUTEX_NAME,
+        DESKTOP_WINDOW_TITLE,
+        &DESKTOP_MUTEX_GUARD,
+    )
+}
+
+pub(crate) fn acquire_tasks_single_instance() -> SingleInstanceState {
+    acquire_named_window_single_instance(
+        TASKS_SINGLE_INSTANCE_MUTEX_NAME,
+        TASKS_WINDOW_TITLE,
+        &TASKS_MUTEX_GUARD,
+    )
+}
+
+fn acquire_named_window_single_instance(
+    mutex_str: &str,
+    window_title: &str,
+    guard_slot: &OnceLock<SendHandle>,
+) -> SingleInstanceState {
+    let mutex_name = wide(mutex_str);
+    // SAFETY: `mutex_name` is a valid NUL-terminated UTF-16 string.
+    let handle_res = unsafe { CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) };
+    // SAFETY: `GetLastError` reads thread-local Win32 error state right after `CreateMutexW`.
+    let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+
+    if let Ok(handle) = handle_res {
+        if already_exists {
+            let title_w = wide(window_title);
+            // SAFETY: `title_w` is a valid NUL-terminated UTF-16 string.
+            if let Ok(existing_hwnd) = unsafe { FindWindowW(None, PCWSTR(title_w.as_ptr())) }
+                && !existing_hwnd.is_invalid()
+            {
+                show_and_focus(existing_hwnd.0 as isize);
+            }
+            // SAFETY: Secondary instance closes its duplicate mutex handle before exiting.
+            let _ = unsafe { CloseHandle(handle) };
+            return SingleInstanceState::ExistingActivated;
+        }
+        let _ = guard_slot.set(SendHandle(handle.0 as isize));
     }
 
     SingleInstanceState::Primary
@@ -180,6 +441,16 @@ unsafe extern "system" fn enum_own_visible_window(hwnd: HWND, lparam: LPARAM) ->
 }
 
 pub(crate) fn find_own_window_by_title(title: &str) -> Option<isize> {
+    if title == WIDGET_WINDOW_TITLE {
+        let cached = WIDGET_HWND.load(Ordering::Relaxed);
+        if cached != 0 {
+            let cached_hwnd = hwnd_from_raw(cached);
+            // SAFETY: Verifying cached widget HWND is still alive.
+            if unsafe { IsWindow(Some(cached_hwnd)) }.as_bool() {
+                return Some(cached);
+            }
+        }
+    }
     let title_w = wide(title);
     // SAFETY: `title_w` is NUL-terminated UTF-16.
     if let Ok(existing) = unsafe { FindWindowW(None, PCWSTR(title_w.as_ptr())) }
@@ -208,13 +479,15 @@ pub(crate) fn find_own_window_by_title(title: &str) -> Option<isize> {
 
 pub(crate) fn configure_widget_window(
     hwnd_raw: isize,
-    always_on_top: bool,
+    pinned_to_desktop: bool,
     is_dark: bool,
     on_wake: Box<dyn Fn(bool) + Send + Sync>,
 ) {
     let wake_lock = WAKE_CALLBACK.get_or_init(|| Mutex::new(None));
     *wake_lock.lock() = Some(Arc::from(on_wake));
-    ALWAYS_ON_TOP.store(always_on_top, Ordering::Relaxed);
+    WIDGET_HWND.store(hwnd_raw, Ordering::Relaxed);
+    USER_HIDDEN.store(false, Ordering::Relaxed);
+    let _ = pinned_to_desktop;
 
     let hwnd = hwnd_from_raw(hwnd_raw);
     let corner_pref: DWM_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND;
@@ -236,17 +509,30 @@ pub(crate) fn configure_widget_window(
     // SAFETY: Updating extended style bits on our own HWND.
     let _ = unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex) };
 
-    if PREV_WNDPROC.load(Ordering::Relaxed) == 0 {
-        let new_proc = widget_wnd_proc as *const () as isize;
-        // SAFETY: Installing subclass procedure `widget_wnd_proc` on our own UI-thread HWND.
-        let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc) };
-        if prev != 0 {
-            PREV_WNDPROC.store(prev, Ordering::Relaxed);
+    // SAFETY: `SetWindowSubclass` safely installs/updates per-HWND subclassing without `GWLP_WNDPROC` races.
+    let _ = unsafe { SetWindowSubclass(hwnd, Some(widget_subclass_proc), WIDGET_SUBCLASS_ID, 0) };
+
+    if FOREGROUND_HOOK.load(Ordering::Relaxed) == 0 {
+        // SAFETY: Registers an out-of-context WinEvent hook on the UI thread to keep the widget
+        // immune to Win+D while staying behind normal application windows.
+        let hook = unsafe {
+            SetWinEventHook(
+                EVENT_SYSTEM_FOREGROUND,
+                EVENT_SYSTEM_FOREGROUND,
+                None,
+                Some(foreground_event_proc),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+            )
+        };
+        if !hook.is_invalid() {
+            FOREGROUND_HOOK.store(hook.0 as isize, Ordering::Relaxed);
         }
     }
 
     apply_dwm_appearance(hwnd_raw, is_dark);
-    apply_pin_mode(hwnd_raw, always_on_top);
+    apply_pin_mode(hwnd_raw, pinned_to_desktop);
 }
 
 pub(crate) fn apply_dwm_appearance(hwnd_raw: isize, is_dark: bool) {
@@ -264,48 +550,12 @@ pub(crate) fn apply_dwm_appearance(hwnd_raw: isize, is_dark: bool) {
     };
 }
 
-pub(crate) fn apply_pin_mode(hwnd_raw: isize, always_on_top: bool) {
-    ALWAYS_ON_TOP.store(always_on_top, Ordering::Relaxed);
+pub(crate) fn apply_pin_mode(hwnd_raw: isize, pinned_to_desktop: bool) {
+    let _ = pinned_to_desktop;
     let hwnd = hwnd_from_raw(hwnd_raw);
-    if always_on_top {
-        // SAFETY: Setting topmost Z-order on our widget HWND without moving/resizing.
-        let _ = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            )
-        };
-    } else {
-        // SAFETY: Clearing topmost flag before placing on bottom desktop layer.
-        let _ = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_NOTOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-        };
-        // SAFETY: Placing window on HWND_BOTTOM so transparent pixels stay visible cleanly.
-        let _ = unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_BOTTOM),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            )
-        };
-    }
+    // Both pinned (position-locked) and unlocked states remain cleanly anchored on the Desktop
+    // layer behind normal apps and immune to Win+D — never floating over other apps with HWND_TOPMOST.
+    place_on_desktop_layer(hwnd, false);
 }
 
 pub(crate) fn query_window_bounds(hwnd_raw: isize) -> Option<WindowBounds> {
@@ -361,19 +611,39 @@ pub(crate) fn clamp_bounds_to_monitor(bounds: WindowBounds) -> WindowBounds {
 }
 
 pub(crate) fn show_and_focus(hwnd_raw: isize) {
+    let is_widget = hwnd_raw != 0 && hwnd_raw == WIDGET_HWND.load(Ordering::Relaxed);
     let hwnd = hwnd_from_raw(hwnd_raw);
-    // SAFETY: Restoring/showing our widget HWND.
+    if is_widget {
+        USER_HIDDEN.store(false, Ordering::Relaxed);
+        ALLOW_RAISE_ONCE.store(true, Ordering::SeqCst);
+    }
+    // SAFETY: Restoring/showing our window HWND.
     let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
     // SAFETY: Ensuring window visibility flag is set.
     let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
-    // SAFETY: Bringing our widget window to keyboard focus upon explicit user wake.
+    // SAFETY: Bringing our window to keyboard focus upon explicit user wake.
     let _ = unsafe { SetForegroundWindow(hwnd) };
+    if is_widget {
+        ALLOW_RAISE_ONCE.store(false, Ordering::SeqCst);
+    }
 }
 
 pub(crate) fn hide(hwnd_raw: isize) {
+    if hwnd_raw != 0 && hwnd_raw == WIDGET_HWND.load(Ordering::Relaxed) {
+        USER_HIDDEN.store(true, Ordering::Relaxed);
+    }
     let hwnd = hwnd_from_raw(hwnd_raw);
-    // SAFETY: Hiding our widget window cleanly when toggled via Tray.
+    // SAFETY: Hiding our widget window cleanly when toggled via Tray or Close.
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+}
+
+pub(crate) fn toggle_maximize(hwnd_raw: isize) {
+    let hwnd = hwnd_from_raw(hwnd_raw);
+    // SAFETY: Querying maximized state of our own window HWND.
+    let is_zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+    let cmd = if is_zoomed { SW_NORMAL } else { SW_MAXIMIZE };
+    // SAFETY: Toggling maximize/restore state of our own window HWND asynchronously.
+    let _ = unsafe { ShowWindowAsync(hwnd, cmd) };
 }
 
 pub(crate) fn is_visible(hwnd_raw: isize) -> bool {
@@ -423,9 +693,9 @@ pub(crate) fn query_system_dark_mode() -> bool {
     data == 0
 }
 
-pub(crate) fn query_startup_enabled() -> bool {
+pub(crate) fn query_app_startup_enabled(value_name_str: &str) -> bool {
     let subkey = wide(STARTUP_RUN_KEY);
-    let value_name = wide(STARTUP_VALUE_NAME);
+    let value_name = wide(value_name_str);
     let mut hkey = HKEY::default();
     // SAFETY: Reading HKCU Run startup registry key.
     let open_res = unsafe {
@@ -441,7 +711,7 @@ pub(crate) fn query_startup_enabled() -> bool {
         return false;
     }
     let mut size: u32 = 0;
-    // SAFETY: Querying existence and length of `NotoPlusWidget` startup entry.
+    // SAFETY: Querying existence and length of the named HKCU Run startup entry.
     let exists = unsafe {
         RegQueryValueExW(
             hkey,
@@ -458,9 +728,9 @@ pub(crate) fn query_startup_enabled() -> bool {
     exists && size > 2
 }
 
-pub(crate) fn write_startup_enabled(enabled: bool) -> PlatformResult<()> {
+pub(crate) fn write_app_startup_enabled(value_name_str: &str, enabled: bool) -> PlatformResult<()> {
     let subkey = wide(STARTUP_RUN_KEY);
-    let value_name = wide(STARTUP_VALUE_NAME);
+    let value_name = wide(value_name_str);
     let mut hkey = HKEY::default();
 
     if enabled {
@@ -511,7 +781,7 @@ pub(crate) fn write_startup_enabled(enabled: bool) -> PlatformResult<()> {
         if open_res.is_err() {
             return Ok(());
         }
-        // SAFETY: Removing `NotoPlusWidget` value from HKCU Run key.
+        // SAFETY: Removing named startup value from HKCU Run key.
         let _ = unsafe { RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr())) };
         // SAFETY: Closing `hkey` opened by `RegOpenKeyExW`.
         let _ = unsafe { RegCloseKey(hkey) };
@@ -544,7 +814,37 @@ pub(crate) fn launch_main_app(workspace_hint: Option<&Path>) -> PlatformResult<(
     spawn_first_existing(&candidates, "launch_main_app", "NotoPlus.exe")
 }
 
-pub(crate) fn launch_widget_exe() -> PlatformResult<()> {
+pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<()> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("notoplus-tasks.exe"));
+        candidates.push(dir.join("NotoTasks.exe"));
+        if let Some(parent) = dir.parent() {
+            candidates.push(parent.join("notoplus-tasks.exe"));
+            candidates.push(parent.join("NotoTasks.exe"));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let base = std::path::PathBuf::from(local);
+        candidates.push(
+            base.join("Programs")
+                .join("NotoPlus")
+                .join("notoplus-tasks.exe"),
+        );
+        candidates.push(base.join("NotoTasks").join("notoplus-tasks.exe"));
+    }
+    if let Some(hint) = workspace_hint {
+        candidates.push(hint.join("notoplus-tasks.exe"));
+    }
+    if spawn_first_existing(&candidates, "launch_tasks_exe", "notoplus-tasks.exe").is_ok() {
+        return Ok(());
+    }
+    launch_main_app(workspace_hint)
+}
+
+pub(crate) fn launch_widget_exe(quick_add: bool) -> PlatformResult<()> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -552,7 +852,13 @@ pub(crate) fn launch_widget_exe() -> PlatformResult<()> {
         candidates.push(dir.join("notoplus-widget.exe"));
         candidates.push(dir.join("notoplus-widget-x86_64-pc-windows-msvc.exe"));
     }
-    spawn_first_existing(&candidates, "launch_widget_exe", "notoplus-widget.exe")
+    let args: &[&str] = if quick_add { &["--quick-add"] } else { &[] };
+    spawn_first_existing_with_args(
+        &candidates,
+        args,
+        "launch_widget_exe",
+        "notoplus-widget.exe",
+    )
 }
 
 fn spawn_first_existing(
@@ -560,9 +866,19 @@ fn spawn_first_existing(
     operation: &'static str,
     missing_label: &str,
 ) -> PlatformResult<()> {
+    spawn_first_existing_with_args(candidates, &[], operation, missing_label)
+}
+
+fn spawn_first_existing_with_args(
+    candidates: &[std::path::PathBuf],
+    args: &[&str],
+    operation: &'static str,
+    missing_label: &str,
+) -> PlatformResult<()> {
     for candidate in candidates {
         if candidate.is_file() {
             std::process::Command::new(candidate)
+                .args(args)
                 .spawn()
                 .map_err(|source| PlatformError::Io {
                     path: candidate.display().to_string(),

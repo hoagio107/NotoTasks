@@ -1,3 +1,0 @@
-export const LANGUAGE_DETECT_DEBOUNCE_MS = 1000;
-export const ERROR_TIMEOUT_MS = 3000;
-export const EDITOR_CHANGE_SERIALIZE_MS = 280;
