@@ -1,8 +1,5 @@
 use crate::error::{PlatformError, PlatformResult};
-use crate::win32::{
-    STARTUP_RUN_KEY, TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME, TASKS_SINGLE_INSTANCE_MUTEX_NAME, wide,
-    wide_le_bytes,
-};
+use crate::win32::{STARTUP_RUN_KEY, TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME, wide, wide_le_bytes};
 use crate::{REMINDER_DAEMON_STARTUP_VALUE_NAME, SingleInstanceState};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -53,13 +50,8 @@ fn is_named_mutex_held(name: &str) -> bool {
     }
 }
 
-pub(crate) fn is_gpui_tasks_app_running() -> bool {
-    is_named_mutex_held(TASKS_SINGLE_INSTANCE_MUTEX_NAME)
-}
-
 pub(crate) fn is_tasks_app_running() -> bool {
-    is_named_mutex_held(TASKS_SINGLE_INSTANCE_MUTEX_NAME)
-        || is_named_mutex_held(TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME)
+    is_named_mutex_held(TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME)
 }
 
 pub(crate) fn is_reminder_daemon_running() -> bool {

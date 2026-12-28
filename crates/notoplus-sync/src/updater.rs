@@ -589,7 +589,7 @@ pub fn download_and_stage_update_blocking(
 /// Launches the staged update (either the NSIS setup executable or a detached PowerShell
 /// swap-and-relaunch script for portable ZIP releases) and stops the companion reminder daemon.
 ///
-/// The caller should exit `notoplus-tasks.exe` immediately after this returns `Ok(())`.
+/// The caller should exit `nototasks-d2d.exe` immediately after this returns `Ok(())`.
 ///
 /// # Errors
 /// Returns [`UpdateError::Io`] if writing the helper script or spawning the updater process fails.

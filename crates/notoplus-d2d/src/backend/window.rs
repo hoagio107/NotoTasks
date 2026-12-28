@@ -65,6 +65,9 @@ const UNICODE_NOCHAR_VAL: usize = 0xFFFF;
 const WM_APP_WAKE: u32 = WM_APP + 10;
 const ANIM_TIMER_ID: usize = 1;
 const SECOND_TIMER_ID: usize = 2;
+const CARET_TIMER_ID: usize = 3;
+const CARET_BLINK_MS: u32 = 530;
+const SIZE_MINIMIZED_VAL: usize = 1;
 const CF_UNICODETEXT_FMT: u32 = 13;
 const RESIZE_BORDER_PX: i32 = 6;
 const MIN_WIN_W: i32 = 760;
@@ -179,10 +182,20 @@ impl WindowHandle {
         })
     }
 
+    /// Returns `true` when the window is actively visible on screen (or when running headless/detached in tests).
+    #[must_use]
+    pub fn is_visible_or_detached(&self) -> bool {
+        self.hwnd().is_none_or(|hwnd| {
+            // SAFETY: Querying visibility & iconic state on live HWND.
+            unsafe { IsWindowVisible(hwnd) }.as_bool() && !unsafe { IsIconic(hwnd) }.as_bool()
+        })
+    }
+
     pub fn hide(&self) {
         if let Some(hwnd) = self.hwnd() {
             // SAFETY: Hiding live application window to tray.
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+            notoplus_platform::trim_process_working_set();
         }
     }
 
@@ -305,6 +318,10 @@ pub trait AppDelegate {
     fn on_event(&mut self, event: Event, handle: &WindowHandle) -> bool;
     fn on_wake(&mut self, handle: &WindowHandle) -> bool;
     fn on_tick(&mut self, dt_secs: f32, handle: &WindowHandle) -> bool;
+    /// Low-frequency 530ms caret blink hook; only armed when a text box is focused in an active visible window.
+    fn on_caret_tick(&mut self, _handle: &WindowHandle) -> bool {
+        false
+    }
     fn on_second_tick(&mut self, handle: &WindowHandle) -> bool;
     fn on_system_setting_changed(&mut self, handle: &WindowHandle);
     /// Return `true` to allow window destruction, `false` to hide to tray instead.
@@ -403,6 +420,12 @@ enum MouseTracking {
     NonClient,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TimerFlags {
+    anim: bool,
+    caret: bool,
+}
+
 struct WindowHost<D: AppDelegate> {
     hwnd: HWND,
     handle: WindowHandle,
@@ -411,7 +434,8 @@ struct WindowHost<D: AppDelegate> {
     dpi_scale: f32,
     last_backdrop: (bool, GlassMode),
     last_caret: Option<Rect>,
-    anim_running: bool,
+    timers: TimerFlags,
+    window_active: bool,
     last_tick: Instant,
     mouse_tracking: MouseTracking,
     high_surrogate: Option<u16>,
@@ -468,10 +492,10 @@ impl<D: AppDelegate> WindowHost<D> {
     }
 
     fn set_anim_timer(&mut self, active: bool) {
-        if active == self.anim_running {
+        if active == self.timers.anim {
             return;
         }
-        self.anim_running = active;
+        self.timers.anim = active;
         if active {
             self.last_tick = Instant::now();
             // SAFETY: Starting 60Hz animation timer on live HWND only while motion is active.
@@ -480,6 +504,25 @@ impl<D: AppDelegate> WindowHost<D> {
             // SAFETY: Stopping animation timer so idle CPU remains 0%.
             let _ = unsafe { KillTimer(Some(self.hwnd), ANIM_TIMER_ID) };
         }
+    }
+
+    fn set_caret_timer(&mut self, active: bool) {
+        if active == self.timers.caret {
+            return;
+        }
+        self.timers.caret = active;
+        if active {
+            // SAFETY: Starting 530ms caret blink timer (1.88Hz vs 60Hz) only when input is focused.
+            let _ = unsafe { SetTimer(Some(self.hwnd), CARET_TIMER_ID, CARET_BLINK_MS, None) };
+        } else {
+            // SAFETY: Stopping caret blink timer when unfocused, minimized, or hidden.
+            let _ = unsafe { KillTimer(Some(self.hwnd), CARET_TIMER_ID) };
+        }
+    }
+
+    fn is_window_visible_on_screen(&self) -> bool {
+        // SAFETY: Querying live window visibility and iconic (minimized) state.
+        unsafe { IsWindowVisible(self.hwnd) }.as_bool() && !unsafe { IsIconic(self.hwnd) }.as_bool()
     }
 
     fn request_paint(&mut self) {
@@ -528,8 +571,25 @@ impl<D: AppDelegate> WindowHost<D> {
         ))
     }
 
+    fn paint_if_visible(&mut self) {
+        if !self.is_window_visible_on_screen() {
+            self.dirty = true;
+            self.set_anim_timer(false);
+            self.set_caret_timer(false);
+            return;
+        }
+        self.paint_now();
+    }
+
     fn paint_now(&mut self) {
         self.dirty = false;
+        // SAFETY: Skipping 0x0 iconic (minimized) frames while still allowing explicit `WM_PAINT`
+        // (including hidden test HWNDs driven directly via `SendMessageW(WM_PAINT)`).
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            self.set_anim_timer(false);
+            self.set_caret_timer(false);
+            return;
+        }
         self.sync_backdrop();
         let (pw, ph) = self.client_size_px();
         let sc = self.total_scale();
@@ -542,7 +602,9 @@ impl<D: AppDelegate> WindowHost<D> {
         let (draw_list, _palette, caret, keep_anim) =
             self.delegate.render(vp, &self.gpu.dwrite_cache);
         self.last_caret = caret;
-        self.set_anim_timer(keep_anim);
+        let visible_on_screen = self.is_window_visible_on_screen();
+        self.set_anim_timer(keep_anim && visible_on_screen);
+        self.set_caret_timer(caret.is_some() && self.window_active && visible_on_screen);
         let clear = Color::TRANSPARENT;
         let wp_region = self.wallpaper_screen_region();
         match self.gpu.render_frame(&draw_list, clear, wp_region) {
@@ -1223,6 +1285,29 @@ fn handle_get_minmax_info<D: AppDelegate>(host: &WindowHost<D>, lp: LPARAM) -> L
     LRESULT(0)
 }
 
+fn handle_timer_msg<D: AppDelegate>(host: &mut WindowHost<D>, wp: WPARAM, handle: &WindowHandle) {
+    if wp.0 == ANIM_TIMER_ID {
+        let now = Instant::now();
+        let dt = now.duration_since(host.last_tick).as_secs_f32().min(0.05);
+        host.last_tick = now;
+        let keep = host.delegate.on_tick(dt, handle);
+        host.paint_if_visible();
+        if !keep {
+            host.set_anim_timer(false);
+        }
+    } else if wp.0 == CARET_TIMER_ID {
+        if !host.window_active || !host.is_window_visible_on_screen() {
+            host.set_caret_timer(false);
+        } else if host.delegate.on_caret_tick(handle) {
+            host.paint_if_visible();
+        } else {
+            host.set_caret_timer(false);
+        }
+    } else if wp.0 == SECOND_TIMER_ID && host.delegate.on_second_tick(handle) {
+        host.paint_if_visible();
+    }
+}
+
 fn dispatch_host_msg<D: AppDelegate>(
     host: &mut WindowHost<D>,
     msg: u32,
@@ -1265,6 +1350,13 @@ fn dispatch_host_msg<D: AppDelegate>(
             Some(LRESULT(0))
         }
         WM_SIZE => {
+            if wp.0 == SIZE_MINIMIZED_VAL {
+                host.set_anim_timer(false);
+                host.set_caret_timer(false);
+                host.gpu.trim();
+                notoplus_platform::trim_process_working_set();
+                return Some(LRESULT(0));
+            }
             let vp = host.logical_viewport();
             let _ = host.delegate.on_event(
                 Event::Resize {
@@ -1287,23 +1379,12 @@ fn dispatch_host_msg<D: AppDelegate>(
             Some(LRESULT(0))
         }
         WM_TIMER => {
-            if wp.0 == ANIM_TIMER_ID {
-                let now = Instant::now();
-                let dt = now.duration_since(host.last_tick).as_secs_f32().min(0.05);
-                host.last_tick = now;
-                let keep = host.delegate.on_tick(dt, &handle);
-                host.paint_now();
-                if !keep {
-                    host.set_anim_timer(false);
-                }
-            } else if wp.0 == SECOND_TIMER_ID && host.delegate.on_second_tick(&handle) {
-                host.paint_now();
-            }
+            handle_timer_msg(host, wp, &handle);
             Some(LRESULT(0))
         }
         WM_APP_WAKE => {
             if host.delegate.on_wake(&handle) {
-                host.paint_now();
+                host.paint_if_visible();
             }
             Some(LRESULT(0))
         }
@@ -1311,22 +1392,27 @@ fn dispatch_host_msg<D: AppDelegate>(
             host.delegate.on_system_setting_changed(&handle);
             host.gpu.invalidate_wallpaper();
             host.last_backdrop = (!host.last_backdrop.0, host.last_backdrop.1);
-            host.paint_now();
+            host.paint_if_visible();
             Some(LRESULT(0))
         }
         WM_ACTIVATE => {
             let active = (wp.0 & 0xFFFF) != 0;
+            host.window_active = active;
+            if !active {
+                host.set_caret_timer(false);
+            }
             if host
                 .delegate
                 .on_event(Event::WindowActivated(active), &handle)
             {
-                host.paint_now();
+                host.paint_if_visible();
             }
             Some(LRESULT(0))
         }
         WM_KILLFOCUS => {
+            host.set_caret_timer(false);
             if host.delegate.on_event(Event::FocusLost, &handle) {
-                host.paint_now();
+                host.paint_if_visible();
             }
             Some(LRESULT(0))
         }
@@ -1335,12 +1421,16 @@ fn dispatch_host_msg<D: AppDelegate>(
                 // SAFETY: Destroying live HWND upon confirmed close.
                 let _ = unsafe { DestroyWindow(host.hwnd) };
             } else {
+                host.set_anim_timer(false);
+                host.set_caret_timer(false);
+                host.gpu.trim();
                 handle.hide();
             }
             Some(LRESULT(0))
         }
         WM_DESTROY => {
             host.set_anim_timer(false);
+            host.set_caret_timer(false);
             // SAFETY: Killing 1-second housekeeping timer on destroy.
             let _ = unsafe { KillTimer(Some(host.hwnd), SECOND_TIMER_ID) };
             // SAFETY: Signaling Win32 message loop termination.
@@ -1502,7 +1592,8 @@ pub fn run_window<D: AppDelegate + 'static>(cfg: &WindowConfig, mut delegate: D)
         dpi_scale,
         last_backdrop: (is_dark, glass_mode),
         last_caret: None,
-        anim_running: false,
+        timers: TimerFlags::default(),
+        window_active: true,
         last_tick: Instant::now(),
         mouse_tracking: MouseTracking::None,
         high_surrogate: None,
@@ -1582,7 +1673,8 @@ pub(crate) fn run_hidden_win32_window_for_test<D: AppDelegate + 'static>(
         dpi_scale: 1.0,
         last_backdrop: (true, GlassMode::default()),
         last_caret: None,
-        anim_running: false,
+        timers: TimerFlags::default(),
+        window_active: true,
         last_tick: Instant::now(),
         mouse_tracking: MouseTracking::None,
         high_surrogate: None,

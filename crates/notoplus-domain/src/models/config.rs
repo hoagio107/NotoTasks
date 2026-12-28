@@ -219,9 +219,14 @@ pub struct FocusSessionRecord {
 pub const UI_ZOOM_MIN: f32 = 0.5;
 pub const UI_ZOOM_MAX: f32 = 2.0;
 pub const UI_ZOOM_DEFAULT: f32 = 1.0;
+pub const AUTO_SYNC_INTERVAL_DEFAULT_MINUTES: u32 = 5;
 
 const fn default_ui_zoom() -> f32 {
     UI_ZOOM_DEFAULT
+}
+
+const fn default_auto_sync_interval_minutes() -> u32 {
+    AUTO_SYNC_INTERVAL_DEFAULT_MINUTES
 }
 
 fn default_lists_panel_width() -> f32 {
@@ -910,6 +915,9 @@ pub struct DesktopPrefs {
     pub sidebar_collapsed: bool,
     #[serde(default = "default_true")]
     pub auto_sync_enabled: bool,
+    /// Periodic background sync check interval in minutes (`0` = edits, focus, startup & manual only).
+    #[serde(default = "default_auto_sync_interval_minutes")]
+    pub auto_sync_interval_minutes: u32,
     #[serde(default)]
     pub close_to_tray: bool,
     #[serde(default = "default_true")]
@@ -998,6 +1006,21 @@ impl DesktopPrefs {
         }
     }
 
+    /// Returns periodic background poll interval in milliseconds, or `None` when set to `0` (edits-only).
+    #[must_use]
+    pub const fn normalized_auto_sync_interval_ms(&self) -> Option<i64> {
+        if self.auto_sync_interval_minutes == 0 {
+            None
+        } else {
+            let mins = if self.auto_sync_interval_minutes > 1440 {
+                1440
+            } else {
+                self.auto_sync_interval_minutes
+            };
+            Some((mins as i64) * 60_000)
+        }
+    }
+
     /// Removes durable `fired_due_keys` older than 7 days to keep `desktop_prefs.json` bounded.
     pub fn prune_fired_due_keys(&mut self, now_ms: i64) {
         const RETENTION_MS: i64 = 7 * 86_400_000;
@@ -1039,6 +1062,7 @@ impl Default for DesktopPrefs {
             date_format: DateFormatMode::Dmy,
             sidebar_collapsed: false,
             auto_sync_enabled: true,
+            auto_sync_interval_minutes: AUTO_SYNC_INTERVAL_DEFAULT_MINUTES,
             close_to_tray: false,
             nlp_quick_add_enabled: true,
             recent_note_ids: Vec::new(),
@@ -1168,5 +1192,22 @@ mod tests {
         assert!((nan_tint.normalized_glass_tint() - GLASS_TINT_DEFAULT).abs() < f32::EPSILON);
         assert!((low_tint.normalized_glass_tint() - GLASS_TINT_MIN).abs() < f32::EPSILON);
         assert!((high_tint.normalized_glass_tint() - GLASS_TINT_MAX).abs() < f32::EPSILON);
+
+        let default_prefs = DesktopPrefs::default();
+        assert_eq!(default_prefs.auto_sync_interval_minutes, 5);
+        assert_eq!(
+            default_prefs.normalized_auto_sync_interval_ms(),
+            Some(300_000)
+        );
+        let edits_only = DesktopPrefs {
+            auto_sync_interval_minutes: 0,
+            ..DesktopPrefs::default()
+        };
+        assert_eq!(edits_only.normalized_auto_sync_interval_ms(), None);
+        let huge = DesktopPrefs {
+            auto_sync_interval_minutes: 99_999,
+            ..DesktopPrefs::default()
+        };
+        assert_eq!(huge.normalized_auto_sync_interval_ms(), Some(86_400_000));
     }
 }

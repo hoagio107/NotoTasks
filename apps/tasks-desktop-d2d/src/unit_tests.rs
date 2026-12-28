@@ -1883,3 +1883,78 @@ fn desktop_isolation_guards_block_cross_account_focus_leak_cloud_folder_override
     assert_eq!(state.active_profile_key, VaultProfileKey::PCloud(9002));
     Ok(())
 }
+
+#[test]
+fn detail_desc_underline_gap_matches_title_and_subtask_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::state::InputTarget;
+    use notoplus_d2d::draw::DrawCmd;
+    use notoplus_d2d::ui::widget_id;
+    use notoplus_d2d::widgets::multiline_line_height;
+
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 1280.0, 760.0);
+    let mut state = AppState::new_demo(true, LocaleMode::Vi);
+    let first_id = state
+        .snapshot
+        .tasks
+        .first()
+        .map(|t| t.id.clone())
+        .ok_or("demo snapshot must have a task")?;
+    let _ = apply_local_action(&mut state, &Action::SelectTask(first_id));
+
+    for (desc_text, expected_lines) in [
+        ("", 1_u16),
+        ("Một dòng ghi chú", 1),
+        ("Dòng 1\nDòng 2\nDòng 3", 3),
+    ] {
+        if let Some(d) = state.detail_draft.as_mut() {
+            d.description.set_text(desc_text);
+        }
+        let desc_id = widget_id(("input", InputTarget::DetailDesc));
+        state.active_input = Some(InputTarget::DetailDesc);
+        state.ui_state.focused_id = Some(desc_id);
+
+        let mut ui_state = std::mem::take(&mut state.ui_state);
+        let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+        render_app(&mut ui, &state);
+        let frame = ui.finish();
+        state.ui_state = ui_state;
+
+        let spot = frame
+            .spots
+            .iter()
+            .find(|s| s.id == desc_id)
+            .ok_or("DetailDesc spot must exist")?;
+        let geom = state
+            .ui_state
+            .text_input_boxes
+            .get(&desc_id)
+            .copied()
+            .ok_or("DetailDesc geometry must be recorded")?;
+        let underline = frame
+            .draw
+            .commands()
+            .iter()
+            .find_map(|c| match c {
+                DrawCmd::Line { a, b, .. }
+                    if (a.x - spot.rect.x).abs() < 1.0
+                        && (b.x - spot.rect.right()).abs() < 1.0
+                        && (a.y - (spot.rect.bottom() - 1.0)).abs() < 1.0 =>
+                {
+                    Some(a.y)
+                }
+                _ => None,
+            })
+            .ok_or("Focused DetailDesc must draw bottom focus underline")?;
+
+        let line_h = multiline_line_height(geom.font_size);
+        let last_line_bottom = geom.inner.y + f32::from(expected_lines) * line_h;
+        let gap = underline - last_line_bottom;
+        assert!(
+            (3.0..=8.0).contains(&gap),
+            "DetailDesc underline gap for `{desc_text}` was {gap:.2}px (expected 3..=8px matching title/subtask)"
+        );
+    }
+    Ok(())
+}

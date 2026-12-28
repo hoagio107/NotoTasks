@@ -61,7 +61,7 @@ pub(crate) struct QaSubtaskDraft {
 
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "Calendar cell visual highlight flags mirrored directly to Slint QuickAddCalCell"
+    reason = "Calendar cell visual highlight flags rendered directly in Direct2D"
 )]
 #[derive(Debug, Clone)]
 pub(crate) struct QaCalendarCell {

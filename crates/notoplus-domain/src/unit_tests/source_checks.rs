@@ -162,9 +162,7 @@ fn workspace_never_logs_oauth_secrets() {
                 "PublicGoogleAccount metadata must never store OAuth tokens"
             );
         }
-        if rel.starts_with("apps/tasks-desktop/src/")
-            || rel.starts_with("apps/tasks-desktop-d2d/src/")
-        {
+        if rel.starts_with("apps/tasks-desktop-d2d/src/") {
             for forbidden in [
                 "GOCSPX",
                 "apps.googleusercontent.com",
@@ -590,6 +588,32 @@ fn android_forbids_direct_vault_bypassing_disconnect() {
             "Android Kotlin {rel} must route sign-out through tasksEngine.disconnectCloudAccount instead of bypassing vault isolation"
         );
     }
+}
+
+#[test]
+fn workspace_forbids_legacy_gpui_tauri_or_slint_dependencies() {
+    let root = workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+    for forbidden in [
+        "gpui",
+        "tauri",
+        "slint",
+        "apps/tasks-desktop\"",
+        "crates/notoplus-ui",
+    ] {
+        assert!(
+            !cargo_toml.contains(forbidden),
+            "Legacy UI framework reference `{forbidden}` must not remain in root Cargo.toml"
+        );
+    }
+    assert!(
+        !root.join("apps/tasks-desktop").exists(),
+        "Legacy GPUI crate apps/tasks-desktop must stay removed"
+    );
+    assert!(
+        !root.join("crates/notoplus-ui").exists(),
+        "Legacy GPUI UI crate crates/notoplus-ui must stay removed"
+    );
 }
 
 #[test]

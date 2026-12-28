@@ -18,7 +18,6 @@ Never bypass or invert layer boundaries across the Rust workspace and native And
    - Owns Google Drive & pCloud two-way snapshot sync (`nototasks_data.json` with CAS revision retry), optional independent Google Tasks 2-way bridge, `SyncSingleFlight`/`DirtyTracker`/`AutoSyncRuntimeState`, and GitHub Release updater.
 6. **Direct2D Frosted-Glass UI Engine (`crates/notoplus-d2d`)**
    - Clean Direct2D + DirectComposition + DirectWrite frosted-glass primitives, wallpaper-derived accent palette, Segoe Fluent Icons, spring animations, and IME-safe text editing shared by `apps/tasks-desktop-d2d` and `apps/widget-rust`.
-   - *(Note: `crates/notoplus-ui` and `apps/tasks-desktop` are the legacy GPUI reference app kept compiling during transition.)*
 7. **Desktop Binaries & Companion Interop**
    - `apps/tasks-desktop-d2d`: primary Direct2D Windows Tasks, Habits, Calendar, Matrix, Gantt, Pomodoro & Settings desktop app.
    - `apps/widget-rust`: Direct2D native Windows desktop widget reusing `crates/notoplus-d2d` + `crates/notoplus-*`.

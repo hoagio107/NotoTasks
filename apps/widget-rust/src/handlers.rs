@@ -500,9 +500,9 @@ fn apply_settings_action(app: &mut WidgetApp, action: &WidgetAction, handle: &Wi
         }
         WidgetAction::OpenDesktopApp => {
             if let Err(err) =
-                platform::launch_desktop_app(Some(&app.state.workspace.base_local_data_dir))
+                platform::launch_tasks_app(Some(&app.state.workspace.base_local_data_dir))
             {
-                log::warn!("Widget failed launching desktop app: {err}");
+                log::warn!("Widget failed launching NotoTasks desktop app: {err}");
             }
             app.overlay = ActiveOverlay::None;
         }

@@ -547,10 +547,24 @@ struct TextOverlayCtx<'a> {
     focused: bool,
 }
 
+/// Canonical line height for multiline text inputs matching `TextBuffer::hit_test_offset`.
+#[must_use]
+pub fn multiline_line_height(font_size: f32) -> f32 {
+    (font_size * 1.42).max(16.0)
+}
+
+/// Computes a compact borderless height for multiline text inputs so the gap between the last
+/// line of text and the focus underline matches single-line title and subtask inputs.
+#[must_use]
+pub fn borderless_multiline_height(line_count: usize, font_size: f32) -> f32 {
+    let lines = f32::from(u16::try_from(line_count.clamp(1, usize::from(u16::MAX))).unwrap_or(1));
+    lines * multiline_line_height(font_size) + 8.0
+}
+
 fn draw_multiline_text_and_overlays<A>(ui: &mut Ui<'_, A>, inner: Rect, ctx: &TextOverlayCtx<'_>) {
     let p = ui.palette;
     let display = ctx.display;
-    let line_h = (ctx.font_size * 1.42).max(16.0);
+    let line_h = multiline_line_height(ctx.font_size);
     let lines = TextBuffer::line_ranges(display);
     for (idx, range) in lines.iter().enumerate() {
         let idx_f = f32::from(u16::try_from(idx.min(usize::from(u16::MAX))).unwrap_or(0));
@@ -756,23 +770,35 @@ pub fn text_input_styled<A>(
     ui.push_clip(inner, 4.0);
     let mut scroll_x = 0.0_f32;
     if display.is_empty() {
-        let ph_style = if buf.is_multiline() {
-            TextStyle::new(font_size, weight, p.muted).wrap()
+        if buf.is_multiline() {
+            let line_h = multiline_line_height(font_size);
+            let ph_rect = Rect::new(inner.x, inner.y, inner.w, line_h.min(inner.h));
+            ui.out.draw.text(
+                ph_rect,
+                placeholder,
+                TextStyle::new(font_size, weight, p.muted),
+            );
+            if focused {
+                let caret_h = (font_size + 4.0).min(line_h).min(inner.h.max(12.0));
+                let caret_r = Rect::new(inner.x, inner.y + (line_h - caret_h) * 0.5, 1.5, caret_h);
+                ui.out.active_caret_rect = Some(caret_r);
+                if ui.state.caret_blink_visible {
+                    ui.out.draw.fill_rect(caret_r, 0.75, p.accent);
+                }
+            }
         } else {
-            TextStyle::new(font_size, weight, p.muted)
-        };
-        ui.out.draw.text(inner, placeholder, ph_style);
-        if focused {
-            let caret_h = (font_size + 5.0).min(inner.h.max(12.0));
-            let caret_y = if buf.is_multiline() {
-                inner.y + 2.0
-            } else {
-                inner.cy() - caret_h * 0.5
-            };
-            let caret_r = Rect::new(inner.x, caret_y, 1.5, caret_h);
-            ui.out.active_caret_rect = Some(caret_r);
-            if ui.state.caret_blink_visible {
-                ui.out.draw.fill_rect(caret_r, 0.75, p.accent);
+            ui.out.draw.text(
+                inner,
+                placeholder,
+                TextStyle::new(font_size, weight, p.muted),
+            );
+            if focused {
+                let caret_h = (font_size + 5.0).min(inner.h.max(12.0));
+                let caret_r = Rect::new(inner.x, inner.cy() - caret_h * 0.5, 1.5, caret_h);
+                ui.out.active_caret_rect = Some(caret_r);
+                if ui.state.caret_blink_visible {
+                    ui.out.draw.fill_rect(caret_r, 0.75, p.accent);
+                }
             }
         }
     } else {

@@ -1,5 +1,5 @@
 fn main() {
-    println!("cargo:rerun-if-changed=../tasks-desktop/assets/icon.ico");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-changed=assets/nototasks-d2d.rc");
     #[cfg(target_os = "windows")]
     {

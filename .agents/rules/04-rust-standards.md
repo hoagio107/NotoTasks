@@ -1,6 +1,6 @@
 # Rust Engineering Standards (Adapted from Koimsurai/Arke)
 
-All Rust crates in this workspace (`crates/notoplus-*`, `apps/tasks-desktop-d2d`, `apps/widget-rust`, `apps/reminder-daemon`, `apps/tasks-desktop`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
+All Rust crates in this workspace (`crates/notoplus-*`, `apps/tasks-desktop-d2d`, `apps/widget-rust`, `apps/reminder-daemon`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
 
 ## 1. Compiler, Clippy & Formatting Discipline
 
@@ -42,7 +42,7 @@ All Rust crates in this workspace (`crates/notoplus-*`, `apps/tasks-desktop-d2d`
 
 ## 3. UI Design Tokens, i18n & Testing Discipline
 
-1. **Centralized Design System (`crates/notoplus-d2d` & legacy `crates/notoplus-ui`)**:
+1. **Centralized Design System (`crates/notoplus-d2d`)**:
    - Keep all colors (Light/Dark + Wallpaper/Acrylic/Solid palettes), spacing, radii, typography, and motion tokens in ONE centralized theme module (`crates/notoplus-d2d/src/theme.rs`).
    - Express disabled/hover/pressed/selected states with explicit semantic theme color tokens — never fake states using arbitrary opacity under glass/acrylic transparency.
 2. **Root-Cause Rust Fixes (3-Layer Meta-Cognition)**:

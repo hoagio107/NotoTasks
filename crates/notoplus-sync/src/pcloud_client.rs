@@ -157,6 +157,11 @@ impl PCloudClient {
         })
     }
 
+    #[must_use]
+    pub fn api_base(&self) -> &str {
+        &self.api_base
+    }
+
     fn endpoint_url(&self, method: &str) -> SyncResult<Url> {
         Url::parse(&format!("{}/{method}", self.api_base)).map_err(Into::into)
     }
@@ -367,6 +372,22 @@ impl PCloudClient {
         file_name: &str,
         bytes: &[u8],
     ) -> SyncResult<u64> {
+        let entry = self
+            .upload_bytes_with_meta(folder_id, file_name, bytes)
+            .await?;
+        Ok(entry.and_then(|m| m.file_id).unwrap_or(0))
+    }
+
+    /// Uploads a file inside `folder_id` and returns the post-upload `PCloudEntry` revision metadata.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on transport, auth, or pCloud API errors.
+    pub async fn upload_bytes_with_meta(
+        &self,
+        folder_id: u64,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> SyncResult<Option<PCloudEntry>> {
         let mut url = self.endpoint_url("uploadfile")?;
         url.query_pairs_mut()
             .append_pair("folderid", &folder_id.to_string())
@@ -403,7 +424,15 @@ impl PCloudClient {
             if status.is_success() {
                 let parsed: PCloudUploadResp = res.json().await?;
                 check_pcloud_result(parsed.result, parsed.error)?;
-                return Ok(parsed.metadata.first().and_then(|m| m.fileid).unwrap_or(0));
+                return Ok(parsed.metadata.into_iter().next().map(|it| PCloudEntry {
+                    file_id: it.fileid,
+                    folder_id: it.folderid,
+                    name: it.name,
+                    is_folder: it.isfolder,
+                    size: it.size,
+                    hash: it.hash,
+                    modified: it.modified,
+                }));
             }
             last_status = code;
             last_detail = sanitize_http_error_detail(&res.text().await.unwrap_or_default());

@@ -1,6 +1,8 @@
 use crate::pcloud_client::PCloudClient;
-use crate::pcloud_tasks_sync::sync_tasks_via_pcloud_and_gtasks;
-use crate::state::{DirtyTracker, SyncSingleFlight};
+use crate::pcloud_tasks_sync::{
+    sync_tasks_via_pcloud_and_gtasks, sync_tasks_via_pcloud_and_gtasks_cached,
+};
+use crate::state::{DirtyTracker, SyncRemoteCache, SyncSingleFlight, tasks_file_stamp};
 use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
 use notoplus_storage::{ensure_vault_structure, load_tasks_snapshot, save_tasks_snapshot};
 use parking_lot::Mutex;
@@ -25,7 +27,11 @@ struct MockPCloudState {
     next_id: u64,
     folders: HashMap<(u64, String), u64>,
     files: HashMap<u64, MockPCloudFile>,
+    createfolder_calls: usize,
     list_calls: usize,
+    getfilelink_calls: usize,
+    download_calls: usize,
+    upload_calls: usize,
     concurrent_inject_on_list_call: Option<(usize, Vec<u8>)>,
 }
 
@@ -36,7 +42,11 @@ impl MockPCloudState {
             next_id: 100,
             folders: HashMap::new(),
             files: HashMap::new(),
+            createfolder_calls: 0,
             list_calls: 0,
+            getfilelink_calls: 0,
+            download_calls: 0,
+            upload_calls: 0,
             concurrent_inject_on_list_call: None,
         }
     }
@@ -150,6 +160,7 @@ fn handle_pcloud_upload(
     let file_id = existing_id.unwrap_or_else(|| g.alloc_id());
     let next_hash = g.alloc_id();
     let size = bytes.len();
+    g.upload_calls += 1;
     g.files.insert(
         file_id,
         MockPCloudFile {
@@ -162,7 +173,48 @@ fn handle_pcloud_upload(
     );
     let json = serde_json::json!({
         "result": 0,
-        "metadata": [{ "fileid": file_id, "name": name, "isfolder": false, "size": size }]
+        "metadata": [{ "fileid": file_id, "name": name, "isfolder": false, "size": size, "hash": next_hash }]
+    })
+    .to_string();
+    ("200 OK", "application/json", json.into_bytes())
+}
+
+fn handle_pcloud_list_folder(
+    g: &mut MockPCloudState,
+    fid: u64,
+) -> (&'static str, &'static str, Vec<u8>) {
+    g.list_calls += 1;
+    if let Some((trigger_n, injected_bytes)) = g.concurrent_inject_on_list_call.clone()
+        && g.list_calls == trigger_n
+    {
+        g.concurrent_inject_on_list_call = None;
+        let bumped_hash = g.alloc_id();
+        if let Some(f) = g
+            .files
+            .values_mut()
+            .find(|f| f.folder_id == fid && f.name == "nototasks_data.json")
+        {
+            f.bytes = injected_bytes;
+            f.hash = bumped_hash;
+        }
+    }
+    let contents: Vec<_> = g
+        .files
+        .values()
+        .filter(|f| f.folder_id == fid)
+        .map(|f| {
+            serde_json::json!({
+                "fileid": f.file_id,
+                "name": f.name,
+                "isfolder": false,
+                "size": f.bytes.len(),
+                "hash": f.hash
+            })
+        })
+        .collect();
+    let json = serde_json::json!({
+        "result": 0,
+        "metadata": { "folderid": fid, "contents": contents }
     })
     .to_string();
     ("200 OK", "application/json", json.into_bytes())
@@ -179,11 +231,15 @@ fn handle_pcloud_req(
 
     if let Some(id_str) = path.strip_prefix("/dl/") {
         let fid = id_str.parse::<u64>().unwrap_or(0);
-        let found = state.lock().files.get(&fid).map(|f| f.bytes.clone());
-        if let Some(bytes) = found {
-            return ("200 OK", "application/octet-stream", bytes);
-        }
-        return ("404 Not Found", "text/plain", b"not found".to_vec());
+        let found = {
+            let mut g = state.lock();
+            g.download_calls += 1;
+            g.files.get(&fid).map(|f| f.bytes.clone())
+        };
+        return found.map_or_else(
+            || ("404 Not Found", "text/plain", b"not found".to_vec()),
+            |bytes| ("200 OK", "application/octet-stream", bytes),
+        );
     }
 
     let auth_ok = head.lines().any(|l| {
@@ -200,6 +256,7 @@ fn handle_pcloud_req(
     let mut g = state.lock();
     match path.as_str() {
         "/createfolderifnotexists" => {
+            g.createfolder_calls += 1;
             let parent = q.get("folderid").and_then(|s| s.parse().ok()).unwrap_or(0);
             let name = q.get("name").cloned().unwrap_or_default();
             let fid = if let Some(&existing) = g.folders.get(&(parent, name.clone())) {
@@ -218,47 +275,14 @@ fn handle_pcloud_req(
         }
         "/listfolder" => {
             let fid = q.get("folderid").and_then(|s| s.parse().ok()).unwrap_or(0);
-            g.list_calls += 1;
-            if let Some((trigger_n, injected_bytes)) = g.concurrent_inject_on_list_call.clone()
-                && g.list_calls == trigger_n
-            {
-                g.concurrent_inject_on_list_call = None;
-                let bumped_hash = g.alloc_id();
-                if let Some(f) = g
-                    .files
-                    .values_mut()
-                    .find(|f| f.folder_id == fid && f.name == "nototasks_data.json")
-                {
-                    f.bytes = injected_bytes;
-                    f.hash = bumped_hash;
-                }
-            }
-            let contents: Vec<_> = g
-                .files
-                .values()
-                .filter(|f| f.folder_id == fid)
-                .map(|f| {
-                    serde_json::json!({
-                        "fileid": f.file_id,
-                        "name": f.name,
-                        "isfolder": false,
-                        "size": f.bytes.len(),
-                        "hash": f.hash
-                    })
-                })
-                .collect();
-            let json = serde_json::json!({
-                "result": 0,
-                "metadata": { "folderid": fid, "contents": contents }
-            })
-            .to_string();
-            ("200 OK", "application/json", json.into_bytes())
+            handle_pcloud_list_folder(&mut g, fid)
         }
         "/uploadfile" => {
             let folder_id = q.get("folderid").and_then(|s| s.parse().ok()).unwrap_or(0);
             handle_pcloud_upload(&mut g, folder_id, body)
         }
         "/getfilelink" => {
+            g.getfilelink_calls += 1;
             let file_id = q.get("fileid").and_then(|s| s.parse().ok()).unwrap_or(0);
             let host = g.host_addr.clone();
             if g.files.contains_key(&file_id) {
@@ -595,5 +619,178 @@ async fn pcloud_sync_creates_rotating_backup_and_recovers_from_mid_sync_revision
         backup_count >= 1,
         "Pre-sync rotating backup must be created"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pcloud_cached_sync_skips_download_and_disk_write_on_noop() -> TestResult {
+    let dir = tempdir()?;
+    let vault = dir.path().join("vault");
+    ensure_vault_structure(&vault)?;
+    let tasks_path = vault.join("task/tasks.json");
+
+    let (origin, state) = spawn_mock_pcloud_server()?;
+    let client = PCloudClient::new(&origin, "test-pc-token".to_string())?;
+    let dirty = DirtyTracker::new();
+    let flight = SyncSingleFlight::new();
+    let cache = SyncRemoteCache::new();
+
+    save_tasks_snapshot(
+        &tasks_path,
+        &TasksFileSnapshot {
+            schema_version: 2,
+            updated_at: 1000,
+            tasks: vec![TaskRecord {
+                id: "task-1".to_string(),
+                title: "Initial task".to_string(),
+                created_at: 1000,
+                updated_at: 1000,
+                ..TaskRecord::default()
+            }],
+            ..TasksFileSnapshot::default()
+        },
+    )?;
+    let _ = dirty.mark_dirty();
+    let first = sync_tasks_via_pcloud_and_gtasks_cached(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(2000),
+        false,
+        Some(&cache),
+    )
+    .await?;
+    assert!(first.snapshot.is_some());
+    assert_eq!(first.report.pushed_tasks, 1);
+    let stamp_after_first = tasks_file_stamp(&tasks_path);
+
+    let second = sync_tasks_via_pcloud_and_gtasks_cached(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(3000),
+        false,
+        Some(&cache),
+    )
+    .await?;
+    assert!(second.snapshot.is_none());
+    assert!(!second.report.has_changes());
+    assert_eq!(tasks_file_stamp(&tasks_path), stamp_after_first);
+    let g = state.lock();
+    assert_eq!(g.createfolder_calls, 1);
+    assert_eq!(g.getfilelink_calls, 0);
+    assert_eq!(g.download_calls, 0);
+    assert_eq!(g.upload_calls, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn pcloud_cached_sync_busts_on_external_disk_edit_and_remote_update() -> TestResult {
+    let dir = tempdir()?;
+    let vault = dir.path().join("vault");
+    ensure_vault_structure(&vault)?;
+    let tasks_path = vault.join("task/tasks.json");
+
+    let (origin, state) = spawn_mock_pcloud_server()?;
+    let client = PCloudClient::new(&origin, "test-pc-token".to_string())?;
+    let dirty = DirtyTracker::new();
+    let flight = SyncSingleFlight::new();
+    let cache = SyncRemoteCache::new();
+
+    save_tasks_snapshot(
+        &tasks_path,
+        &TasksFileSnapshot {
+            schema_version: 2,
+            updated_at: 1000,
+            tasks: vec![TaskRecord {
+                id: "task-1".to_string(),
+                title: "Initial".to_string(),
+                created_at: 1000,
+                updated_at: 1000,
+                ..TaskRecord::default()
+            }],
+            ..TasksFileSnapshot::default()
+        },
+    )?;
+    let _ = sync_tasks_via_pcloud_and_gtasks_cached(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(2000),
+        false,
+        Some(&cache),
+    )
+    .await?;
+
+    // External disk edit (e.g. Widget/Smooth) without bumping Desktop dirty_tracker busts cache.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let mut external_snap = load_tasks_snapshot(&tasks_path)?;
+    external_snap.updated_at = 4000;
+    external_snap.tasks.push(TaskRecord {
+        id: "task-widget".to_string(),
+        title: "Added from Widget".to_string(),
+        created_at: 4000,
+        updated_at: 4000,
+        ..TaskRecord::default()
+    });
+    save_tasks_snapshot(&tasks_path, &external_snap)?;
+    let third = sync_tasks_via_pcloud_and_gtasks_cached(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(4500),
+        false,
+        Some(&cache),
+    )
+    .await?;
+    assert!(third.snapshot.is_some());
+    assert_eq!(third.report.pushed_tasks, 1);
+    assert_eq!(state.lock().upload_calls, 2);
+
+    // Remote device uploads a newer revision -> busts cache and downloads new task.
+    let mut remote_snap = load_tasks_snapshot(&tasks_path)?;
+    remote_snap.updated_at = 5000;
+    remote_snap.tasks.push(TaskRecord {
+        id: "task-phone".to_string(),
+        title: "Added on Android".to_string(),
+        created_at: 5000,
+        updated_at: 5000,
+        ..TaskRecord::default()
+    });
+    let folder_id = cache
+        .pcloud_folder_id(&vault, client.api_base())
+        .ok_or("Expected cached pCloud folder_id")?;
+    let _ = client
+        .upload_bytes(
+            folder_id,
+            "nototasks_data.json",
+            &serde_json::to_vec(&remote_snap)?,
+        )
+        .await?;
+    let fourth = sync_tasks_via_pcloud_and_gtasks_cached(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(5500),
+        false,
+        Some(&cache),
+    )
+    .await?;
+    let merged = fourth
+        .snapshot
+        .ok_or("Expected downloaded snapshot after remote change")?;
+    assert_eq!(fourth.report.pulled_tasks, 1);
+    assert!(merged.tasks.iter().any(|t| t.id == "task-phone"));
+    assert_eq!(state.lock().download_calls, 2);
     Ok(())
 }

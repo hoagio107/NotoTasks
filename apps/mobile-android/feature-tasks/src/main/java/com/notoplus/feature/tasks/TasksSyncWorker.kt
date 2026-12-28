@@ -80,7 +80,7 @@ class TasksSyncWorker(
 
         fun enqueueDebouncedSync(context: Context) {
             val req = OneTimeWorkRequestBuilder<TasksSyncWorker>()
-                .setInitialDelay(3, TimeUnit.SECONDS)
+                .setInitialDelay(10, TimeUnit.SECONDS)
                 .setConstraints(connectedConstraints)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(

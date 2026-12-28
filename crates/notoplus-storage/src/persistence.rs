@@ -347,6 +347,7 @@ macro_rules! for_each_lww_prefs_field {
         $cb!(eq, date_format, "dateFormat");
         $cb!(eq, sidebar_collapsed, "sidebarCollapsed");
         $cb!(eq, auto_sync_enabled, "autoSyncEnabled");
+        $cb!(eq, auto_sync_interval_minutes, "autoSyncIntervalMinutes");
         $cb!(eq, close_to_tray, "closeToTray");
         $cb!(eq, nlp_quick_add_enabled, "nlpQuickAddEnabled");
         $cb!(eq, recent_note_ids, "recentNoteIds");
@@ -536,6 +537,7 @@ pub fn merge_desktop_prefs_three_way_hlc(
         date_format: _,
         sidebar_collapsed: _,
         auto_sync_enabled: _,
+        auto_sync_interval_minutes: _,
         close_to_tray: _,
         nlp_quick_add_enabled: _,
         recent_note_ids: _,

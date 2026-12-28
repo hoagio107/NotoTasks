@@ -13,8 +13,8 @@ use notoplus_domain::models::{
 };
 use notoplus_domain::tasks_ops::{collect_due_timed_task_fallbacks, mark_due_reminders_triggered};
 use notoplus_platform::{
-    TaskToastPayload, ToastAudioMode, is_gpui_tasks_app_running, launch_reminder_daemon,
-    play_completion_chime, send_local_task_toast_with_alarm, send_local_task_toast_with_audio,
+    TaskToastPayload, ToastAudioMode, launch_reminder_daemon, play_completion_chime,
+    send_local_task_toast_with_alarm, send_local_task_toast_with_audio,
     set_reminder_daemon_startup_enabled, signal_stop_reminder_daemon, spawn_thread,
 };
 use notoplus_storage::{
@@ -263,10 +263,10 @@ pub(crate) fn send_test_notification(state: &mut AppState) {
 /// Evaluates due task reminders, timed-task fallbacks, habit reminders, and 08:00 Daily Digest.
 /// Returns `(snapshot_dirty, prefs_dirty)`.
 ///
-/// Alarms (`is_alarm == true`) explicitly bypass DND and `desktop_push == false` matching GPUI.
+/// Alarms (`is_alarm == true`) explicitly bypass DND and `desktop_push == false`.
 /// OS toast dispatch runs off the Win32 UI thread to avoid blocking frame presentation.
 pub(crate) fn poll_due_reminders_and_digest(state: &mut AppState) -> (bool, bool) {
-    if state.is_demo || is_gpui_tasks_app_running() {
+    if state.is_demo {
         return (false, false);
     }
     let (snap_dirty, prefs_dirty, os_toasts) =

@@ -31,14 +31,14 @@ use notoplus_storage::{
     stamp_changed_desktop_prefs_fields_hlc, vault_dir_for_profile, wipe_cloud_profile_vault_cache,
 };
 use notoplus_sync::{
-    AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_SYNC_GTASKS_POLL_MS,
-    AUTO_UPDATE_CHECK_COOLDOWN_MS, AccessTokenSource, AuthTokenSourceAdapter, DEFAULT_UPDATE_REPO,
-    GoogleTasksApi as _, GoogleTasksEndpoints, GoogleTasksHttpClient, ManualSyncEndpoints,
-    ManualSyncParams, PCloudClient, ReleaseInfo, SyncError, UpdateCheckOutcome,
+    AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_UPDATE_CHECK_COOLDOWN_MS,
+    AccessTokenSource, AuthTokenSourceAdapter, DEFAULT_UPDATE_REPO, GoogleTasksApi as _,
+    GoogleTasksEndpoints, GoogleTasksHttpClient, ManualSyncEndpoints, ManualSyncParams,
+    PCloudClient, ReleaseInfo, SyncError, SyncRemoteCache, UpdateCheckOutcome,
     check_latest_github_release_blocking, download_and_stage_update_blocking, is_nsis_installed,
     launch_staged_update, load_google_tasks_sync_config, merge_discovered_google_lists,
-    run_manual_sync_async, save_google_tasks_sync_config, sync_tasks_via_pcloud_and_gtasks,
-    validate_github_repo,
+    run_manual_sync_cached_async, save_google_tasks_sync_config,
+    sync_tasks_via_pcloud_and_gtasks_cached, validate_github_repo,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -158,6 +158,9 @@ pub(crate) fn activate_vault_dir_for_state(
     state.vault_dir = target_vault;
     state.active_profile_key = profile_key;
     state.vault_generation = state.vault_generation.wrapping_add(1);
+    state.sync_remote_cache.clear();
+    state.auto_sync.last_dirty_rev = state.dirty_tracker.current_revision();
+    state.auto_sync.dirty_since_ms = None;
     state.snapshot = snapshot;
     state.corrupt_tasks_load_error = None;
     state.google_tasks_config = google_tasks_config;
@@ -598,6 +601,9 @@ pub(crate) fn persist_prefs_hlc(state: &mut AppState) {
         now_ms,
         &state.hlc_node_id,
     );
+    if let Some(watcher) = state.prefs_watcher.as_ref() {
+        watcher.mark_self_write();
+    }
     let path = state.prefs_path.clone();
     let base = state.known_disk_prefs.clone();
     let local = state.prefs.clone();
@@ -610,8 +616,8 @@ pub(crate) fn persist_prefs_hlc(state: &mut AppState) {
     }
 }
 
-/// Starts a background watcher for external edits to `tasks.json` and `tasks_desktop_prefs.json`,
-/// cleanly cancelling any prior prefs-watch thread so vault switches never leak threads.
+/// Starts event-driven OS watchers for external edits to `tasks.json` and `tasks_desktop_prefs.json`
+/// (zero periodic polling threads; cleanly replaces prior watchers on vault switches).
 pub(crate) fn start_workspace_watcher(
     state: &mut AppState,
     queue: WorkerQueue,
@@ -620,9 +626,7 @@ pub(crate) fn start_workspace_watcher(
     if state.is_demo {
         return None;
     }
-    if let Some(prev_stop) = state.prefs_watch_stop.take() {
-        prev_stop.store(true, Ordering::SeqCst);
-    }
+    state.prefs_watcher = None;
     let tasks_path = state.vault_dir.join("task").join("tasks.json");
     let tasks_path_watch = tasks_path.clone();
     let prefs_path = state.prefs_path.clone();
@@ -643,33 +647,18 @@ pub(crate) fn start_workspace_watcher(
     .ok()
     .map(Arc::new);
 
-    let stop = Arc::new(AtomicBool::new(false));
-    state.prefs_watch_stop = Some(Arc::clone(&stop));
-    let _ = spawn_thread("d2d-prefs-watch", move || {
-        let mut last_stamp = file_stamp(&prefs_path);
-        while !stop.load(Ordering::Acquire) {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            if stop.load(Ordering::Acquire) {
-                break;
-            }
-            let cur = file_stamp(&prefs_path);
-            if cur != last_stamp {
-                last_stamp = cur;
-                if let Ok(p) = load_desktop_prefs(&prefs_path) {
-                    queue
-                        .lock()
-                        .push(WorkerEvent::ExternalPrefsReloaded(Box::new(p)));
-                    handle.wake();
-                }
-            }
+    let prefs_path_cb = prefs_path.clone();
+    state.prefs_watcher = WorkspaceWatcher::watch_file(&prefs_path, move || {
+        if let Ok(p) = load_desktop_prefs(&prefs_path_cb) {
+            queue
+                .lock()
+                .push(WorkerEvent::ExternalPrefsReloaded(Box::new(p)));
+            handle.wake();
         }
-    });
+    })
+    .ok()
+    .map(Arc::new);
     watcher
-}
-
-fn file_stamp(path: &std::path::Path) -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok()?, meta.len()))
 }
 
 pub(crate) fn spawn_cloud_sync(
@@ -701,7 +690,18 @@ pub(crate) fn spawn_cloud_sync(
         );
         return;
     }
-    flush_snapshot_blocking(state, watcher);
+    // Only flush tasks.json to disk when local edits are actually pending; writing an unchanged
+    // snapshot on idle checks wakes sibling processes (Smooth, Widget, Reminder Daemon) for nothing.
+    if state.dirty_tracker.pending_changes() > 0 {
+        flush_snapshot_blocking(state, watcher);
+    }
+    if force_full_gtasks {
+        state.sync_remote_cache.invalidate_vault(&state.vault_dir);
+    }
+    let Ok(rt) = shared_tokio_runtime() else {
+        log::error!("Failed initializing shared Tokio runtime for cloud sync");
+        return;
+    };
     state.syncing = true;
     let generation = state.vault_generation;
     let start_rev = state.dirty_tracker.current_revision();
@@ -714,11 +714,12 @@ pub(crate) fn spawn_cloud_sync(
     let manager = Arc::clone(auth_manager);
     let dirty = state.dirty_tracker.clone();
     let flight = state.single_flight.clone();
+    let remote_cache = state.sync_remote_cache.clone();
     let theme = state.prefs.theme_mode;
     let locale = state.prefs.locale;
 
-    let _ = spawn_thread("d2d-cloud-sync", move || {
-        let outcome = run_sync_job(
+    rt.spawn(async move {
+        let outcome = run_sync_job_async(
             provider,
             &data_dir,
             &vault_dir,
@@ -728,10 +729,12 @@ pub(crate) fn spawn_cloud_sync(
             pcloud_meta.as_ref(),
             &dirty,
             &flight,
+            &remote_cache,
             theme,
             locale,
             force_full_gtasks,
-        );
+        )
+        .await;
         queue.lock().push(WorkerEvent::SyncFinished {
             generation,
             start_rev,
@@ -742,7 +745,8 @@ pub(crate) fn spawn_cloud_sync(
     });
 }
 
-/// Evaluates startup sync, 4s dirty-edit debounce, and periodic Google Tasks poll (1:1 GPUI).
+/// Evaluates startup sync, 8s dirty-edit debounce, and configurable periodic cloud check
+/// (default 5 min, paused completely when the window is hidden to tray or minimized).
 pub(crate) fn poll_auto_sync_tick(
     state: &mut AppState,
     auth_manager: &Arc<AuthSessionManager>,
@@ -762,6 +766,7 @@ pub(crate) fn poll_auto_sync_tick(
     if !state.auto_sync.startup_synced {
         state.auto_sync.startup_synced = true;
         state.auto_sync.last_gtasks_poll_ms = now_ms;
+        state.auto_sync.last_focus_sync_ms = now_ms;
         spawn_cloud_sync(
             state,
             auth_manager,
@@ -785,6 +790,7 @@ pub(crate) fn poll_auto_sync_tick(
         && !state.syncing
     {
         state.auto_sync.dirty_since_ms = None;
+        state.auto_sync.last_gtasks_poll_ms = now_ms;
         spawn_cloud_sync(
             state,
             auth_manager,
@@ -796,16 +802,13 @@ pub(crate) fn poll_auto_sync_tick(
         );
         return;
     }
-    let has_gtasks = state.active_google.is_some()
-        && state.google_tasks_config.is_enabled
-        && state
-            .google_tasks_config
-            .mappings
-            .iter()
-            .any(|m| m.is_enabled);
-    if has_gtasks
+    // Pause periodic remote checks when minimized or hidden to tray; edits above still flush.
+    if !handle.is_visible_or_detached() {
+        return;
+    }
+    if let Some(interval_ms) = state.prefs.normalized_auto_sync_interval_ms()
         && !state.syncing
-        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms) >= AUTO_SYNC_GTASKS_POLL_MS
+        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms) >= interval_ms
     {
         state.auto_sync.last_gtasks_poll_ms = now_ms;
         spawn_cloud_sync(
@@ -820,7 +823,7 @@ pub(crate) fn poll_auto_sync_tick(
     }
 }
 
-/// Refreshes pCloud account metadata and triggers focus auto-sync on window activation (with cooldown).
+/// Refreshes pCloud account metadata and triggers focus auto-sync on window activation (with 2m cooldown).
 pub(crate) fn handle_window_focus_sync(
     state: &mut AppState,
     auth_manager: &Arc<AuthSessionManager>,
@@ -836,12 +839,17 @@ pub(crate) fn handle_window_focus_sync(
         state.pcloud_meta = disk_pcloud;
     }
     let now_ms = Local::now().timestamp_millis();
+    let last_activity_ms = state
+        .auto_sync
+        .last_focus_sync_ms
+        .max(state.auto_sync.last_gtasks_poll_ms);
     if state.prefs.auto_sync_enabled
         && state.sync_provider_connected()
         && !state.syncing
-        && now_ms.saturating_sub(state.auto_sync.last_focus_sync_ms) >= AUTO_SYNC_FOCUS_COOLDOWN_MS
+        && now_ms.saturating_sub(last_activity_ms) >= AUTO_SYNC_FOCUS_COOLDOWN_MS
     {
         state.auto_sync.last_focus_sync_ms = now_ms;
+        state.auto_sync.last_gtasks_poll_ms = now_ms;
         spawn_cloud_sync(
             state,
             auth_manager,
@@ -858,7 +866,7 @@ pub(crate) fn handle_window_focus_sync(
     clippy::too_many_arguments,
     reason = "Sync background job receives explicit owned/borrowed sync parameters"
 )]
-fn run_sync_job(
+async fn run_sync_job_async(
     provider: CloudSyncProvider,
     data_dir: &std::path::Path,
     vault_dir: &std::path::Path,
@@ -868,19 +876,19 @@ fn run_sync_job(
     pcloud_meta: Option<&PCloudAccountMeta>,
     dirty: &notoplus_sync::DirtyTracker,
     flight: &notoplus_sync::SyncSingleFlight,
+    remote_cache: &SyncRemoteCache,
     theme: ThemeMode,
     locale: LocaleMode,
     force_full_gtasks: bool,
-) -> Result<(Box<TasksFileSnapshot>, notoplus_sync::SyncReport), String> {
-    let rt = shared_tokio_runtime()?;
-    let result = match provider {
+) -> Result<(Option<Box<TasksFileSnapshot>>, notoplus_sync::SyncReport), String> {
+    let outcome = match provider {
         CloudSyncProvider::GoogleDrive => {
             let cfg = google_cfg
                 .filter(|_| has_google)
                 .ok_or_else(|| "Google account not connected".to_string())?;
             let endpoints = ManualSyncEndpoints::default();
-            let rep = rt
-                .block_on(run_manual_sync_async(ManualSyncParams {
+            run_manual_sync_cached_async(
+                ManualSyncParams {
                     vault_dir,
                     auth_manager: Arc::clone(manager),
                     client_cfg: cfg,
@@ -892,11 +900,11 @@ fn run_sync_job(
                     locale,
                     now_ms: None,
                     force_full_google_tasks_sync: force_full_gtasks,
-                }))
-                .map_err(|e| e.to_string())?;
-            let snap = load_tasks_snapshot(&vault_dir.join("task").join("tasks.json"))
-                .map_err(|e| e.to_string())?;
-            (snap, rep)
+                },
+                Some(remote_cache),
+            )
+            .await
+            .map_err(|e| e.to_string())?
         }
         CloudSyncProvider::PCloud => {
             let pcloud = if let Some(meta) = pcloud_meta {
@@ -930,7 +938,7 @@ fn run_sync_job(
             let gt_ref = gtasks
                 .as_ref()
                 .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
-            rt.block_on(sync_tasks_via_pcloud_and_gtasks(
+            sync_tasks_via_pcloud_and_gtasks_cached(
                 vault_dir,
                 pcloud.as_ref(),
                 gt_ref,
@@ -938,11 +946,13 @@ fn run_sync_job(
                 flight,
                 None,
                 force_full_gtasks,
-            ))
+                Some(remote_cache),
+            )
+            .await
             .map_err(|e| e.to_string())?
         }
     };
-    Ok((Box::new(result.0), result.1))
+    Ok((outcome.snapshot.map(Box::new), outcome.report))
 }
 
 pub(crate) fn spawn_google_sign_in(

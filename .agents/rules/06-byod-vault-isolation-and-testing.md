@@ -11,7 +11,7 @@ All storage, auth, sync, Desktop, Widget, Daemon, Smooth-interop, and Android co
      - pCloud account (by immutable numeric `uid`, rejecting `uid == 0`): `<data_dir>/vaults/pcloud_<uid>`
 2. **One-Time Atomic Legacy Vault Claim**:
    - Legacy single-vault folders (`<data_dir>/vault`) are migrated AT MOST ONCE using OS-atomic `OpenOptions::create_new(true)` on `.localnote/vault_migrated_owner.txt` BEFORE copying files (rolling back the marker on copy error).
-   - Once claimed, neither Desktop, Widget, Daemon, nor legacy GPUI may fall back to `<data_dir>/vault` (always resolve through `resolve_nototasks_fallback_vault_dir`).
+   - Once claimed, neither Desktop, Widget, nor Daemon may fall back to `<data_dir>/vault` (always resolve through `resolve_nototasks_fallback_vault_dir`).
 3. **UID-Isolated Credential Slots & Atomic Sign-Out**:
    - pCloud bearer tokens MUST live in UID-scoped keyring slots (`uid:<uid>`) loaded strictly via `load_active_pcloud_bearer` (never legacy global `load_pcloud_bearer` outside `crates/notoplus-auth/`, mechanically enforced by `source_checks.rs`).
    - On sign-out (`disconnect_pcloud`), delete keyring secrets BEFORE deleting `pcloud_account.json` so transient keyring errors never orphan live tokens.

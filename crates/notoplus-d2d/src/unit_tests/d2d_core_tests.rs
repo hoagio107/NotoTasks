@@ -852,3 +852,33 @@ fn wallpaper_blur_smooths_edges_without_dark_borders_and_cover_crop_handles_mult
     // Vertical cover crop on 16:9 inside 384x384 => visible height = 216px, half = 108px
     assert!((crop.h - 108.0).abs() < 1.0);
 }
+
+#[test]
+fn focused_text_input_does_not_hold_60hz_animation_loop_and_blinks_on_dedicated_tick() {
+    let mut ui_state = UiState::default();
+    ui_state.focused_id = Some(widget_id("search_input"));
+    ui_state.caret_blink_visible = true;
+
+    // Focused input with settled springs and no active hover dwell MUST NOT request 60Hz ticks.
+    assert!(
+        !ui_state.needs_animation(),
+        "Static focused caret must not hold 60 FPS animation timer"
+    );
+    assert!(
+        !ui_state.tick(0.016, MotionMode::Springy, true),
+        "60Hz UiState::tick must return false when only caret is focused"
+    );
+
+    // Dedicated 530ms caret tick toggles visibility cleanly.
+    assert!(ui_state.blink_caret());
+    assert!(!ui_state.caret_blink_visible);
+    assert!(ui_state.blink_caret());
+    assert!(ui_state.caret_blink_visible);
+
+    // Clearing focus resets caret visible and stops repainting.
+    ui_state.caret_blink_visible = false;
+    ui_state.focused_id = None;
+    assert!(ui_state.blink_caret());
+    assert!(ui_state.caret_blink_visible);
+    assert!(!ui_state.blink_caret());
+}

@@ -22,7 +22,8 @@ use notoplus_d2d::geom::{Point, Rect};
 use notoplus_d2d::icons;
 use notoplus_d2d::ui::{CursorKind, Ui, widget_id};
 use notoplus_d2d::widgets::{
-    ButtonTone, checkbox_square, draw_popover_surface, pill_button, text_input_styled,
+    ButtonTone, borderless_multiline_height, checkbox_square, draw_popover_surface, pill_button,
+    text_input_styled,
 };
 use notoplus_domain::filters::active_projects;
 use notoplus_domain::models::{LocaleMode, Priority};
@@ -142,7 +143,7 @@ pub(crate) fn render_rich_quick_add_modal(
     let hints = collect_inline_autocomplete_hints(state);
     let nlp_chips = collect_nlp_chips(state);
     let desc_lines = qr.desc.text().split('\n').count().clamp(1, 4);
-    let desc_h = (count_f32(desc_lines) * 18.0 + 18.0).clamp(36.0, 92.0);
+    let desc_h = borderless_multiline_height(desc_lines, 13.0).clamp(26.0, 86.0);
     let sub_rows = qr
         .subtasks
         .iter()

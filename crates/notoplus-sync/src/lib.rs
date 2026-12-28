@@ -30,14 +30,18 @@ pub use google_tasks_sync::{
     save_google_tasks_sync_config, sync_google_tasks_two_way,
 };
 pub use manual_sync::{
-    ManualSyncEndpoints, ManualSyncParams, run_manual_sync_async, run_manual_sync_with_clients,
+    ManualSyncEndpoints, ManualSyncParams, run_manual_sync_async, run_manual_sync_cached_async,
+    run_manual_sync_with_clients,
 };
 pub use pcloud_client::{PCloudClient, PCloudEntry};
-pub use pcloud_tasks_sync::sync_tasks_via_pcloud_and_gtasks;
+pub use pcloud_tasks_sync::{
+    sync_tasks_via_pcloud_and_gtasks, sync_tasks_via_pcloud_and_gtasks_cached,
+};
 pub use reconciler::{DriveReconcileResult, TOMBSTONE_TTL_MS, reconcile_tasks_sync_data};
 pub use state::{
     AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_SYNC_GTASKS_POLL_MS,
-    AutoSyncRuntimeState, DirtyTracker, SyncFlightGuard, SyncReport, SyncSingleFlight,
+    AUTO_SYNC_POLL_MS, AutoSyncRuntimeState, CachedSyncOutcome, DirtyTracker, SyncFlightGuard,
+    SyncRemoteCache, SyncReport, SyncSingleFlight, tasks_file_stamp,
 };
 pub use updater::{
     AUTO_UPDATE_CHECK_COOLDOWN_MS, DEFAULT_UPDATE_REPO, ReleaseAssetKind, ReleaseInfo, SemVer,

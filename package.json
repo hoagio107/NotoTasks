@@ -1,11 +1,11 @@
 {
   "name": "nototasks-workspace",
-  "version": "2.0.0",
+  "version": "2.1.1",
   "private": true,
-  "description": "NotoTasks — Standalone Pure Rust GPUI Tasks & Habits Desktop, Slint Widget, Reminder Daemon & Kotlin Compose + Rust UniFFI Android",
+  "description": "NotoTasks — Standalone Pure Rust Direct2D Tasks & Habits Desktop, Direct2D Widget, Reminder Daemon & Kotlin Compose + Rust UniFFI Android",
   "scripts": {
-    "tasks": "cargo run -p notoplus-tasks",
-    "rust:tasks": "cargo run -p notoplus-tasks",
+    "tasks": "cargo run -p nototasks-d2d",
+    "rust:tasks": "cargo run -p nototasks-d2d",
     "widget": "cargo run -p notoplus-widget",
     "daemon": "cargo run -p notoplus-reminder-daemon",
     "rust:check": "cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace",

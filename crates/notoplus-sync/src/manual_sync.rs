@@ -9,7 +9,10 @@ use crate::google_tasks_sync::{
     save_google_tasks_sync_config, sync_google_tasks_two_way,
 };
 use crate::reconciler::reconcile_tasks_sync_data;
-use crate::state::{DirtyTracker, SyncReport, SyncSingleFlight};
+use crate::state::{
+    CachedSyncOutcome, DirtyTracker, GTASKS_WATERMARK_WRITE_MIN_MS, SyncRemoteCache, SyncReport,
+    SyncSingleFlight, tasks_file_stamp,
+};
 use chrono::Utc;
 use notoplus_auth::{AuthError, AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints};
 use notoplus_domain::models::{LocaleMode, TaskRecord, TasksFileSnapshot, ThemeMode};
@@ -84,6 +87,18 @@ fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
     diff
 }
 
+pub(crate) fn should_persist_gtasks_config_on_noop(
+    prev: &GoogleTasksSyncConfig,
+    next: &GoogleTasksSyncConfig,
+    now_ms: i64,
+) -> bool {
+    if prev.links != next.links || prev.mappings.len() != next.mappings.len() {
+        return true;
+    }
+    let prev_ts = prev.last_synced_at.unwrap_or(0);
+    now_ms.saturating_sub(prev_ts) >= GTASKS_WATERMARK_WRITE_MIN_MS
+}
+
 pub(crate) fn merge_gtasks_config_preserving_user_prefs(
     latest_disk: &GoogleTasksSyncConfig,
     synced: &GoogleTasksSyncConfig,
@@ -123,6 +138,20 @@ pub(crate) fn merge_gtasks_config_preserving_user_prefs(
 /// # Errors
 /// Returns `SyncError` on concurrent sync attempt, auth/offline errors, or API/disk failures.
 pub async fn run_manual_sync_async(params: ManualSyncParams<'_>) -> SyncResult<SyncReport> {
+    let outcome = run_manual_sync_cached_async(params, None).await?;
+    Ok(outcome.report)
+}
+
+/// Cache-aware Google Drive + Google Tasks sync pass. When `remote_cache` is provided and neither
+/// local `tasks.json` nor the remote Drive file's revision signature changed, skips downloading
+/// `nototasks_data.json`, skips JSON DOM reconciliation, and avoids rewriting untouched disk files.
+///
+/// # Errors
+/// Returns `SyncError` on concurrent sync attempt, auth/offline errors, or API/disk failures.
+pub async fn run_manual_sync_cached_async(
+    params: ManualSyncParams<'_>,
+    remote_cache: Option<&SyncRemoteCache>,
+) -> SyncResult<CachedSyncOutcome> {
     let _guard = params.single_flight.try_acquire()?;
     let start_rev = params.dirty_tracker.current_revision();
     let now_ms = params
@@ -149,7 +178,7 @@ pub async fn run_manual_sync_async(params: ManualSyncParams<'_>) -> SyncResult<S
         Arc::clone(&token_dyn),
     )?;
 
-    run_manual_sync_with_clients(
+    run_manual_sync_with_clients_cached(
         &params,
         &account.google_sub,
         &account.name,
@@ -157,6 +186,7 @@ pub async fn run_manual_sync_async(params: ManualSyncParams<'_>) -> SyncResult<S
         &gtasks_client,
         now_ms,
         start_rev,
+        remote_cache,
     )
     .await
 }
@@ -167,11 +197,12 @@ async fn maybe_run_manual_gtasks(
     merged: &mut TasksFileSnapshot,
     now_ms: i64,
     report: &mut SyncReport,
-) -> SyncResult<Option<(GoogleTasksSyncConfig, bool)>> {
-    let mut gtasks_cfg: GoogleTasksSyncConfig = load_google_tasks_sync_config(params.vault_dir)?;
-    if !gtasks_cfg.is_enabled || !gtasks_cfg.mappings.iter().any(|m| m.is_enabled) {
+) -> SyncResult<Option<(GoogleTasksSyncConfig, GoogleTasksSyncConfig, bool)>> {
+    let prev_cfg: GoogleTasksSyncConfig = load_google_tasks_sync_config(params.vault_dir)?;
+    if !prev_cfg.is_enabled || !prev_cfg.mappings.iter().any(|m| m.is_enabled) {
         return Ok(None);
     }
+    let mut gtasks_cfg = prev_cfg.clone();
     let gt_res = sync_google_tasks_two_way(GoogleTasksSyncInput {
         tasks: merged.tasks.clone(),
         projects: merged.projects.clone(),
@@ -196,7 +227,11 @@ async fn maybe_run_manual_gtasks(
         merged.tombstones = Some(gt_res.tombstones);
         merged.updated_at = now_ms.max(merged.updated_at);
     }
-    Ok(Some((gtasks_cfg, gt_res.should_save_local)))
+    Ok(Some((prev_cfg, gtasks_cfg, gt_res.should_save_local)))
+}
+
+fn has_cacheable_drive_revision(meta: &DriveFileMeta) -> bool {
+    meta.version.is_some() || meta.md5_checksum.is_some() || meta.modified_time_ms.is_some()
 }
 
 async fn sync_drive_snapshot_with_cas(
@@ -205,6 +240,7 @@ async fn sync_drive_snapshot_with_cas(
     drive: &DriveClient,
     now_ms: i64,
     force_push: bool,
+    remote_cache: Option<&SyncRemoteCache>,
 ) -> SyncResult<(TasksFileSnapshot, SyncReport)> {
     for attempt in 0..=MAX_REVISION_RETRIES {
         let initial_local = load_tasks_snapshot(tasks_path)?;
@@ -213,21 +249,25 @@ async fn sync_drive_snapshot_with_cas(
         let first_reconcile =
             reconcile_tasks_sync_data(&initial_local, remote_drive.as_ref(), now_ms);
 
-        let mut report = SyncReport {
-            pulled_tasks: count_changed_tasks(&initial_local.tasks, &first_reconcile.merged.tasks),
-            deduplicated_count: first_reconcile.deduplicated_count,
-            synced_at_ms: now_ms,
-            ..SyncReport::default()
-        };
-
         let should_push = first_reconcile.should_push_remote || migrated_from_legacy || force_push;
         let latest_disk: TasksFileSnapshot = load_tasks_snapshot(tasks_path)?;
         let final_reconcile =
             reconcile_tasks_sync_data(&latest_disk, Some(&first_reconcile.merged), now_ms);
         let final_snapshot = final_reconcile.merged;
-        report.deduplicated_count += final_reconcile.deduplicated_count;
         let needs_push =
             should_push || final_reconcile.should_push_remote || remote_drive.is_none();
+
+        let mut report = SyncReport {
+            pulled_tasks: if first_reconcile.should_save_local {
+                count_changed_tasks(&initial_local.tasks, &first_reconcile.merged.tasks)
+            } else {
+                0
+            },
+            deduplicated_count: first_reconcile.deduplicated_count
+                + final_reconcile.deduplicated_count,
+            synced_at_ms: now_ms,
+            ..SyncReport::default()
+        };
         let remote_tasks_before = remote_drive
             .as_ref()
             .map_or(&[][..], |r| r.tasks.as_slice());
@@ -270,10 +310,23 @@ async fn sync_drive_snapshot_with_cas(
             }
             save_tasks_snapshot(tasks_path, &final_snapshot)?;
         }
-        if needs_push {
+        let post_meta = if needs_push {
             drive
-                .push_tasks_snapshot_with_id(target_drive_id.as_deref(), &final_snapshot)
-                .await?;
+                .push_tasks_snapshot_with_meta(target_drive_id.as_deref(), &final_snapshot)
+                .await?
+        } else if !migrated_from_legacy {
+            pulled_meta
+        } else {
+            None
+        };
+        if let (Some(cache), Some(meta)) = (remote_cache, post_meta)
+            && has_cacheable_drive_revision(&meta)
+        {
+            cache.record_drive_synced(
+                vault_dir,
+                meta.revision_signature(),
+                tasks_file_stamp(tasks_path),
+            );
         }
         return Ok((final_snapshot, report));
     }
@@ -301,58 +354,180 @@ pub async fn run_manual_sync_with_clients(
     now_ms: i64,
     start_rev: u64,
 ) -> SyncResult<SyncReport> {
-    let tasks_path: PathBuf = params.vault_dir.join("task").join("tasks.json");
+    let outcome = run_manual_sync_with_clients_cached(
+        params,
+        account_id,
+        account_name,
+        drive,
+        gtasks_api,
+        now_ms,
+        start_rev,
+        None,
+    )
+    .await?;
+    Ok(outcome.report)
+}
 
-    // Phase 1: Pull -> merge -> CAS-verified push to Google Drive.
-    let (mut settled, mut report) =
-        sync_drive_snapshot_with_cas(params.vault_dir, &tasks_path, drive, now_ms, false).await?;
-
-    // Phase 2: Run optional Google Tasks 2-way bridge ONCE after Drive snapshot is settled.
-    if let Some((gtasks_cfg, dirty)) =
-        maybe_run_manual_gtasks(params, gtasks_api, &mut settled, now_ms, &mut report).await?
-    {
-        if dirty {
-            if tasks_path.is_file()
-                && let Err(err) =
-                    create_rotating_tasks_backup(params.vault_dir, DEFAULT_MAX_TASK_BACKUPS)
-            {
-                log::warn!("Pre-GTasks Drive backup warning: {err}");
-                report.warnings.push(format!("Backup warning: {err}"));
-            }
-            save_tasks_snapshot(&tasks_path, &settled)?;
-            let latest_gt_cfg = load_google_tasks_sync_config(params.vault_dir).unwrap_or_default();
-            let merged_gt_cfg =
-                merge_gtasks_config_preserving_user_prefs(&latest_gt_cfg, &gtasks_cfg);
-            save_google_tasks_sync_config(params.vault_dir, &merged_gt_cfg)?;
-            let (_, push_rep) =
-                sync_drive_snapshot_with_cas(params.vault_dir, &tasks_path, drive, now_ms, true)
-                    .await?;
-            report.pulled_tasks += push_rep.pulled_tasks;
-            report.pushed_tasks += push_rep.pushed_tasks;
-            report.deduplicated_count += push_rep.deduplicated_count;
-            report.warnings.extend(push_rep.warnings);
-        } else {
+async fn run_drive_phase2_gtasks(
+    params: &ManualSyncParams<'_>,
+    drive: &DriveClient,
+    gtasks_api: &dyn GoogleTasksApi,
+    tasks_path: &Path,
+    now_ms: i64,
+    remote_cache: Option<&SyncRemoteCache>,
+    drive_skipped_unchanged: bool,
+    outcome: &mut CachedSyncOutcome,
+) -> SyncResult<()> {
+    let gtasks_enabled = load_google_tasks_sync_config(params.vault_dir)
+        .is_ok_and(|c| c.is_enabled && c.mappings.iter().any(|m| m.is_enabled));
+    if !gtasks_enabled {
+        return Ok(());
+    }
+    let mut working = match outcome.snapshot.take() {
+        Some(s) => s,
+        None => load_tasks_snapshot(tasks_path)?,
+    };
+    let Some((prev_cfg, gtasks_cfg, dirty)) = maybe_run_manual_gtasks(
+        params,
+        gtasks_api,
+        &mut working,
+        now_ms,
+        &mut outcome.report,
+    )
+    .await?
+    else {
+        if !drive_skipped_unchanged {
+            outcome.snapshot = Some(working);
+        }
+        return Ok(());
+    };
+    if dirty {
+        if tasks_path.is_file()
+            && let Err(err) =
+                create_rotating_tasks_backup(params.vault_dir, DEFAULT_MAX_TASK_BACKUPS)
+        {
+            log::warn!("Pre-GTasks Drive backup warning: {err}");
+            outcome
+                .report
+                .warnings
+                .push(format!("Backup warning: {err}"));
+        }
+        save_tasks_snapshot(tasks_path, &working)?;
+        let latest_gt_cfg = load_google_tasks_sync_config(params.vault_dir).unwrap_or_default();
+        let merged_gt_cfg = merge_gtasks_config_preserving_user_prefs(&latest_gt_cfg, &gtasks_cfg);
+        save_google_tasks_sync_config(params.vault_dir, &merged_gt_cfg)?;
+        let (pushed_snap, push_rep) = sync_drive_snapshot_with_cas(
+            params.vault_dir,
+            tasks_path,
+            drive,
+            now_ms,
+            true,
+            remote_cache,
+        )
+        .await?;
+        outcome.snapshot = Some(pushed_snap);
+        outcome.report.pulled_tasks += push_rep.pulled_tasks;
+        outcome.report.pushed_tasks += push_rep.pushed_tasks;
+        outcome.report.deduplicated_count += push_rep.deduplicated_count;
+        outcome.report.warnings.extend(push_rep.warnings);
+    } else {
+        if should_persist_gtasks_config_on_noop(&prev_cfg, &gtasks_cfg, now_ms) {
             let latest_gt_cfg = load_google_tasks_sync_config(params.vault_dir).unwrap_or_default();
             let merged_gt_cfg =
                 merge_gtasks_config_preserving_user_prefs(&latest_gt_cfg, &gtasks_cfg);
             save_google_tasks_sync_config(params.vault_dir, &merged_gt_cfg)?;
         }
+        if !drive_skipped_unchanged {
+            outcome.snapshot = Some(working);
+        }
+    }
+    Ok(())
+}
+
+/// Cache-aware Drive + Google Tasks sync driver with injected clients.
+///
+/// # Errors
+/// Returns `SyncError` on transport, authentication, revision conflict, serialization, or filesystem errors.
+pub async fn run_manual_sync_with_clients_cached(
+    params: &ManualSyncParams<'_>,
+    account_id: &str,
+    account_name: &str,
+    drive: &DriveClient,
+    gtasks_api: &dyn GoogleTasksApi,
+    now_ms: i64,
+    start_rev: u64,
+    remote_cache: Option<&SyncRemoteCache>,
+) -> SyncResult<CachedSyncOutcome> {
+    let tasks_path: PathBuf = params.vault_dir.join("task").join("tasks.json");
+
+    // Fast path: when local tasks.json is untouched since last sync and Drive's remote revision
+    // metadata is unchanged, skip downloading nototasks_data.json and skip 6-tree JSON reconciliation.
+    let mut drive_skipped_unchanged = false;
+    let mut outcome = CachedSyncOutcome {
+        snapshot: None,
+        report: SyncReport {
+            synced_at_ms: now_ms,
+            ..SyncReport::default()
+        },
+    };
+
+    if let Some(cache) = remote_cache
+        && params.dirty_tracker.pending_changes() == 0
+        && !params.force_full_google_tasks_sync
+        && tasks_path.is_file()
+        && let Some(meta) = drive.find_file(DRIVE_DATA_FILE_NAME).await?
+        && has_cacheable_drive_revision(&meta)
+        && cache.is_drive_unchanged(
+            params.vault_dir,
+            &meta.revision_signature(),
+            tasks_file_stamp(&tasks_path),
+        )
+    {
+        drive_skipped_unchanged = true;
     }
 
-    if let Err(err) = params.auth_manager.update_last_synced_at(now_ms) {
-        log::warn!("Failed to persist last_synced_at into accounts.json: {err}");
-        report.warnings.push(err.to_string());
+    if !drive_skipped_unchanged {
+        let (settled, phase1_report) = sync_drive_snapshot_with_cas(
+            params.vault_dir,
+            &tasks_path,
+            drive,
+            now_ms,
+            false,
+            remote_cache,
+        )
+        .await?;
+        outcome.snapshot = Some(settled);
+        outcome.report = phase1_report;
     }
-    write_active_workspace_manifest(&WorkspaceManifestInput {
-        widget_root: params.widget_root_override,
-        account_id,
-        account_name,
-        vault_dir: params.vault_dir,
-        theme: params.theme,
-        locale: params.locale,
+
+    run_drive_phase2_gtasks(
+        params,
+        drive,
+        gtasks_api,
+        &tasks_path,
         now_ms,
-    })?;
+        remote_cache,
+        drive_skipped_unchanged,
+        &mut outcome,
+    )
+    .await?;
+
+    if !drive_skipped_unchanged || outcome.report.has_changes() {
+        if let Err(err) = params.auth_manager.update_last_synced_at(now_ms) {
+            log::warn!("Failed to persist last_synced_at into accounts.json: {err}");
+            outcome.report.warnings.push(err.to_string());
+        }
+        write_active_workspace_manifest(&WorkspaceManifestInput {
+            widget_root: params.widget_root_override,
+            account_id,
+            account_name,
+            vault_dir: params.vault_dir,
+            theme: params.theme,
+            locale: params.locale,
+            now_ms,
+        })?;
+    }
 
     params.dirty_tracker.mark_synced_up_to(start_rev);
-    Ok(report)
+    Ok(outcome)
 }

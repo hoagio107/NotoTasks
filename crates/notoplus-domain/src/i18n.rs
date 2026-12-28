@@ -684,7 +684,7 @@ pub struct DesktopStrings {
     pub timeline_prev_period_tip: &'static str,
     pub timeline_next_period_tip: &'static str,
     pub tag_color_btn: &'static str,
-    // Tauri-parity Modal & Settings Copy
+    // Modal & Settings Copy
     pub settings_modal_desc: &'static str,
     pub settings_reset_defaults_btn: &'static str,
     pub settings_done_btn: &'static str,
@@ -1018,7 +1018,7 @@ const VI_DESKTOP_STRINGS: DesktopStrings = DesktopStrings {
     task_nav_board: "Bảng Kanban",
     task_nav_unplanned: "Chưa lên lịch",
     task_nav_overdue: "Quá hạn",
-    phase_badge: "Core v1 • Nền tảng GPUI",
+    phase_badge: "Core v2 • Nền tảng Direct2D",
     stat_tasks_label: "Công việc",
     stat_inbox_label: "Hộp thư đến",
     stat_projects_label: "Dự án",
@@ -1775,7 +1775,7 @@ const EN_DESKTOP_STRINGS: DesktopStrings = DesktopStrings {
     task_nav_board: "Kanban Board",
     task_nav_unplanned: "Unplanned",
     task_nav_overdue: "Overdue",
-    phase_badge: "Core v1 • GPUI Foundation",
+    phase_badge: "Core v2 • Direct2D Foundation",
     stat_tasks_label: "Tasks",
     stat_inbox_label: "Inbox",
     stat_projects_label: "Projects",

@@ -36,7 +36,8 @@ use windows::Win32::Graphics::Dxgi::Common::{
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_SCALING_STRETCH,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIDevice3, IDXGIFactory2, IDXGISurface,
+    IDXGISwapChain1,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppPBGRA,
@@ -108,7 +109,7 @@ fn create_d2d_and_dwrite() -> D2dResult<(ID2D1Factory1, IDWriteFactory)> {
 pub struct GpuSurface {
     pub d2d_factory: ID2D1Factory1,
     pub dwrite_cache: DWriteCache,
-    _d3d: ID3D11Device,
+    d3d: ID3D11Device,
     _d2d_device: ID2D1Device,
     d2d_ctx: ID2D1DeviceContext,
     swap_chain: IDXGISwapChain1,
@@ -188,7 +189,7 @@ impl GpuSurface {
         let mut surface = Self {
             d2d_factory,
             dwrite_cache: DWriteCache::new(dwrite_factory),
-            _d3d: d3d,
+            d3d,
             _d2d_device: d2d_device,
             d2d_ctx,
             swap_chain,
@@ -277,6 +278,14 @@ impl GpuSurface {
         self.wallpaper_bitmap = None;
         self.wallpaper_loaded = false;
         self.wallpaper_monitor_key = None;
+    }
+
+    /// Releases transient DXGI/D3D11 staging buffers when the window is hidden or minimized.
+    pub fn trim(&self) {
+        if let Ok(dxgi3) = self.d3d.cast::<IDXGIDevice3>() {
+            // SAFETY: Hinting DXGI to trim unused graphics memory while window is hidden/minimized.
+            unsafe { dxgi3.Trim() };
+        }
     }
 
     fn ensure_wallpaper_loaded(&mut self, monitor_key: Option<(i32, i32, i32, i32)>) {

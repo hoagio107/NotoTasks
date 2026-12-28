@@ -1,8 +1,5 @@
 use crate::error::{PlatformError, PlatformResult};
-use crate::{
-    DESKTOP_WINDOW_TITLE, SingleInstanceState, TASKS_WINDOW_TITLE, WIDGET_WINDOW_TITLE,
-    WindowBounds,
-};
+use crate::{SingleInstanceState, TASKS_WINDOW_TITLE, WIDGET_WINDOW_TITLE, WindowBounds};
 use parking_lot::Mutex;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -18,11 +15,14 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::Memory::{
+    SETPROCESSWORKINGSETSIZEEX_FLAGS, SetProcessWorkingSetSizeEx,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey, RegCreateKeyW,
     RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess};
 use windows::Win32::UI::Accessibility::SetWinEventHook;
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -39,9 +39,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR};
 
 const SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\NotoPlusWidgetSingleInstanceMutex";
-const DESKTOP_SINGLE_INSTANCE_MUTEX_NAME: &str = "Local\\NotoPlusDesktopSingleInstanceMutex";
-pub(crate) const TASKS_SINGLE_INSTANCE_MUTEX_NAME: &str =
-    "Local\\NotoTasksDesktopSingleInstanceMutex";
 pub(crate) const TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME: &str =
     "Local\\NotoTasksDesktopD2D_SingleInstance";
 pub(crate) const STARTUP_RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -60,14 +57,27 @@ struct SendHandle(
 type WakeCallback = Arc<dyn Fn(bool) + Send + Sync>;
 
 static MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
-static DESKTOP_MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
-static TASKS_MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
 static TASKS_D2D_MUTEX_GUARD: OnceLock<SendHandle> = OnceLock::new();
 static WIDGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static USER_HIDDEN: AtomicBool = AtomicBool::new(false);
 static ALLOW_RAISE_ONCE: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_HOOK: AtomicIsize = AtomicIsize::new(0);
 static WAKE_CALLBACK: OnceLock<Mutex<Option<WakeCallback>>> = OnceLock::new();
+
+pub(crate) fn trim_process_working_set() {
+    // SAFETY: `GetCurrentProcess` returns a pseudo-handle for the calling process.
+    let proc_handle = unsafe { GetCurrentProcess() };
+    // SAFETY: Passing `usize::MAX` for both min and max asks Windows to empty unused pages from
+    // the current process's working set without imposing a hard limit.
+    let _ = unsafe {
+        SetProcessWorkingSetSizeEx(
+            proc_handle,
+            usize::MAX,
+            usize::MAX,
+            SETPROCESSWORKINGSETSIZEEX_FLAGS(0),
+        )
+    };
+}
 
 pub(crate) fn wide(value: &str) -> Vec<u16> {
     std::ffi::OsStr::new(value)
@@ -359,24 +369,6 @@ pub(crate) fn acquire_single_instance(quick_add: bool) -> SingleInstanceState {
     }
 
     SingleInstanceState::Primary
-}
-
-pub(crate) fn acquire_desktop_single_instance() -> SingleInstanceState {
-    acquire_named_window_single_instance(
-        DESKTOP_SINGLE_INSTANCE_MUTEX_NAME,
-        None,
-        DESKTOP_WINDOW_TITLE,
-        &DESKTOP_MUTEX_GUARD,
-    )
-}
-
-pub(crate) fn acquire_tasks_single_instance() -> SingleInstanceState {
-    acquire_named_window_single_instance(
-        TASKS_SINGLE_INSTANCE_MUTEX_NAME,
-        None,
-        TASKS_WINDOW_TITLE,
-        &TASKS_MUTEX_GUARD,
-    )
 }
 
 const TASKS_D2D_WINDOW_CLASS: &str = "NotoTasksDirect2DWindowClass";
@@ -810,42 +802,15 @@ pub(crate) fn write_app_startup_enabled(value_name_str: &str, enabled: bool) -> 
     Ok(())
 }
 
-pub(crate) fn launch_main_app(workspace_hint: Option<&Path>) -> PlatformResult<()> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("NotoPlus.exe"));
-        candidates.push(dir.join("notoplus-desktop.exe"));
-        candidates.push(dir.join("tauri-app.exe"));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("NotoPlus.exe"));
-            candidates.push(parent.join("notoplus-desktop.exe"));
-        }
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let base = std::path::PathBuf::from(local);
-        candidates.push(base.join("Programs").join("NotoPlus").join("NotoPlus.exe"));
-        candidates.push(base.join("NotoPlus").join("NotoPlus.exe"));
-    }
-    if let Some(hint) = workspace_hint {
-        candidates.push(hint.join("NotoPlus.exe"));
-        candidates.push(hint.join("notoplus-desktop.exe"));
-    }
-    spawn_first_existing(&candidates, "launch_main_app", "NotoPlus.exe")
-}
-
 pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<()> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
     {
         candidates.push(dir.join("nototasks-d2d.exe"));
-        candidates.push(dir.join("notoplus-tasks.exe"));
         candidates.push(dir.join("NotoTasks.exe"));
         if let Some(parent) = dir.parent() {
             candidates.push(parent.join("nototasks-d2d.exe"));
-            candidates.push(parent.join("notoplus-tasks.exe"));
             candidates.push(parent.join("NotoTasks.exe"));
         }
     }
@@ -856,32 +821,12 @@ pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<
                 .join("NotoTasks")
                 .join("nototasks-d2d.exe"),
         );
-        candidates.push(
-            base.join("Programs")
-                .join("NotoTasks")
-                .join("notoplus-tasks.exe"),
-        );
-        candidates.push(
-            base.join("Programs")
-                .join("NotoPlus")
-                .join("nototasks-d2d.exe"),
-        );
-        candidates.push(
-            base.join("Programs")
-                .join("NotoPlus")
-                .join("notoplus-tasks.exe"),
-        );
         candidates.push(base.join("NotoTasks").join("nototasks-d2d.exe"));
-        candidates.push(base.join("NotoTasks").join("notoplus-tasks.exe"));
     }
     if let Some(hint) = workspace_hint {
         candidates.push(hint.join("nototasks-d2d.exe"));
-        candidates.push(hint.join("notoplus-tasks.exe"));
     }
-    if spawn_first_existing(&candidates, "launch_tasks_exe", "nototasks-d2d.exe").is_ok() {
-        return Ok(());
-    }
-    launch_main_app(workspace_hint)
+    spawn_first_existing(&candidates, "launch_tasks_exe", "nototasks-d2d.exe")
 }
 
 pub(crate) fn launch_widget_exe(quick_add: bool) -> PlatformResult<()> {

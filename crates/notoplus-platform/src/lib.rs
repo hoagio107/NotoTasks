@@ -103,6 +103,15 @@ pub fn system_animations_enabled() -> bool {
     }
 }
 
+/// Hints the OS to trim unused pages from this process's working set (useful when hiding to tray
+/// or after large JSON sync bursts so background memory footprint stays minimal).
+pub fn trim_process_working_set() {
+    #[cfg(target_os = "windows")]
+    {
+        win32::trim_process_working_set();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WindowBounds {
     pub x: i32,
@@ -112,10 +121,8 @@ pub struct WindowBounds {
 }
 
 pub const WIDGET_WINDOW_TITLE: &str = "NotoPlus Widget";
-pub const DESKTOP_WINDOW_TITLE: &str = "NotoPlus";
 pub const TASKS_WINDOW_TITLE: &str = "NotoTasks";
 pub const WIDGET_STARTUP_VALUE_NAME: &str = "NotoPlusWidget";
-pub const DESKTOP_STARTUP_VALUE_NAME: &str = "NotoPlusDesktop";
 pub const TASKS_STARTUP_VALUE_NAME: &str = "NotoTasksDesktop";
 pub const REMINDER_DAEMON_STARTUP_VALUE_NAME: &str = "NotoTasksReminderDaemon";
 
@@ -144,30 +151,6 @@ pub fn acquire_single_instance(quick_add: bool) -> SingleInstanceState {
 }
 
 #[must_use]
-pub fn acquire_desktop_single_instance() -> SingleInstanceState {
-    #[cfg(target_os = "windows")]
-    {
-        win32::acquire_desktop_single_instance()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        SingleInstanceState::Primary
-    }
-}
-
-#[must_use]
-pub fn acquire_tasks_single_instance() -> SingleInstanceState {
-    #[cfg(target_os = "windows")]
-    {
-        win32::acquire_tasks_single_instance()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        SingleInstanceState::Primary
-    }
-}
-
-#[must_use]
 pub fn acquire_tasks_d2d_single_instance() -> SingleInstanceState {
     #[cfg(target_os = "windows")]
     {
@@ -176,18 +159,6 @@ pub fn acquire_tasks_d2d_single_instance() -> SingleInstanceState {
     #[cfg(not(target_os = "windows"))]
     {
         SingleInstanceState::Primary
-    }
-}
-
-#[must_use]
-pub fn is_gpui_tasks_app_running() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        win32_daemon::is_gpui_tasks_app_running()
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
     }
 }
 
@@ -296,30 +267,6 @@ pub fn find_widget_window_handle() -> Option<isize> {
     #[cfg(target_os = "windows")]
     {
         win32::find_own_window_by_title(WIDGET_WINDOW_TITLE)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
-}
-
-#[must_use]
-pub fn find_desktop_window_handle() -> Option<isize> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::find_own_window_by_title(DESKTOP_WINDOW_TITLE)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        None
-    }
-}
-
-#[must_use]
-pub fn find_tasks_window_handle() -> Option<isize> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::find_own_window_by_title(TASKS_WINDOW_TITLE)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -467,11 +414,6 @@ pub fn is_app_startup_enabled(value_name: &str) -> bool {
 }
 
 #[must_use]
-pub fn is_desktop_startup_enabled() -> bool {
-    is_app_startup_enabled(DESKTOP_STARTUP_VALUE_NAME)
-}
-
-#[must_use]
 pub fn is_tasks_startup_enabled() -> bool {
     is_app_startup_enabled(TASKS_STARTUP_VALUE_NAME)
 }
@@ -500,14 +442,6 @@ pub fn set_app_startup_enabled(value_name: &str, enabled: bool) -> PlatformResul
     }
 }
 
-/// Enables or disables launch-on-startup in the current OS user session for the desktop app.
-///
-/// # Errors
-/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
-pub fn set_desktop_startup_enabled(enabled: bool) -> PlatformResult<()> {
-    set_app_startup_enabled(DESKTOP_STARTUP_VALUE_NAME, enabled)
-}
-
 /// Enables or disables launch-on-startup in the current OS user session for the standalone `NotoTasks` desktop app.
 ///
 /// # Errors
@@ -516,7 +450,7 @@ pub fn set_tasks_startup_enabled(enabled: bool) -> PlatformResult<()> {
     set_app_startup_enabled(TASKS_STARTUP_VALUE_NAME, enabled)
 }
 
-/// Launches or brings to foreground the standalone `NotoTasks` desktop binary (falling back to `notoplus-desktop.exe`).
+/// Launches or brings to foreground the standalone `NotoTasks` desktop binary (`nototasks-d2d.exe`).
 ///
 /// # Errors
 /// Returns `PlatformError` if no sibling tasks executable can be located or spawned.
@@ -524,22 +458,6 @@ pub fn launch_tasks_app(workspace_hint: Option<&Path>) -> PlatformResult<()> {
     #[cfg(target_os = "windows")]
     {
         win32::launch_tasks_exe(workspace_hint)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = workspace_hint;
-        Ok(())
-    }
-}
-
-/// Launches or brings to foreground the main `NotoPlus` desktop binary.
-///
-/// # Errors
-/// Returns `PlatformError` if no sibling desktop executable can be located or spawned.
-pub fn launch_desktop_app(workspace_hint: Option<&Path>) -> PlatformResult<()> {
-    #[cfg(target_os = "windows")]
-    {
-        win32::launch_main_app(workspace_hint)
     }
     #[cfg(not(target_os = "windows"))]
     {

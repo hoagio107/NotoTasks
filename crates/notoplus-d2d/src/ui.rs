@@ -242,8 +242,10 @@ impl UiState {
         }
     }
 
-    /// Advances active springs, caret blink, and tooltip dwell timer.
-    /// Returns `true` if another animation frame is needed.
+    /// Advances active springs and tooltip dwell timer (60Hz animation loop).
+    /// Caret blinking runs on its own low-frequency 530ms timer via [`Self::blink_caret`]
+    /// so idling with a focused text box burns 0% GPU/CPU instead of repainting at 60 FPS.
+    /// Returns `true` if another 60Hz animation frame is needed.
     pub fn tick(&mut self, dt_secs: f32, motion: MotionMode, animations_enabled: bool) -> bool {
         let dt = dt_secs.max(0.0);
         let spring = Spring::for_mode(motion, animations_enabled);
@@ -259,18 +261,32 @@ impl UiState {
                 animating = true;
             }
         }
-        if self.focused_id.is_some() {
-            self.caret_blink_accum += dt;
-            if self.caret_blink_accum >= 0.53 {
-                self.caret_blink_accum = 0.0;
-                self.caret_blink_visible = !self.caret_blink_visible;
-            }
-            animating = true;
-        } else {
+        if self.focused_id.is_none() {
             self.caret_blink_visible = true;
             self.caret_blink_accum = 0.0;
         }
         animating
+    }
+
+    /// Toggles caret visibility on the 530ms low-frequency timer when an input is focused.
+    /// Returns `true` if the window should repaint for the caret phase change.
+    pub fn blink_caret(&mut self) -> bool {
+        if self.focused_id.is_some() {
+            self.caret_blink_visible = !self.caret_blink_visible;
+            true
+        } else {
+            let was_hidden = !self.caret_blink_visible;
+            self.caret_blink_visible = true;
+            was_hidden
+        }
+    }
+
+    /// Returns `true` only when 60Hz animation ticks are genuinely needed (unsettled springs or
+    /// tooltip dwell countdown) — never for static focused text carets.
+    #[must_use]
+    pub fn needs_animation(&self) -> bool {
+        (self.hovered_id.is_some() && self.hover_elapsed < 1.15)
+            || self.springs.values().any(|s| !s.is_settled(0.002))
     }
 }
 

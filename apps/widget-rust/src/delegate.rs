@@ -795,6 +795,10 @@ impl AppDelegate for WidgetApp {
         keep || crossed
     }
 
+    fn on_caret_tick(&mut self, _handle: &WindowHandle) -> bool {
+        self.window_active && self.ui_state.blink_caret()
+    }
+
     fn on_second_tick(&mut self, _handle: &WindowHandle) -> bool {
         let today = Local::now().date_naive();
         if today != self.last_known_today {
@@ -881,9 +885,7 @@ impl AppDelegate for WidgetApp {
         let caret = frame.active_caret_rect;
         let draw = frame.draw.clone();
         self.last_frame = frame;
-        let needs_anim = self.ui_state.focused_id.is_some()
-            || (self.ui_state.hovered_id.is_some() && self.ui_state.hover_elapsed < 1.0)
-            || self.ui_state.springs.values().any(|s| !s.is_settled(0.002));
+        let needs_anim = self.ui_state.needs_animation();
         (draw, palette, caret, needs_anim)
     }
 

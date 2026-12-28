@@ -403,19 +403,33 @@ impl DriveClient {
         existing_id: Option<&str>,
         snapshot: &TasksFileSnapshot,
     ) -> SyncResult<()> {
+        let _ = self
+            .push_tasks_snapshot_with_meta(existing_id, snapshot)
+            .await?;
+        Ok(())
+    }
+
+    /// Uploads `nototasks_data.json` and returns the post-upload `DriveFileMeta` revision when
+    /// returned by the Drive API (avoiding an extra metadata round-trip for revision caching).
+    ///
+    /// # Errors
+    /// Returns `SyncError` on serialization, auth, or Drive upload errors.
+    pub async fn push_tasks_snapshot_with_meta(
+        &self,
+        existing_id: Option<&str>,
+        snapshot: &TasksFileSnapshot,
+    ) -> SyncResult<Option<DriveFileMeta>> {
         let json_body = serde_json::to_string(snapshot).map_err(|source| SyncError::Json {
             context: "serialize nototasks_data.json",
             source,
         })?;
-        let _ = self
-            .upsert_text_file(
-                existing_id,
-                DRIVE_DATA_FILE_NAME,
-                "application/json",
-                &json_body,
-            )
-            .await?;
-        Ok(())
+        self.upsert_text_file_with_meta(
+            existing_id,
+            DRIVE_DATA_FILE_NAME,
+            "application/json",
+            &json_body,
+        )
+        .await
     }
 
     /// Pushes the independent `notoplus_vault_manifest.json` file without altering `nototasks_data.json`.
@@ -472,13 +486,36 @@ impl DriveClient {
         mime_type: &str,
         body_text: &str,
     ) -> SyncResult<String> {
+        let meta = self
+            .upsert_text_file_with_meta(existing_id, file_name, mime_type, body_text)
+            .await?;
+        Ok(meta.map_or_else(
+            || {
+                existing_id
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(file_name)
+                    .to_string()
+            },
+            |m| m.id,
+        ))
+    }
+
+    async fn upsert_text_file_with_meta(
+        &self,
+        existing_id: Option<&str>,
+        file_name: &str,
+        mime_type: &str,
+        body_text: &str,
+    ) -> SyncResult<Option<DriveFileMeta>> {
         let known_id = match existing_id.filter(|s| !s.trim().is_empty()) {
             Some(id) => Some(id.to_string()),
             None => self.find_file(file_name).await?.map(|m| m.id),
         };
-        if let Some(file_id) = known_id {
+        let res = if let Some(file_id) = known_id {
             let mut url = append_path_segments(&self.endpoints.upload_base, &["files", &file_id])?;
-            url.query_pairs_mut().append_pair("uploadType", "media");
+            url.query_pairs_mut()
+                .append_pair("uploadType", "media")
+                .append_pair("fields", "id,name,modifiedTime,version,md5Checksum");
             let content_type = format!("{mime_type}; charset=UTF-8");
             self.send_authed(
                 Method::PATCH,
@@ -486,22 +523,39 @@ impl DriveClient {
                 Some(&content_type),
                 Some(body_text.to_string()),
             )
-            .await?;
-            return Ok(file_id);
-        }
-
-        let (ct, multipart_body) = build_multipart_related_payload(file_name, mime_type, body_text);
-        let mut url = append_path_segments(&self.endpoints.upload_base, &["files"])?;
-        url.query_pairs_mut().append_pair("uploadType", "multipart");
-        let res = self
-            .send_authed(Method::POST, url.as_str(), Some(&ct), Some(multipart_body))
-            .await?;
-        let parsed: serde_json::Value = res.json().await.unwrap_or_default();
-        Ok(parsed
-            .get("id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(|| file_name.to_string(), str::to_string))
+            .await?
+        } else {
+            let (ct, multipart_body) =
+                build_multipart_related_payload(file_name, mime_type, body_text);
+            let mut url = append_path_segments(&self.endpoints.upload_base, &["files"])?;
+            url.query_pairs_mut()
+                .append_pair("uploadType", "multipart")
+                .append_pair("fields", "id,name,modifiedTime,version,md5Checksum");
+            self.send_authed(Method::POST, url.as_str(), Some(&ct), Some(multipart_body))
+                .await?
+        };
+        let item: DriveFileItem = res.json().await.unwrap_or(DriveFileItem {
+            id: None,
+            name: None,
+            modified_time: None,
+            version: None,
+            md5_checksum: None,
+        });
+        let Some(id) = item.id.filter(|s| !s.trim().is_empty()) else {
+            return Ok(None);
+        };
+        let modified_time_ms = item
+            .modified_time
+            .as_deref()
+            .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
+            .map(|dt| dt.timestamp_millis());
+        Ok(Some(DriveFileMeta {
+            id,
+            name: item.name,
+            modified_time_ms,
+            version: item.version,
+            md5_checksum: item.md5_checksum,
+        }))
     }
 
     async fn upsert_json_file(&self, file_name: &str, json_body: &str) -> SyncResult<()> {

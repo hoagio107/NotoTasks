@@ -677,11 +677,14 @@ fn render_sync_tab(
         return render_local_folder_subtab(ui, state, origin_x, cur_y, width);
     }
 
-    let auto_h = if state.last_sync_report.is_some() {
-        94.0
-    } else {
-        62.0
-    };
+    let show_interval = state.prefs.auto_sync_enabled;
+    let auto_h = 62.0
+        + if show_interval { 62.0 } else { 0.0 }
+        + if state.last_sync_report.is_some() {
+            32.0
+        } else {
+            0.0
+        };
     let acard = Rect::new(origin_x, cur_y, width, auto_h);
     draw_card_14(ui, acard, false);
     let mut ac = acard.inset(16.0, 12.0);
@@ -708,6 +711,9 @@ fn render_sync_tab(
         state.prefs.auto_sync_enabled,
         Action::ToggleAutoSync,
     );
+    if show_interval {
+        render_auto_sync_interval_controls(ui, state, &mut ac);
+    }
     if let Some(rep) = &state.last_sync_report {
         let _ = ac.cut_top(6.0);
         let chip = ac.cut_top(26.0);
@@ -726,6 +732,67 @@ fn render_sync_tab(
 
     cur_y = render_cloud_storage_card(ui, state, origin_x, cur_y, width);
     render_google_tasks_card(ui, state, origin_x, cur_y, width)
+}
+
+fn render_auto_sync_interval_controls(ui: &mut Ui<'_, Action>, state: &AppState, ac: &mut Rect) {
+    let is_vi = state.prefs.locale == LocaleMode::Vi;
+    let pal = ui.palette;
+    let _ = ac.cut_top(8.0);
+    let mut int_row = ac.cut_top(30.0);
+    let sel_idx = match state.prefs.auto_sync_interval_minutes {
+        15 => 1,
+        30 => 2,
+        0 => 3,
+        _ => 0,
+    };
+    let seg_w = if is_vi { 296.0 } else { 268.0 };
+    segmented_control(
+        ui,
+        widget_id("set-sync-interval"),
+        int_row.cut_right(seg_w).center(seg_w - 2.0, 28.0),
+        &[
+            (
+                if is_vi { "5 phút" } else { "5m" },
+                Action::SetAutoSyncInterval(5),
+            ),
+            (
+                if is_vi { "15 phút" } else { "15m" },
+                Action::SetAutoSyncInterval(15),
+            ),
+            (
+                if is_vi { "30 phút" } else { "30m" },
+                Action::SetAutoSyncInterval(30),
+            ),
+            (
+                if is_vi {
+                    "Chỉ khi sửa"
+                } else {
+                    "Edits only"
+                },
+                Action::SetAutoSyncInterval(0),
+            ),
+        ],
+        sel_idx,
+    );
+    ui.out.draw.text(
+        int_row,
+        if is_vi {
+            "Chu kỳ kiểm tra nền"
+        } else {
+            "Background check interval"
+        },
+        TextStyle::new(12.5, FontWeight::Medium, pal.text),
+    );
+    let _ = ac.cut_top(4.0);
+    ui.out.draw.text(
+        ac.cut_top(18.0),
+        if is_vi {
+            "Đẩy sau 8 giây khi sửa · Tạm dừng kiểm tra khi ẩn xuống khay"
+        } else {
+            "Pushes 8s after edits · Pauses periodic checks when minimized to tray"
+        },
+        TextStyle::new(11.0, FontWeight::Regular, pal.dim),
+    );
 }
 
 fn render_local_folder_subtab(

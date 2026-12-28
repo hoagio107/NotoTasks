@@ -348,6 +348,7 @@ pub(crate) enum Action {
     ToggleStartup,
     ToggleCloseToTray,
     ToggleAutoSync,
+    SetAutoSyncInterval(u32),
     ToggleAutoCheckUpdates,
     SetCloudProvider(CloudSyncProvider),
     ConnectGoogle,

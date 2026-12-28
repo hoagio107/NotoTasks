@@ -41,10 +41,6 @@ apps/mobile-android/app-nototasks/src/main/jniLibs/
 target/
 **/*.rs.bk
 
-# Legacy Tauri build artifacts
-legacy/desktop-tauri/dist-gas/
-legacy/desktop-tauri/src-tauri/target/
-
 # Release installers, binaries & local DB files
 *.exe
 *.msi
@@ -57,9 +53,4 @@ legacy/desktop-tauri/src-tauri/target/
 
 # Tooling / MCP temporary logs
 .playwright-mcp/
-
-# Unused local vendor clones (recharts/tldraw/mermaid are resolved via npm)
-vendor/tldraw/
-vendor/recharts/
-vendor/mermaid/
 

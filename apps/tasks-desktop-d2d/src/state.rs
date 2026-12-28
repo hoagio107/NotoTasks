@@ -21,10 +21,10 @@ use notoplus_domain::models::{
 };
 use notoplus_domain::recurrence::naive_date_to_local_midnight_ms;
 use notoplus_domain::tasks_analytics::{StatisticsRange, TagSortOrder};
-use notoplus_storage::VaultProfileKey;
+use notoplus_storage::{VaultProfileKey, WorkspaceWatcher};
 use notoplus_sync::{
-    AutoSyncRuntimeState, DirtyTracker, GoogleTasksSyncConfig, ReleaseInfo, SyncReport,
-    SyncSingleFlight,
+    AutoSyncRuntimeState, DirtyTracker, GoogleTasksSyncConfig, ReleaseInfo, SyncRemoteCache,
+    SyncReport, SyncSingleFlight,
 };
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -430,7 +430,8 @@ pub(crate) struct AppState {
     // Data safety, serialized persistence & sync runtime
     pub corrupt_tasks_load_error: Option<String>,
     pub tasks_writer: SerializedTasksWriter,
-    pub prefs_watch_stop: Option<Arc<AtomicBool>>,
+    pub prefs_watcher: Option<Arc<WorkspaceWatcher>>,
+    pub sync_remote_cache: SyncRemoteCache,
     pub auto_sync: AutoSyncRuntimeState,
     pub detail_dirty_since_ms: Option<i64>,
     pub settings_draft_snapshot: Option<DesktopPrefs>,
@@ -811,7 +812,8 @@ impl AppState {
             fired_due_keys: fired_keys,
             corrupt_tasks_load_error: None,
             tasks_writer: SerializedTasksWriter::default(),
-            prefs_watch_stop: None,
+            prefs_watcher: None,
+            sync_remote_cache: SyncRemoteCache::new(),
             auto_sync: AutoSyncRuntimeState::default(),
             detail_dirty_since_ms: None,
             settings_draft_snapshot: None,
@@ -1161,7 +1163,7 @@ pub(crate) enum WorkerEvent {
     SyncFinished {
         generation: u64,
         start_rev: u64,
-        result: Result<(Box<TasksFileSnapshot>, SyncReport), String>,
+        result: Result<(Option<Box<TasksFileSnapshot>>, SyncReport), String>,
         is_auto: bool,
     },
     GoogleConnected(Result<PublicGoogleAccount, String>),

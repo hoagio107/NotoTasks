@@ -20,7 +20,8 @@ use notoplus_d2d::geom::{Point, Rect};
 use notoplus_d2d::icons;
 use notoplus_d2d::ui::{CursorKind, Ui, widget_id};
 use notoplus_d2d::widgets::{
-    ButtonTone, checkbox_square, draw_popover_surface, icon_button, pill_button, text_input_styled,
+    ButtonTone, borderless_multiline_height, checkbox_square, draw_popover_surface, icon_button,
+    pill_button, text_input_styled,
 };
 use notoplus_domain::models::{LocaleMode, Priority, TaskRecord};
 use notoplus_domain::recurrence::{
@@ -120,8 +121,8 @@ pub(crate) fn render_detail_panel(
         .iter()
         .map(|s| sorted_children(&state.snapshot, &s.id).len())
         .sum();
-    let desc_lines = draft.description.text().split('\n').count().clamp(2, 10);
-    let desc_h = count_f32(desc_lines) * 18.5 + 22.0;
+    let desc_lines = draft.description.text().split('\n').count().clamp(1, 10);
+    let desc_h = borderless_multiline_height(desc_lines, 13.0);
     let tag_rows = task.tags.as_deref().map_or(1, |t| (t.len() / 3).max(1) + 1);
     let content_h = 140.0
         + desc_h

@@ -863,6 +863,10 @@ impl D2dTasksApp {
                 self.state.prefs.auto_sync_enabled = !self.state.prefs.auto_sync_enabled;
                 Some((true, false))
             }
+            Action::SetAutoSyncInterval(mins) => {
+                self.state.prefs.auto_sync_interval_minutes = *mins;
+                Some((true, false))
+            }
             Action::ToggleAutoCheckUpdates => {
                 self.state.prefs.auto_check_updates = !self.state.prefs.auto_check_updates;
                 Some((true, false))
@@ -1581,46 +1585,62 @@ impl D2dTasksApp {
         start_rev: u64,
         result: Result<
             (
-                Box<notoplus_domain::models::TasksFileSnapshot>,
+                Option<Box<notoplus_domain::models::TasksFileSnapshot>>,
                 notoplus_sync::SyncReport,
             ),
             String,
         >,
         is_auto: bool,
+        handle: &WindowHandle,
     ) {
         self.state.syncing = false;
+        let now_ms = Local::now().timestamp_millis();
+        self.state.auto_sync.last_gtasks_poll_ms = now_ms;
+        self.state.auto_sync.last_focus_sync_ms = now_ms;
         if generation != self.state.vault_generation {
             log::info!("Dropped stale SyncFinished from prior vault generation {generation}");
             return;
         }
         let copy = copy_for(self.state.prefs.locale);
         match result {
-            Ok((snap, rep)) => {
+            Ok((snap_opt, rep)) => {
                 self.state.gtasks_scope_required = false;
-                let next_snap = if self.state.dirty_tracker.current_revision() > start_rev {
-                    let now_ms = Local::now().timestamp_millis();
-                    notoplus_sync::reconcile_tasks_sync_data(
-                        &self.state.snapshot,
-                        Some(&snap),
-                        now_ms,
-                    )
-                    .merged
-                } else {
-                    *snap
-                };
-                self.state
-                    .prefs
-                    .focus_sessions
-                    .clone_from(&next_snap.focus_sessions);
-                self.state.snapshot = next_snap;
-                self.state.google_tasks_config =
-                    load_google_tasks_sync_config(&self.state.vault_dir).unwrap_or_default();
+                if let Some(snap) = snap_opt {
+                    let next_snap = if self.state.dirty_tracker.current_revision() > start_rev {
+                        notoplus_sync::reconcile_tasks_sync_data(
+                            &self.state.snapshot,
+                            Some(&snap),
+                            now_ms,
+                        )
+                        .merged
+                    } else {
+                        *snap
+                    };
+                    let focus_changed = self.state.prefs.focus_sessions != next_snap.focus_sessions;
+                    self.state.snapshot = next_snap;
+                    if focus_changed {
+                        self.state
+                            .prefs
+                            .focus_sessions
+                            .clone_from(&self.state.snapshot.focus_sessions);
+                        persist_prefs_hlc(&mut self.state);
+                    }
+                }
+                if !is_auto
+                    || rep.google_tasks_pulled > 0
+                    || rep.google_tasks_pushed > 0
+                    || rep.google_tasks_deleted > 0
+                {
+                    self.state.google_tasks_config =
+                        load_google_tasks_sync_config(&self.state.vault_dir).unwrap_or_default();
+                }
                 let summary = format!(
                     "↓{} ↑{} · GT {}",
                     rep.pulled_tasks, rep.pushed_tasks, rep.google_tasks_pulled
                 );
-                self.state.last_sync_report = Some(rep);
-                persist_prefs_hlc(&mut self.state);
+                if !is_auto || rep.has_changes() || self.state.last_sync_report.is_none() {
+                    self.state.last_sync_report = Some(rep);
+                }
                 if !is_auto {
                     self.state.push_toast(copy.sync_now, false);
                 }
@@ -1633,6 +1653,9 @@ impl D2dTasksApp {
                         NotificationKind::SyncAlert,
                     );
                     persist_prefs_hlc(&mut self.state);
+                }
+                if !handle.is_visible_or_detached() {
+                    notoplus_platform::trim_process_working_set();
                 }
             }
             Err(err) => {
@@ -1684,9 +1707,7 @@ impl D2dTasksApp {
                     self.state.prefs.d2d_window_bounds = Some(bounds);
                     persist_prefs_hlc(&mut self.state);
                 }
-                if let Some(stop) = self.state.prefs_watch_stop.take() {
-                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
+                self.state.prefs_watcher = None;
                 if self.state.prefs.notifications.background_daemon_enabled {
                     let _ = launch_reminder_daemon(Some(&self.state.vault_dir));
                 }
@@ -1763,7 +1784,7 @@ impl D2dTasksApp {
                 result,
                 is_auto,
             } => {
-                self.handle_sync_finished(generation, start_rev, result, is_auto);
+                self.handle_sync_finished(generation, start_rev, result, is_auto, handle);
             }
             WorkerEvent::GoogleConnected(res) => self.handle_google_connected_event(res, handle),
             WorkerEvent::PCloudConnected(res) => {
@@ -2034,6 +2055,10 @@ impl AppDelegate for D2dTasksApp {
         keep || crossed
     }
 
+    fn on_caret_tick(&mut self, _handle: &WindowHandle) -> bool {
+        self.state.window_active && self.state.ui_state.blink_caret()
+    }
+
     fn on_second_tick(&mut self, handle: &WindowHandle) -> bool {
         let mut repaint = false;
         let now_ms = Local::now().timestamp_millis();
@@ -2113,9 +2138,7 @@ impl AppDelegate for D2dTasksApp {
             persist_prefs_hlc(&mut self.state);
         }
         if self.state.force_quit || !self.state.prefs.close_to_tray {
-            if let Some(stop) = self.state.prefs_watch_stop.take() {
-                stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            }
+            self.state.prefs_watcher = None;
             if self.state.prefs.notifications.background_daemon_enabled {
                 let _ = launch_reminder_daemon(Some(&self.state.vault_dir));
             }
@@ -2167,15 +2190,7 @@ impl AppDelegate for D2dTasksApp {
         let caret = frame.active_caret_rect;
         let draw = frame.draw.clone();
         self.state.last_frame = frame;
-        let needs_anim = self.state.ui_state.focused_id.is_some()
-            || (self.state.ui_state.hovered_id.is_some()
-                && self.state.ui_state.hover_elapsed < 1.15)
-            || self
-                .state
-                .ui_state
-                .springs
-                .values()
-                .any(|s| !s.is_settled(0.002));
+        let needs_anim = self.state.ui_state.needs_animation();
         (draw, palette, caret, needs_anim)
     }
 

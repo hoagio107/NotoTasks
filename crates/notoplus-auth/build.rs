@@ -65,9 +65,6 @@ fn candidate_env_paths(manifest_dir: &Path) -> Vec<PathBuf> {
     vec![
         manifest_dir.join(".env.local"),
         manifest_dir.join("../..").join(".env.local"),
-        manifest_dir
-            .join("../..")
-            .join("legacy/desktop-tauri/.env.local"),
     ]
 }
 
@@ -83,8 +80,6 @@ fn main() {
     for env_key in [
         "NOTOPLUS_GOOGLE_CLIENT_ID",
         "NOTOPLUS_GOOGLE_CLIENT_SECRET",
-        "VITE_GOOGLE_DESKTOP_CLIENT_ID",
-        "VITE_GOOGLE_DESKTOP_CLIENT_SECRET",
         "NOTOPLUS_PCLOUD_CLIENT_ID",
     ] {
         let _ = writeln!(out, "cargo:rerun-if-env-changed={env_key}");
@@ -93,10 +88,8 @@ fn main() {
     let parsed_files: Vec<HashMap<String, String>> =
         paths.iter().map(|p| parse_dotenv_file(p)).collect();
 
-    if let Some(client_id) = resolve_credential(
-        &["NOTOPLUS_GOOGLE_CLIENT_ID", "VITE_GOOGLE_DESKTOP_CLIENT_ID"],
-        &parsed_files,
-    ) && !client_id.contains(['\r', '\n'])
+    if let Some(client_id) = resolve_credential(&["NOTOPLUS_GOOGLE_CLIENT_ID"], &parsed_files)
+        && !client_id.contains(['\r', '\n'])
     {
         let _ = writeln!(
             out,
@@ -104,13 +97,9 @@ fn main() {
         );
     }
 
-    if let Some(client_secret) = resolve_credential(
-        &[
-            "NOTOPLUS_GOOGLE_CLIENT_SECRET",
-            "VITE_GOOGLE_DESKTOP_CLIENT_SECRET",
-        ],
-        &parsed_files,
-    ) && !client_secret.contains(['\r', '\n'])
+    if let Some(client_secret) =
+        resolve_credential(&["NOTOPLUS_GOOGLE_CLIENT_SECRET"], &parsed_files)
+        && !client_secret.contains(['\r', '\n'])
     {
         let _ = writeln!(
             out,

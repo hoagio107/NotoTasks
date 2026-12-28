@@ -4,11 +4,10 @@
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.1.0"
+  !define VERSION "2.1.1"
 !endif
 
 !define APP_NAME "NotoTasks"
-!define TASKS_EXE "notoplus-tasks.exe"
 !define TASKS_D2D_EXE "nototasks-d2d.exe"
 !define WIDGET_EXE "notoplus-widget.exe"
 !define DAEMON_EXE "notoplus-reminder-daemon.exe"
@@ -22,8 +21,8 @@ InstallDirRegKey HKCU "${UNINSTALL_REG_KEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 
-!define MUI_ICON "..\apps\tasks-desktop\assets\icon.ico"
-!define MUI_UNICON "..\apps\tasks-desktop\assets\icon.ico"
+!define MUI_ICON "..\apps\tasks-desktop-d2d\assets\icon.ico"
+!define MUI_UNICON "..\apps\tasks-desktop-d2d\assets\icon.ico"
 !define MUI_ABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME
@@ -40,16 +39,18 @@ SetCompressor /SOLID lzma
 
 Section "NotoTasks Core" SecCore
   SetOutPath "$INSTDIR"
-  File "${STAGE_DIR}\${TASKS_EXE}"
   File "${STAGE_DIR}\${TASKS_D2D_EXE}"
   File "${STAGE_DIR}\${WIDGET_EXE}"
   File "${STAGE_DIR}\${DAEMON_EXE}"
   File "${STAGE_DIR}\icon.ico"
   File "${STAGE_DIR}\README.txt"
 
+  ; Remove legacy GPUI binary & Start Menu shortcut from prior installations
+  Delete "$INSTDIR\notoplus-tasks.exe"
+  Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME} (Classic GPUI).lnk"
+
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\${TASKS_D2D_EXE}" "" "$INSTDIR\icon.ico"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME} (Classic GPUI).lnk" "$INSTDIR\${TASKS_EXE}" "" "$INSTDIR\icon.ico"
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\NotoTasks Widget.lnk" "$INSTDIR\${WIDGET_EXE}" "" "$INSTDIR\icon.ico"
   CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\${TASKS_D2D_EXE}" "" "$INSTDIR\icon.ico"
 
@@ -68,7 +69,7 @@ Section "Uninstall"
   ; Note: User Tasks/Habits Vault data & OAuth keyring credentials are intentionally preserved.
   Delete "$DESKTOP\${APP_NAME}.lnk"
   RMDir /r "$SMPROGRAMS\${APP_NAME}"
-  Delete "$INSTDIR\${TASKS_EXE}"
+  Delete "$INSTDIR\notoplus-tasks.exe"
   Delete "$INSTDIR\${TASKS_D2D_EXE}"
   Delete "$INSTDIR\${WIDGET_EXE}"
   Delete "$INSTDIR\${DAEMON_EXE}"
