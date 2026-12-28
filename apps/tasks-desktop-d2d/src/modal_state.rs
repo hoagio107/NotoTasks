@@ -4,9 +4,25 @@ use chrono::{Datelike, Local, NaiveDate};
 use notoplus_d2d::geom::Point;
 use notoplus_d2d::text_edit::TextBuffer;
 use notoplus_domain::models::{
-    HabitFrequency, HabitGoalType, HabitRecord, HabitTimeOfDay, ProjectRecord, ReminderRecord,
-    RepeatPositionRow, RepeatUnit, RepeatYearEachRow,
+    CloudSyncProvider, HabitFrequency, HabitGoalType, HabitRecord, HabitTimeOfDay, ProjectRecord,
+    ReminderRecord, RepeatPositionRow, RepeatUnit, RepeatYearEachRow,
 };
+use notoplus_storage::VaultProfileKey;
+use std::path::PathBuf;
+
+/// Shown when signing into a brand-new Cloud account on a PC that already has offline Local data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CloudOnboardingPrompt {
+    pub account_label: String,
+    pub provider: CloudSyncProvider,
+    pub target_key: VaultProfileKey,
+    pub target_vault_dir: PathBuf,
+    pub local_vault_dir: PathBuf,
+    pub local_tasks: usize,
+    pub local_projects: usize,
+    pub local_habits: usize,
+    pub local_focus: usize,
+}
 
 /// 40-color canonical Tauri/GPUI swatch catalog (10×4 grid) for Projects & Tags.
 pub(crate) const PALETTE_40: [&str; 40] = [

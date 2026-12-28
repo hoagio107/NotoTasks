@@ -23,6 +23,7 @@ pub const PCLOUD_CRED_SERVICE: &str = "NotoPlus.pCloud";
 pub const PCLOUD_CRED_ACCOUNT: &str = "default";
 const PCLOUD_META_FILE: &str = "pcloud_account.json";
 const PCLOUD_CLIENT_ID_FILE: &str = "pcloud_client_id.txt";
+const PCLOUD_LEGACY_SLOT_MIGRATED_FILE: &str = "pcloud_legacy_slot_migrated.txt";
 const PCLOUD_CALLBACK_TIMEOUT_SECS: u64 = 180;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +195,9 @@ pub async fn fetch_pcloud_userinfo_async(
             .unwrap_or_else(|| format!("pCloud error code {}", body.result));
         return Err(AuthError::OAuthRejected(msg));
     }
-    let uid = body.userid.unwrap_or(0);
+    let uid = body.userid.filter(|&id| id > 0).ok_or_else(|| {
+        AuthError::OAuthRejected("pCloud /userinfo returned missing or zero userid".to_string())
+    })?;
     let email = body
         .email
         .filter(|s| !s.trim().is_empty())
@@ -207,7 +210,17 @@ pub fn pcloud_meta_path(data_dir: &Path) -> PathBuf {
     data_dir.join(PCLOUD_META_FILE)
 }
 
-/// Saves public pCloud metadata to JSON and stores the bearer token in the OS Credential Store.
+/// Returns the isolated OS keyring account identifier for a pCloud numeric UID.
+#[must_use]
+pub fn pcloud_cred_account_for_uid(uid: u64) -> String {
+    if uid > 0 {
+        format!("uid:{uid}")
+    } else {
+        PCLOUD_CRED_ACCOUNT.to_string()
+    }
+}
+
+/// Saves public pCloud metadata to JSON and stores the bearer token in a UID-isolated OS Credential Store slot.
 ///
 /// # Errors
 /// Returns `AuthError` if OS keyring write or atomic JSON write fails.
@@ -217,9 +230,28 @@ pub fn save_pcloud_session(
     meta: &PCloudAccountMeta,
     bearer_token: &str,
 ) -> AuthResult<()> {
+    if meta.uid == 0 {
+        return Err(AuthError::OAuthRejected(
+            "pCloud session requires a non-zero numeric userid".to_string(),
+        ));
+    }
+    let prev_uid = load_pcloud_account_meta(data_dir).map(|m| m.uid);
+    let slot = pcloud_cred_account_for_uid(meta.uid);
     creds
-        .save_secret(PCLOUD_CRED_SERVICE, PCLOUD_CRED_ACCOUNT, bearer_token)
+        .save_secret(PCLOUD_CRED_SERVICE, &slot, bearer_token)
         .map_err(AuthError::Platform)?;
+    if let Some(old_uid) = prev_uid
+        && old_uid > 0
+        && old_uid != meta.uid
+    {
+        let old_slot = pcloud_cred_account_for_uid(old_uid);
+        let _ = creds.delete_secret(PCLOUD_CRED_SERVICE, &old_slot);
+    }
+    let _ = creds.delete_secret(PCLOUD_CRED_SERVICE, PCLOUD_CRED_ACCOUNT);
+    let _ = atomic_write_bytes(
+        &data_dir.join(PCLOUD_LEGACY_SLOT_MIGRATED_FILE),
+        format!("uid:{}", meta.uid).as_bytes(),
+    );
     let json = serde_json::to_vec_pretty(meta).map_err(|source| AuthError::Json {
         context: "serialize pcloud_account.json",
         source,
@@ -236,7 +268,7 @@ pub fn load_pcloud_account_meta(data_dir: &Path) -> Option<PCloudAccountMeta> {
     serde_json::from_str(&raw).ok()
 }
 
-/// Loads the saved pCloud bearer token from the OS Credential Store.
+/// Loads the saved pCloud bearer token from the legacy default OS Credential Store slot.
 ///
 /// # Errors
 /// Returns `AuthError::Platform` if reading OS keyring fails.
@@ -244,6 +276,53 @@ pub fn load_pcloud_bearer(creds: &dyn CredentialStore) -> AuthResult<Option<Stri
     creds
         .load_secret(PCLOUD_CRED_SERVICE, PCLOUD_CRED_ACCOUNT)
         .map_err(AuthError::Platform)
+}
+
+/// Loads the saved pCloud bearer token strictly for `uid` (zero cross-account fallback).
+///
+/// # Errors
+/// Returns `AuthError::Platform` if reading OS keyring fails.
+pub fn load_pcloud_bearer_for_uid(
+    creds: &dyn CredentialStore,
+    uid: u64,
+) -> AuthResult<Option<String>> {
+    let slot = pcloud_cred_account_for_uid(uid);
+    creds
+        .load_secret(PCLOUD_CRED_SERVICE, &slot)
+        .map_err(AuthError::Platform)
+}
+
+/// Loads the bearer token for the currently active pCloud account in `data_dir`, migrating
+/// a pre-isolation legacy `"default"` keyring slot into `uid:<uid>` once if present.
+///
+/// # Errors
+/// Returns `AuthError::Platform` if OS keyring access fails.
+pub fn load_active_pcloud_bearer(
+    data_dir: &Path,
+    creds: &dyn CredentialStore,
+) -> AuthResult<Option<String>> {
+    let Some(meta) = load_pcloud_account_meta(data_dir) else {
+        return Ok(None);
+    };
+    if meta.uid == 0 {
+        return Ok(None);
+    }
+    if let Some(tok) = load_pcloud_bearer_for_uid(creds, meta.uid)? {
+        return Ok(Some(tok));
+    }
+    let migrated_sentinel = data_dir.join(PCLOUD_LEGACY_SLOT_MIGRATED_FILE);
+    if !migrated_sentinel.is_file()
+        && let Some(legacy_tok) = load_pcloud_bearer(creds)?
+    {
+        let slot = pcloud_cred_account_for_uid(meta.uid);
+        creds
+            .save_secret(PCLOUD_CRED_SERVICE, &slot, &legacy_tok)
+            .map_err(AuthError::Platform)?;
+        let _ = creds.delete_secret(PCLOUD_CRED_SERVICE, PCLOUD_CRED_ACCOUNT);
+        let _ = atomic_write_bytes(&migrated_sentinel, format!("uid:{}", meta.uid).as_bytes());
+        return Ok(Some(legacy_tok));
+    }
+    Ok(None)
 }
 
 /// Persists the user's configured pCloud Client ID locally (public identifier, never a secret).
@@ -307,15 +386,25 @@ pub fn load_pcloud_client_id(data_dir: &Path) -> Option<String> {
         .or_else(load_embedded_pcloud_client_id)
 }
 
-/// Removes pCloud bearer credentials from OS keyring and deletes `pcloud_account.json`.
+/// Removes active pCloud bearer credentials from OS keyring and deletes `pcloud_account.json`.
 ///
 /// # Errors
 /// Returns `AuthError::Platform` if OS keyring deletion fails.
 pub fn disconnect_pcloud(data_dir: &Path, creds: &dyn CredentialStore) -> AuthResult<()> {
-    let _ = std::fs::remove_file(pcloud_meta_path(data_dir));
+    let prev_uid = load_pcloud_account_meta(data_dir).map(|m| m.uid);
+    if let Some(uid) = prev_uid
+        && uid > 0
+    {
+        let slot = pcloud_cred_account_for_uid(uid);
+        creds
+            .delete_secret(PCLOUD_CRED_SERVICE, &slot)
+            .map_err(AuthError::Platform)?;
+    }
     creds
         .delete_secret(PCLOUD_CRED_SERVICE, PCLOUD_CRED_ACCOUNT)
-        .map_err(AuthError::Platform)
+        .map_err(AuthError::Platform)?;
+    let _ = std::fs::remove_file(pcloud_meta_path(data_dir));
+    Ok(())
 }
 
 /// Connects pCloud using a redirect URL or fragment with optional CSRF `expected_state` verification.

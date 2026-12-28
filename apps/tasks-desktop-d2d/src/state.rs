@@ -2,9 +2,10 @@
 
 use crate::actions::Action;
 use crate::modal_state::{
-    CalendarHoverState, ConfirmModalState, ContextSubmenuState, DetailPickerState, FocusPresetTab,
-    FocusSidePanel, GanttScale, HabitEditorState, ProjectEditorState, SettingsSyncSubTab,
-    StatsChartMode, TagEditorState, ToolbarFilterLevel3, ToolbarLevel2,
+    CalendarHoverState, CloudOnboardingPrompt, ConfirmModalState, ContextSubmenuState,
+    DetailPickerState, FocusPresetTab, FocusSidePanel, GanttScale, HabitEditorState,
+    ProjectEditorState, SettingsSyncSubTab, StatsChartMode, TagEditorState, ToolbarFilterLevel3,
+    ToolbarLevel2,
 };
 use crate::runtime_io::SerializedTasksWriter;
 use chrono::{Datelike, Days, Local, NaiveDate};
@@ -14,12 +15,13 @@ use notoplus_d2d::geom::Point;
 use notoplus_d2d::text_edit::TextBuffer;
 use notoplus_d2d::ui::{FrameOutput, UiState};
 use notoplus_domain::models::{
-    DesktopPrefs, FocusSessionRecord, GlassMode, HabitFrequency, HabitGoalType, HabitRecord,
-    HabitTimeOfDay, LocaleMode, NotificationKind, Priority, ProjectRecord, RepeatConfig,
-    RepeatUnit, StoredNotification, TasksFileSnapshot, ThemeMode,
+    CloudSyncProvider, DesktopPrefs, FocusSessionRecord, GlassMode, HabitFrequency, HabitGoalType,
+    HabitRecord, HabitTimeOfDay, LocaleMode, NotificationKind, Priority, ProjectRecord,
+    RepeatConfig, RepeatUnit, StoredNotification, TasksFileSnapshot, ThemeMode,
 };
 use notoplus_domain::recurrence::naive_date_to_local_midnight_ms;
 use notoplus_domain::tasks_analytics::{StatisticsRange, TagSortOrder};
+use notoplus_storage::VaultProfileKey;
 use notoplus_sync::{
     AutoSyncRuntimeState, DirtyTracker, GoogleTasksSyncConfig, ReleaseInfo, SyncReport,
     SyncSingleFlight,
@@ -336,6 +338,8 @@ pub(crate) struct UpdaterUiState {
 pub(crate) struct AppState {
     pub data_dir: PathBuf,
     pub vault_dir: PathBuf,
+    pub active_profile_key: VaultProfileKey,
+    pub vault_generation: u64,
     pub prefs_path: PathBuf,
     pub hlc_node_id: String,
     pub snapshot: TasksFileSnapshot,
@@ -380,6 +384,9 @@ pub(crate) struct AppState {
     pub search_modal_open: bool,
     pub settings_open: bool,
     pub settings_category: SettingsCategory,
+    pub account_popover_open: bool,
+    pub cloud_onboarding: Option<CloudOnboardingPrompt>,
+    pub pending_wipe_confirm: Option<CloudSyncProvider>,
     pub notifications_open: bool,
     pub notifications_tab: NotificationsFilterTab,
     pub notifications: Vec<StoredNotification>,
@@ -728,6 +735,8 @@ impl AppState {
         Self {
             data_dir,
             vault_dir,
+            active_profile_key: VaultProfileKey::Local,
+            vault_generation: 0,
             prefs_path,
             hlc_node_id,
             snapshot,
@@ -762,6 +771,9 @@ impl AppState {
             search_modal_open: false,
             settings_open: false,
             settings_category: SettingsCategory::General,
+            account_popover_open: false,
+            cloud_onboarding: None,
+            pending_wipe_confirm: None,
             notifications_open: false,
             notifications_tab: NotificationsFilterTab::All,
             notifications: notifs,
@@ -1141,15 +1153,23 @@ pub(crate) type UpdateCheckPayload = (
 
 /// Shared background worker message sent back to wake the Direct2D UI thread.
 pub(crate) enum WorkerEvent {
-    ExternalTasksReloaded(Box<TasksFileSnapshot>),
+    ExternalTasksReloaded {
+        generation: u64,
+        snapshot: Box<TasksFileSnapshot>,
+    },
     ExternalPrefsReloaded(Box<DesktopPrefs>),
     SyncFinished {
+        generation: u64,
+        start_rev: u64,
         result: Result<(Box<TasksFileSnapshot>, SyncReport), String>,
         is_auto: bool,
     },
     GoogleConnected(Result<PublicGoogleAccount, String>),
     PCloudConnected(Result<PCloudAccountMeta, String>),
-    GoogleListsRefreshed(Result<GoogleTasksSyncConfig, String>),
+    GoogleListsRefreshed {
+        generation: u64,
+        result: Result<GoogleTasksSyncConfig, String>,
+    },
     UpdateChecked(Result<UpdateCheckPayload, String>),
     UpdateInstalled(Result<String, String>),
     TrayToggleShowHide,

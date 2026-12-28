@@ -25,11 +25,27 @@ class PomodoroModelsTest {
 
     @Test
     fun nextModeCyclesToLongBreakEveryFourthFocus() {
+        assertEquals(PomodoroMode.SHORT_BREAK, PomodoroEngine.nextModeAfter(PomodoroMode.FOCUS, 0))
         assertEquals(PomodoroMode.SHORT_BREAK, PomodoroEngine.nextModeAfter(PomodoroMode.FOCUS, 1))
         assertEquals(PomodoroMode.SHORT_BREAK, PomodoroEngine.nextModeAfter(PomodoroMode.FOCUS, 3))
         assertEquals(PomodoroMode.LONG_BREAK, PomodoroEngine.nextModeAfter(PomodoroMode.FOCUS, 4))
+        assertEquals(PomodoroMode.LONG_BREAK, PomodoroEngine.nextModeAfter(PomodoroMode.FOCUS, 8))
         assertEquals(PomodoroMode.FOCUS, PomodoroEngine.nextModeAfter(PomodoroMode.SHORT_BREAK, 1))
         assertEquals(PomodoroMode.FOCUS, PomodoroEngine.nextModeAfter(PomodoroMode.LONG_BREAK, 4))
+    }
+
+    @Test
+    fun pausedAndIdleStatesIgnoreWallClockDrift() {
+        val paused = PomodoroState(
+            mode = PomodoroMode.FOCUS,
+            status = PomodoroStatus.PAUSED,
+            focusMinutes = 25,
+            totalSeconds = 1500,
+            remainingSeconds = 600,
+            endAtMs = 1_000L,
+        )
+        assertEquals(600, paused.effectiveRemainingSeconds(9_999_999L))
+        assertEquals(0.6f, paused.progressFraction(9_999_999L), 0.001f)
     }
 
     @Test

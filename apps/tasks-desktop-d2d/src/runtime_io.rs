@@ -63,6 +63,13 @@ impl SerializedTasksWriter {
         Ok(true)
     }
 
+    /// Supersedes any queued background saves and waits for any active disk write to finish
+    /// (used right before shared-PC cloud cache wiping so queued writes cannot recreate deleted files).
+    pub(crate) fn invalidate_pending(&self) {
+        let _seq = self.next_sequence();
+        let _guard = self.io_lock.lock();
+    }
+
     /// Blocking flush (e.g. on close or pre-sync), superseding any earlier queued writes.
     ///
     /// # Errors
@@ -128,16 +135,31 @@ pub(crate) fn sync_widget_manifest(state: &AppState) {
     #[cfg(not(test))]
     let widget_root: Option<&Path> = None;
     let now_ms = Local::now().timestamp_millis();
+    let (account_id, account_name) = match &state.active_profile_key {
+        notoplus_storage::VaultProfileKey::Local => {
+            (LOCAL_PROFILE_SUB.to_string(), "Local".to_string())
+        }
+        notoplus_storage::VaultProfileKey::Google(sub) => {
+            let label = state
+                .active_google
+                .as_ref()
+                .filter(|g| g.google_sub == *sub)
+                .map_or_else(|| sub.clone(), |g| g.email.clone());
+            (sub.clone(), label)
+        }
+        notoplus_storage::VaultProfileKey::PCloud(uid) => {
+            let label = state
+                .pcloud_meta
+                .as_ref()
+                .filter(|p| p.uid == *uid)
+                .map_or_else(|| format!("pcloud:{uid}"), |p| p.email.clone());
+            (format!("pcloud:{uid}"), label)
+        }
+    };
     let _ = write_active_workspace_manifest(&WorkspaceManifestInput {
         widget_root,
-        account_id: state
-            .active_google
-            .as_ref()
-            .map_or(LOCAL_PROFILE_SUB, |a| a.google_sub.as_str()),
-        account_name: state
-            .active_google
-            .as_ref()
-            .map_or("Local", |a| a.email.as_str()),
+        account_id: &account_id,
+        account_name: &account_name,
         vault_dir: &state.vault_dir,
         theme: state.prefs.theme_mode,
         locale: state.prefs.locale,
@@ -305,6 +327,7 @@ pub(crate) fn evaluate_due_reminders_and_digest_at(
                 .entry(key.clone())
                 .or_insert(now_ms);
         }
+        state.prefs.prune_fired_due_keys(now_ms);
     }
     (snap_dirty, prefs_dirty, os_toasts)
 }
@@ -339,7 +362,11 @@ fn poll_task_and_habit_reminders(
                     body: item.time_label,
                     attribution: "NotoTasks".to_string(),
                 },
-                audio,
+                audio: if item.is_alarm {
+                    ToastAudioMode::Chime
+                } else {
+                    audio
+                },
                 is_alarm: item.is_alarm,
             });
         }
@@ -385,7 +412,11 @@ fn poll_task_and_habit_reminders(
                     body: hb.time_label,
                     attribution: "NotoTasks".to_string(),
                 },
-                audio,
+                audio: if hb.is_alarm {
+                    ToastAudioMode::Chime
+                } else {
+                    audio
+                },
                 is_alarm: hb.is_alarm,
             });
         }
@@ -401,11 +432,17 @@ fn poll_daily_digest(
     prefs_dirty: &mut bool,
     os_toasts: &mut Vec<QueuedOsToast>,
 ) {
-    let digest_key = format!("digest:{}", today.format("%Y-%m-%d"));
+    let today_ymd = today.format("%Y-%m-%d").to_string();
+    let digest_key = format!("digest:{today_ymd}");
     state.last_daily_digest_date = Some(today);
+    if state.prefs.last_daily_digest_date.as_deref() == Some(today_ymd.as_str()) {
+        state.fired_due_keys.insert(digest_key);
+        return;
+    }
     if !state.fired_due_keys.insert(digest_key) {
         return;
     }
+    state.prefs.last_daily_digest_date = Some(today_ymd);
     *prefs_dirty = true;
     let today_view = filter_tasks_for_view(
         &state.snapshot,

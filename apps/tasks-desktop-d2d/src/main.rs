@@ -30,12 +30,13 @@ use crate::state::{
 };
 use crate::tray::DesktopTrayController;
 use crate::workers::{
-    cancel_active_oauth, disconnect_pcloud_now, flush_snapshot_blocking, handle_window_focus_sync,
-    load_production_state, maybe_auto_check_updates_on_startup, persist_prefs_hlc,
-    persist_snapshot_bg, poll_auto_sync_tick, reconcile_external_prefs, resolve_data_dir,
-    spawn_cloud_sync, spawn_download_and_install_update, spawn_google_sign_in,
-    spawn_pcloud_redirect_connect, spawn_pcloud_sign_in, spawn_refresh_google_lists,
-    spawn_update_check, start_workspace_watcher, switch_local_vault_folder,
+    cancel_active_oauth, complete_cloud_onboarding, disconnect_pcloud_now, flush_snapshot_blocking,
+    handle_window_focus_sync, load_production_state, maybe_auto_check_updates_on_startup,
+    persist_prefs_hlc, persist_snapshot_bg, poll_auto_sync_tick, prepare_cloud_account_transition,
+    reconcile_external_prefs, resolve_data_dir, spawn_cloud_sync,
+    spawn_download_and_install_update, spawn_google_sign_in, spawn_pcloud_redirect_connect,
+    spawn_pcloud_sign_in, spawn_refresh_google_lists, spawn_update_check, start_workspace_watcher,
+    switch_local_vault_folder, switch_vault_after_sign_out,
 };
 use chrono::Local;
 use notoplus_auth::AuthSessionManager;
@@ -94,8 +95,8 @@ impl D2dTasksApp {
 
     fn cancel_settings_modal(&mut self) {
         if let Some(prev) = self.state.settings_draft_snapshot.take() {
-            let live_focus = self.state.prefs.focus_sessions.clone();
-            let live_notifs = self.state.prefs.notification_history.clone();
+            let live_focus = self.state.snapshot.focus_sessions.clone();
+            let live_notifs = self.state.notifications.clone();
             let live_fired = self.state.prefs.fired_due_keys.clone();
             self.state.prefs = prev;
             self.state.prefs.focus_sessions = live_focus;
@@ -106,18 +107,73 @@ impl D2dTasksApp {
         // Replay any deferred external prefs change that arrived while Settings was open
         let external = self.state.known_disk_prefs.clone();
         reconcile_external_prefs(&mut self.state, external);
+        sync_reminder_daemon(&self.state);
         self.sync_tray_labels();
     }
 
-    fn save_settings_modal(&mut self) {
+    fn reconcile_active_provider_vault(&mut self, handle: &WindowHandle, trigger_sync: bool) {
+        let target_key = crate::workers::resolve_active_profile_key(
+            self.state.prefs.cloud_sync_provider,
+            self.state.active_google.as_ref(),
+            self.state.pcloud_meta.as_ref(),
+        );
+        if target_key == self.state.active_profile_key {
+            return;
+        }
+        match target_key {
+            notoplus_storage::VaultProfileKey::Local => {
+                if let Err(err) = switch_vault_after_sign_out(&mut self.state, None) {
+                    self.state.push_toast(err, true);
+                } else {
+                    self.watcher = start_workspace_watcher(
+                        &mut self.state,
+                        Arc::clone(&self.queue),
+                        handle.clone(),
+                    );
+                }
+            }
+            notoplus_storage::VaultProfileKey::Google(sub) => {
+                let label = self
+                    .state
+                    .active_google
+                    .as_ref()
+                    .map_or_else(|| sub.clone(), |g| g.email.clone());
+                self.activate_cloud_profile_and_sync(
+                    notoplus_storage::VaultProfileKey::Google(sub),
+                    label,
+                    notoplus_domain::models::CloudSyncProvider::GoogleDrive,
+                    handle,
+                    !trigger_sync,
+                );
+            }
+            notoplus_storage::VaultProfileKey::PCloud(uid) => {
+                let label = self
+                    .state
+                    .pcloud_meta
+                    .as_ref()
+                    .map_or_else(|| format!("pcloud:{uid}"), |p| p.email.clone());
+                self.activate_cloud_profile_and_sync(
+                    notoplus_storage::VaultProfileKey::PCloud(uid),
+                    label,
+                    notoplus_domain::models::CloudSyncProvider::PCloud,
+                    handle,
+                    !trigger_sync,
+                );
+            }
+        }
+    }
+
+    fn save_settings_modal(&mut self, handle: &WindowHandle) {
         let typed_repo = self.state.update_repo_buf.text().trim().to_string();
         if !typed_repo.is_empty() {
             self.state.prefs.update_repo = typed_repo;
         }
         self.state.settings_draft_snapshot = None;
         self.state.settings_open = false;
+        self.reconcile_active_provider_vault(handle, false);
         persist_prefs_hlc(&mut self.state);
         sync_widget_manifest(&self.state);
+        sync_reminder_daemon(&self.state);
         self.sync_tray_labels();
     }
 
@@ -137,24 +193,19 @@ impl D2dTasksApp {
                 }
                 self.state.settings_open = true;
                 self.state.settings_category = cat;
+                self.state.account_popover_open = false;
                 self.state.notifications_open = false;
                 self.state.search_modal_open = false;
                 self.state.context_menu = None;
                 self.state.context_submenu = None;
             }
+            Action::ToggleAccountPopover => self.toggle_account_popover(),
             Action::CancelSettingsModal => self.cancel_settings_modal(),
-            Action::SaveSettingsModal => self.save_settings_modal(),
-            Action::ResetSettingsToDefaults => {
-                self.state.prefs = DesktopPrefs {
-                    focus_sessions: self.state.prefs.focus_sessions.clone(),
-                    notification_history: self.state.prefs.notification_history.clone(),
-                    fired_due_keys: self.state.prefs.fired_due_keys.clone(),
-                    d2d_window_bounds: self.state.prefs.d2d_window_bounds.clone(),
-                    ..DesktopPrefs::default()
-                };
-            }
+            Action::SaveSettingsModal => self.save_settings_modal(handle),
+            Action::ResetSettingsToDefaults => self.reset_settings_to_defaults(handle),
             Action::ToggleNotifications => {
                 self.state.notifications_open = !self.state.notifications_open;
+                self.state.account_popover_open = false;
                 self.state.context_menu = None;
             }
             Action::SetNotificationsTab(tab) => {
@@ -175,29 +226,11 @@ impl D2dTasksApp {
                 self.state.prefs.notification_history.clear();
                 persist_prefs_hlc(&mut self.state);
             }
-            Action::ClickNotification(id) => {
-                let mut target_task: Option<String> = None;
-                for n in &mut self.state.notifications {
-                    if n.id == id {
-                        n.unread = false;
-                        target_task.clone_from(&n.task_id);
-                    }
-                }
-                self.state
-                    .prefs
-                    .notification_history
-                    .clone_from(&self.state.notifications);
-                persist_prefs_hlc(&mut self.state);
-                if let Some(tid) = target_task {
-                    self.state.notifications_open = false;
-                    self.state.active_section = NavSection::Tasks;
-                    self.state.task_tab = TaskSubTab::All;
-                    crate::mutators::select_task(&mut self.state, &tid);
-                }
-            }
+            Action::ClickNotification(id) => self.handle_click_notification(&id),
             Action::ToggleSearchModal => {
                 self.state.search_modal_open = !self.state.search_modal_open;
                 self.state.settings_open = false;
+                self.state.account_popover_open = false;
                 if self.state.search_modal_open {
                     self.state.active_input = Some(InputTarget::Search);
                     self.state.ui_state.focused_id =
@@ -224,6 +257,13 @@ impl D2dTasksApp {
             }
             Action::SyncNow
             | Action::ForceFullGoogleTasksSync
+            | Action::SignInWithGoogle
+            | Action::SignInWithPCloud
+            | Action::UseLocalAccount
+            | Action::ConfirmCloudOnboarding { .. }
+            | Action::RequestSignOutAndWipe(_)
+            | Action::ConfirmSignOutAndWipe(_)
+            | Action::CancelSignOutAndWipe
             | Action::ConnectGoogle
             | Action::DisconnectGoogle
             | Action::ConnectPCloud
@@ -242,11 +282,72 @@ impl D2dTasksApp {
         }
     }
 
+    fn handle_click_notification(&mut self, id: &str) {
+        let mut target_task: Option<String> = None;
+        for n in &mut self.state.notifications {
+            if n.id == id {
+                n.unread = false;
+                target_task.clone_from(&n.task_id);
+            }
+        }
+        self.state
+            .prefs
+            .notification_history
+            .clone_from(&self.state.notifications);
+        persist_prefs_hlc(&mut self.state);
+        if let Some(tid) = target_task {
+            self.state.notifications_open = false;
+            self.state.active_section = NavSection::Tasks;
+            self.state.task_tab = TaskSubTab::All;
+            crate::mutators::select_task(&mut self.state, &tid);
+        }
+    }
+
+    fn switch_to_local_account(&mut self, handle: &WindowHandle) {
+        cancel_active_oauth(&mut self.state);
+        self.flush_detail_draft_if_dirty();
+        flush_snapshot_blocking(&self.state, self.watcher.as_deref());
+        if self.state.active_google.is_some() {
+            let _ = self.auth_manager.sign_out_active();
+            self.state.active_google = None;
+            self.state.gtasks_scope_required = false;
+            self.state.google_tasks_config.is_enabled = false;
+            let _ = save_google_tasks_sync_config(
+                &self.state.vault_dir,
+                &self.state.google_tasks_config,
+            );
+        }
+        if self.state.pcloud_meta.is_some() {
+            disconnect_pcloud_now(&mut self.state);
+        }
+        self.state.prefs.auto_sync_enabled = false;
+        self.state.account_popover_open = false;
+        self.state.pending_wipe_confirm = None;
+        persist_prefs_hlc(&mut self.state);
+        if let Err(err) = switch_vault_after_sign_out(&mut self.state, None) {
+            self.state.push_toast(err, true);
+        } else {
+            self.watcher =
+                start_workspace_watcher(&mut self.state, Arc::clone(&self.queue), handle.clone());
+            let msg = match self.state.prefs.locale {
+                LocaleMode::Vi => {
+                    "Đang dùng tài khoản Local (có thể bật đồng bộ sau trong Cài đặt)"
+                }
+                LocaleMode::En => {
+                    "Using Local account (you can connect cloud sync anytime in Settings)"
+                }
+            };
+            self.state.push_toast(msg, false);
+        }
+    }
+
     fn close_all_overlays(&mut self) {
         if self.state.settings_open {
             self.cancel_settings_modal();
         }
         self.state.search_modal_open = false;
+        self.state.account_popover_open = false;
+        self.state.pending_wipe_confirm = None;
         self.state.notifications_open = false;
         self.state.show_toolbar_popover = false;
         self.state.toolbar_level2 = None;
@@ -268,10 +369,281 @@ impl D2dTasksApp {
         self.state.show_tag_sort_popover = false;
     }
 
+    fn toggle_account_popover(&mut self) {
+        self.state.account_popover_open = !self.state.account_popover_open;
+        if self.state.account_popover_open {
+            self.state.notifications_open = false;
+            self.state.search_modal_open = false;
+            self.state.context_menu = None;
+            self.state.context_submenu = None;
+        } else {
+            self.state.pending_wipe_confirm = None;
+        }
+    }
+
+    fn reset_settings_to_defaults(&mut self, handle: &WindowHandle) {
+        self.state.prefs = DesktopPrefs {
+            focus_sessions: self.state.snapshot.focus_sessions.clone(),
+            notification_history: self.state.notifications.clone(),
+            fired_due_keys: self.state.prefs.fired_due_keys.clone(),
+            d2d_window_bounds: self.state.prefs.d2d_window_bounds.clone(),
+            ..DesktopPrefs::default()
+        };
+        self.state
+            .update_repo_buf
+            .set_text(notoplus_sync::DEFAULT_UPDATE_REPO);
+        sync_reminder_daemon(&self.state);
+        self.sync_tray_labels();
+        if !self.state.settings_open {
+            self.reconcile_active_provider_vault(handle, false);
+        }
+    }
+
+    fn activate_cloud_profile_and_sync(
+        &mut self,
+        key: notoplus_storage::VaultProfileKey,
+        label: String,
+        provider: notoplus_domain::models::CloudSyncProvider,
+        handle: &WindowHandle,
+        is_auto: bool,
+    ) {
+        self.flush_detail_draft_if_dirty();
+        flush_snapshot_blocking(&self.state, self.watcher.as_deref());
+        match prepare_cloud_account_transition(&mut self.state, key, label, provider) {
+            Ok(true) => {
+                self.watcher = start_workspace_watcher(
+                    &mut self.state,
+                    Arc::clone(&self.queue),
+                    handle.clone(),
+                );
+                spawn_cloud_sync(
+                    &mut self.state,
+                    &self.auth_manager,
+                    Arc::clone(&self.queue),
+                    handle.clone(),
+                    self.watcher.as_deref(),
+                    false,
+                    is_auto,
+                );
+            }
+            Ok(false) => {
+                // Waiting for user Merge-vs-Separate decision in `cloud_onboarding` modal.
+            }
+            Err(err) => self.state.push_toast(err, true),
+        }
+    }
+
+    fn sign_out_cloud_provider(
+        &mut self,
+        provider: notoplus_domain::models::CloudSyncProvider,
+        wipe_local_cache: bool,
+        handle: &WindowHandle,
+    ) {
+        if wipe_local_cache && self.state.syncing {
+            let msg = match self.state.prefs.locale {
+                LocaleMode::Vi => "Đang đồng bộ — vui lòng đợi đồng bộ xong rồi xóa bản đệm",
+                LocaleMode::En => "Sync is in progress — please wait before wiping local cache",
+            };
+            self.state.push_toast(msg, true);
+            return;
+        }
+        self.flush_detail_draft_if_dirty();
+        if !wipe_local_cache {
+            flush_snapshot_blocking(&self.state, self.watcher.as_deref());
+        }
+        let wiped_key = match provider {
+            notoplus_domain::models::CloudSyncProvider::GoogleDrive => {
+                let prev_sub = self
+                    .state
+                    .active_google
+                    .as_ref()
+                    .map(|g| g.google_sub.clone());
+                if wipe_local_cache && let Some(ref sub) = prev_sub {
+                    let _ = self.auth_manager.remove_account(
+                        sub,
+                        self.state.prefs.theme_mode,
+                        self.state.prefs.locale,
+                    );
+                } else {
+                    let _ = self.auth_manager.sign_out_active();
+                }
+                self.state.active_google = None;
+                self.state.gtasks_scope_required = false;
+                self.state.google_tasks_config.is_enabled = false;
+                let _ = save_google_tasks_sync_config(
+                    &self.state.vault_dir,
+                    &self.state.google_tasks_config,
+                );
+                prev_sub
+                    .filter(|_| wipe_local_cache)
+                    .map(notoplus_storage::VaultProfileKey::Google)
+            }
+            notoplus_domain::models::CloudSyncProvider::PCloud => {
+                let prev_uid = self.state.pcloud_meta.as_ref().map(|p| p.uid);
+                disconnect_pcloud_now(&mut self.state);
+                prev_uid
+                    .filter(|_| wipe_local_cache)
+                    .map(notoplus_storage::VaultProfileKey::PCloud)
+            }
+        };
+        self.state.pending_wipe_confirm = None;
+        if let Err(err) = switch_vault_after_sign_out(&mut self.state, wiped_key.as_ref()) {
+            self.state.push_toast(err, true);
+        } else {
+            persist_prefs_hlc(&mut self.state);
+            self.watcher =
+                start_workspace_watcher(&mut self.state, Arc::clone(&self.queue), handle.clone());
+            if wipe_local_cache {
+                let msg = match self.state.prefs.locale {
+                    LocaleMode::Vi => "Đã đăng xuất & xóa bản đệm cục bộ trên máy này",
+                    LocaleMode::En => "Signed out & wiped local cache on this device",
+                };
+                self.state.push_toast(msg, false);
+            }
+        }
+    }
+
+    fn dispatch_account_sign_in(&mut self, action: &Action, handle: &WindowHandle) {
+        match action {
+            Action::SignInWithGoogle => {
+                self.state.prefs.cloud_sync_provider =
+                    notoplus_domain::models::CloudSyncProvider::GoogleDrive;
+                self.state.prefs.auto_sync_enabled = true;
+                persist_prefs_hlc(&mut self.state);
+                if let Some(acct) = self.state.active_google.clone() {
+                    self.state.account_popover_open = false;
+                    self.activate_cloud_profile_and_sync(
+                        notoplus_storage::VaultProfileKey::Google(acct.google_sub),
+                        acct.email,
+                        notoplus_domain::models::CloudSyncProvider::GoogleDrive,
+                        handle,
+                        false,
+                    );
+                } else {
+                    spawn_google_sign_in(
+                        &mut self.state,
+                        &self.auth_manager,
+                        Arc::clone(&self.queue),
+                        handle.clone(),
+                    );
+                }
+            }
+            Action::SignInWithPCloud => {
+                self.state.prefs.cloud_sync_provider =
+                    notoplus_domain::models::CloudSyncProvider::PCloud;
+                self.state.prefs.auto_sync_enabled = true;
+                persist_prefs_hlc(&mut self.state);
+                if let Some(meta) = self.state.pcloud_meta.clone() {
+                    self.state.account_popover_open = false;
+                    self.activate_cloud_profile_and_sync(
+                        notoplus_storage::VaultProfileKey::PCloud(meta.uid),
+                        meta.email,
+                        notoplus_domain::models::CloudSyncProvider::PCloud,
+                        handle,
+                        false,
+                    );
+                } else {
+                    spawn_pcloud_sign_in(&mut self.state, Arc::clone(&self.queue), handle.clone());
+                }
+            }
+            Action::UseLocalAccount => self.switch_to_local_account(handle),
+            Action::ConfirmCloudOnboarding { merge_local } => {
+                match complete_cloud_onboarding(&mut self.state, *merge_local) {
+                    Ok(true) => {
+                        self.watcher = start_workspace_watcher(
+                            &mut self.state,
+                            Arc::clone(&self.queue),
+                            handle.clone(),
+                        );
+                        if self.state.active_google.is_some() {
+                            spawn_refresh_google_lists(
+                                &self.state,
+                                &self.auth_manager,
+                                Arc::clone(&self.queue),
+                                handle.clone(),
+                            );
+                        }
+                        spawn_cloud_sync(
+                            &mut self.state,
+                            &self.auth_manager,
+                            Arc::clone(&self.queue),
+                            handle.clone(),
+                            self.watcher.as_deref(),
+                            false,
+                            false,
+                        );
+                    }
+                    Ok(false) => {}
+                    Err(err) => self.state.push_toast(err, true),
+                }
+            }
+            Action::RequestSignOutAndWipe(prov) => {
+                self.state.pending_wipe_confirm = Some(*prov);
+            }
+            Action::CancelSignOutAndWipe => {
+                self.state.pending_wipe_confirm = None;
+            }
+            Action::ConfirmSignOutAndWipe(prov) => {
+                self.sign_out_cloud_provider(*prov, true, handle);
+            }
+            Action::DisconnectGoogle => {
+                self.sign_out_cloud_provider(
+                    notoplus_domain::models::CloudSyncProvider::GoogleDrive,
+                    false,
+                    handle,
+                );
+            }
+            Action::DisconnectPCloud => {
+                self.sign_out_cloud_provider(
+                    notoplus_domain::models::CloudSyncProvider::PCloud,
+                    false,
+                    handle,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_choose_local_vault_folder(&mut self, handle: &WindowHandle) {
+        self.flush_detail_draft_if_dirty();
+        if self.state.active_profile_key != notoplus_storage::VaultProfileKey::Local {
+            let msg = match self.state.prefs.locale {
+                LocaleMode::Vi => {
+                    "Kho Cloud được cô lập theo tài khoản; hãy chuyển sang Local để đổi thư mục."
+                }
+                LocaleMode::En => {
+                    "Cloud vaults are isolated per account; switch to Local to change folders."
+                }
+            };
+            self.state.push_toast(msg, true);
+            return;
+        }
+        let copy = copy_for(self.state.prefs.locale);
+        if let Ok(Some(folder)) =
+            pick_vault_folder(copy.settings_local_vault, Some(&self.state.vault_dir))
+        {
+            match switch_local_vault_folder(&mut self.state, folder) {
+                Ok(()) => {
+                    self.watcher = start_workspace_watcher(
+                        &mut self.state,
+                        Arc::clone(&self.queue),
+                        handle.clone(),
+                    );
+                    self.state
+                        .push_toast(self.state.vault_dir.to_string_lossy().to_string(), false);
+                }
+                Err(err) => self.state.push_toast(err, true),
+            }
+        }
+    }
+
     fn dispatch_io_action(&mut self, action: &Action, handle: &WindowHandle) {
         match action {
             Action::SyncNow | Action::ForceFullGoogleTasksSync => {
                 self.flush_detail_draft_if_dirty();
+                if self.state.settings_open {
+                    self.reconcile_active_provider_vault(handle, true);
+                }
                 let force = matches!(action, Action::ForceFullGoogleTasksSync);
                 spawn_cloud_sync(
                     &mut self.state,
@@ -283,22 +655,21 @@ impl D2dTasksApp {
                     false,
                 );
             }
+            Action::SignInWithGoogle
+            | Action::SignInWithPCloud
+            | Action::UseLocalAccount
+            | Action::ConfirmCloudOnboarding { .. }
+            | Action::RequestSignOutAndWipe(_)
+            | Action::ConfirmSignOutAndWipe(_)
+            | Action::CancelSignOutAndWipe
+            | Action::DisconnectGoogle
+            | Action::DisconnectPCloud => self.dispatch_account_sign_in(action, handle),
             Action::ConnectGoogle => {
                 spawn_google_sign_in(
                     &mut self.state,
                     &self.auth_manager,
                     Arc::clone(&self.queue),
                     handle.clone(),
-                );
-            }
-            Action::DisconnectGoogle => {
-                let _ = self.auth_manager.sign_out_active();
-                self.state.active_google = None;
-                self.state.gtasks_scope_required = false;
-                self.state.google_tasks_config.is_enabled = false;
-                let _ = save_google_tasks_sync_config(
-                    &self.state.vault_dir,
-                    &self.state.google_tasks_config,
                 );
             }
             Action::ConnectPCloud => {
@@ -312,7 +683,6 @@ impl D2dTasksApp {
                 );
             }
             Action::CancelOAuth => cancel_active_oauth(&mut self.state),
-            Action::DisconnectPCloud => disconnect_pcloud_now(&mut self.state),
             Action::RefreshGoogleLists => {
                 spawn_refresh_google_lists(
                     &self.state,
@@ -351,27 +721,7 @@ impl D2dTasksApp {
                 };
                 let _ = open_external_url(&format!("https://github.com/{repo}/issues"));
             }
-            Action::ChooseLocalVaultFolder => {
-                let copy = copy_for(self.state.prefs.locale);
-                if let Ok(Some(folder)) =
-                    pick_vault_folder(copy.settings_local_vault, Some(&self.state.vault_dir))
-                {
-                    match switch_local_vault_folder(&mut self.state, folder) {
-                        Ok(()) => {
-                            self.watcher = start_workspace_watcher(
-                                &mut self.state,
-                                Arc::clone(&self.queue),
-                                handle.clone(),
-                            );
-                            self.state.push_toast(
-                                self.state.vault_dir.to_string_lossy().to_string(),
-                                false,
-                            );
-                        }
-                        Err(err) => self.state.push_toast(err, true),
-                    }
-                }
-            }
+            Action::ChooseLocalVaultFolder => self.handle_choose_local_vault_folder(handle),
             Action::OpenVaultInExplorer => {
                 if let Err(err) = open_folder_in_explorer(&self.state.vault_dir) {
                     self.state.push_toast(err.to_string(), true);
@@ -744,6 +1094,17 @@ impl D2dTasksApp {
             self.state.toolbar_filter_level3 = None;
             return true;
         }
+        if self.state.pending_wipe_confirm.take().is_some() {
+            return true;
+        }
+        if self.state.account_popover_open {
+            self.state.account_popover_open = false;
+            return true;
+        }
+        if self.state.show_tag_sort_popover {
+            self.state.show_tag_sort_popover = false;
+            return true;
+        }
         if self.state.notifications_open {
             self.state.notifications_open = false;
             return true;
@@ -752,6 +1113,9 @@ impl D2dTasksApp {
     }
 
     fn handle_escape_layer(&mut self, handle: &WindowHandle) {
+        if self.state.cloud_onboarding.is_some() {
+            return;
+        }
         // Strict 1-layer-per-Escape priority chain matching GPUI `shell.rs:1781-1861`
         if self.try_close_top_modal() || self.try_close_top_popover() {
             return;
@@ -769,6 +1133,9 @@ impl D2dTasksApp {
     }
 
     fn handle_key_down(&mut self, key: Key, mods: Modifiers, handle: &WindowHandle) -> bool {
+        if self.state.cloud_onboarding.is_some() {
+            return true;
+        }
         let editing_text = self.state.active_input.is_some();
         if mods.ctrl {
             match key {
@@ -1210,6 +1577,8 @@ impl D2dTasksApp {
 
     fn handle_sync_finished(
         &mut self,
+        generation: u64,
+        start_rev: u64,
         result: Result<
             (
                 Box<notoplus_domain::models::TasksFileSnapshot>,
@@ -1219,16 +1588,31 @@ impl D2dTasksApp {
         >,
         is_auto: bool,
     ) {
-        let copy = copy_for(self.state.prefs.locale);
         self.state.syncing = false;
+        if generation != self.state.vault_generation {
+            log::info!("Dropped stale SyncFinished from prior vault generation {generation}");
+            return;
+        }
+        let copy = copy_for(self.state.prefs.locale);
         match result {
             Ok((snap, rep)) => {
                 self.state.gtasks_scope_required = false;
+                let next_snap = if self.state.dirty_tracker.current_revision() > start_rev {
+                    let now_ms = Local::now().timestamp_millis();
+                    notoplus_sync::reconcile_tasks_sync_data(
+                        &self.state.snapshot,
+                        Some(&snap),
+                        now_ms,
+                    )
+                    .merged
+                } else {
+                    *snap
+                };
                 self.state
                     .prefs
                     .focus_sessions
-                    .clone_from(&snap.focus_sessions);
-                self.state.snapshot = *snap;
+                    .clone_from(&next_snap.focus_sessions);
+                self.state.snapshot = next_snap;
                 self.state.google_tasks_config =
                     load_google_tasks_sync_config(&self.state.vault_dir).unwrap_or_default();
                 let summary = format!(
@@ -1296,6 +1680,16 @@ impl D2dTasksApp {
             WorkerEvent::TrayQuit => {
                 self.flush_detail_draft_if_dirty();
                 flush_snapshot_blocking(&self.state, self.watcher.as_deref());
+                if let Some(bounds) = handle.current_bounds() {
+                    self.state.prefs.d2d_window_bounds = Some(bounds);
+                    persist_prefs_hlc(&mut self.state);
+                }
+                if let Some(stop) = self.state.prefs_watch_stop.take() {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if self.state.prefs.notifications.background_daemon_enabled {
+                    let _ = launch_reminder_daemon(Some(&self.state.vault_dir));
+                }
                 self.state.force_quit = true;
                 handle.force_destroy();
             }
@@ -1303,79 +1697,117 @@ impl D2dTasksApp {
         }
     }
 
+    fn handle_google_connected_event(
+        &mut self,
+        res: Result<notoplus_auth::PublicGoogleAccount, String>,
+        handle: &WindowHandle,
+    ) {
+        let copy = copy_for(self.state.prefs.locale);
+        self.state.connecting_auth = false;
+        self.state.oauth_cancel_flag = None;
+        match res {
+            Ok(acct) => {
+                let sub = acct.google_sub.clone();
+                let email = acct.email.clone();
+                self.state.active_google = Some(acct);
+                self.state.account_popover_open = false;
+                self.state.gtasks_scope_required = false;
+                self.state.push_toast(copy.settings_connected, false);
+                if self.state.prefs.cloud_sync_provider
+                    == notoplus_domain::models::CloudSyncProvider::GoogleDrive
+                {
+                    self.activate_cloud_profile_and_sync(
+                        notoplus_storage::VaultProfileKey::Google(sub),
+                        email,
+                        notoplus_domain::models::CloudSyncProvider::GoogleDrive,
+                        handle,
+                        true,
+                    );
+                } else {
+                    sync_widget_manifest(&self.state);
+                }
+                if self.state.cloud_onboarding.is_none() {
+                    spawn_refresh_google_lists(
+                        &self.state,
+                        &self.auth_manager,
+                        Arc::clone(&self.queue),
+                        handle.clone(),
+                    );
+                }
+            }
+            Err(err) => self.state.push_toast(err, true),
+        }
+    }
+
     fn handle_worker_event(&mut self, ev: WorkerEvent, handle: &WindowHandle) {
         let copy = copy_for(self.state.prefs.locale);
         match ev {
-            WorkerEvent::ExternalTasksReloaded(snap) => {
-                if !self.state.syncing && self.state.detail_dirty_since_ms.is_none() {
-                    self.state.snapshot = *snap;
+            WorkerEvent::ExternalTasksReloaded {
+                generation,
+                snapshot,
+            } => {
+                if generation == self.state.vault_generation
+                    && !self.state.syncing
+                    && self.state.detail_dirty_since_ms.is_none()
+                {
+                    self.state.snapshot = *snapshot;
                 }
             }
             WorkerEvent::ExternalPrefsReloaded(p) => {
                 reconcile_external_prefs(&mut self.state, *p);
                 self.sync_tray_labels();
             }
-            WorkerEvent::SyncFinished { result, is_auto } => {
-                self.handle_sync_finished(result, is_auto);
+            WorkerEvent::SyncFinished {
+                generation,
+                start_rev,
+                result,
+                is_auto,
+            } => {
+                self.handle_sync_finished(generation, start_rev, result, is_auto);
             }
-            WorkerEvent::GoogleConnected(res) => {
-                self.state.connecting_auth = false;
-                self.state.oauth_cancel_flag = None;
-                match res {
-                    Ok(acct) => {
-                        self.state.active_google = Some(acct);
-                        self.state.gtasks_scope_required = false;
-                        self.state.push_toast(copy.settings_connected, false);
-                        sync_widget_manifest(&self.state);
-                        spawn_refresh_google_lists(
-                            &self.state,
-                            &self.auth_manager,
-                            Arc::clone(&self.queue),
-                            handle.clone(),
-                        );
-                        spawn_cloud_sync(
-                            &mut self.state,
-                            &self.auth_manager,
-                            Arc::clone(&self.queue),
-                            handle.clone(),
-                            self.watcher.as_deref(),
-                            false,
-                            true,
-                        );
-                    }
-                    Err(err) => self.state.push_toast(err, true),
-                }
-            }
+            WorkerEvent::GoogleConnected(res) => self.handle_google_connected_event(res, handle),
             WorkerEvent::PCloudConnected(res) => {
                 self.state.connecting_auth = false;
                 self.state.oauth_cancel_flag = None;
                 match res {
                     Ok(meta) => {
+                        let uid = meta.uid;
+                        let email = meta.email.clone();
                         self.state.pcloud_meta = Some(meta);
+                        self.state.account_popover_open = false;
                         self.state.pcloud_redirect_buf.clear();
                         self.state.push_toast(copy.settings_connected, false);
-                        spawn_cloud_sync(
-                            &mut self.state,
-                            &self.auth_manager,
-                            Arc::clone(&self.queue),
-                            handle.clone(),
-                            self.watcher.as_deref(),
-                            false,
-                            true,
-                        );
+                        if self.state.prefs.cloud_sync_provider
+                            == notoplus_domain::models::CloudSyncProvider::PCloud
+                        {
+                            self.activate_cloud_profile_and_sync(
+                                notoplus_storage::VaultProfileKey::PCloud(uid),
+                                email,
+                                notoplus_domain::models::CloudSyncProvider::PCloud,
+                                handle,
+                                true,
+                            );
+                        } else {
+                            sync_widget_manifest(&self.state);
+                        }
                     }
                     Err(err) => self.state.push_toast(err, true),
                 }
             }
-            WorkerEvent::GoogleListsRefreshed(res) => match res {
-                Ok(cfg) => self.state.google_tasks_config = cfg,
-                Err(err) => {
-                    if err.contains("403") || err.to_lowercase().contains("scope") {
-                        self.state.gtasks_scope_required = true;
-                    }
-                    self.state.push_toast(err, true);
+            WorkerEvent::GoogleListsRefreshed { generation, result } => {
+                if generation != self.state.vault_generation {
+                    return;
                 }
-            },
+                match result {
+                    Ok(cfg) => self.state.google_tasks_config = cfg,
+                    Err(err) => {
+                        if err.contains("403") || err.to_lowercase().contains("scope") {
+                            self.state.gtasks_scope_required = true;
+                        }
+                        self.state.push_toast(err, true);
+                    }
+                }
+            }
             WorkerEvent::UpdateChecked(res) => {
                 self.state.updater.checking = false;
                 match res {
@@ -1907,6 +2339,24 @@ fn configure_smoke_overlay_route(state: &mut AppState, view_name: &str) {
             state.active_section = NavSection::Tasks;
             state.notifications_open = true;
         }
+        "account" => {
+            state.active_section = NavSection::Tasks;
+            state.account_popover_open = true;
+        }
+        "onboarding" => {
+            state.active_section = NavSection::Tasks;
+            state.cloud_onboarding = Some(crate::modal_state::CloudOnboardingPrompt {
+                account_label: "alice@example.com".to_string(),
+                provider: notoplus_domain::models::CloudSyncProvider::GoogleDrive,
+                target_key: notoplus_storage::VaultProfileKey::Google("sub-demo".to_string()),
+                target_vault_dir: PathBuf::from("demo/vaults/google_demo"),
+                local_vault_dir: PathBuf::from("demo/vaults/local"),
+                local_tasks: 5,
+                local_projects: 2,
+                local_habits: 2,
+                local_focus: 3,
+            });
+        }
         "toolbar" => {
             state.active_section = NavSection::Tasks;
             state.show_toolbar_popover = true;
@@ -2052,6 +2502,9 @@ fn main() -> anyhow::Result<()> {
         #[expect(clippy::cast_possible_truncation, reason = "Screen Y fits in i32")]
         y: bounds.as_ref().map(|b| b.y.round() as i32),
         maximized: bounds.as_ref().is_some_and(|b| b.is_maximized),
+        min_width: None,
+        min_height: None,
+        tool_window: false,
     };
 
     let queue: WorkerQueue = Arc::new(Mutex::new(Vec::new()));

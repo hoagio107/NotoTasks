@@ -79,3 +79,15 @@ pub struct GoogleTasksConfigDto {
     pub last_synced_at_ms: Option<i64>,
     pub mappings: Vec<GoogleTaskListMappingDto>,
 }
+
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct AccountVaultTransitionDto {
+    pub needs_local_merge_choice: bool,
+    pub switched_immediately: bool,
+    pub account_label: String,
+    pub provider: MobileCloudProvider,
+    pub local_tasks_count: u32,
+    pub local_projects_count: u32,
+    pub local_habits_count: u32,
+    pub local_focus_count: u32,
+}

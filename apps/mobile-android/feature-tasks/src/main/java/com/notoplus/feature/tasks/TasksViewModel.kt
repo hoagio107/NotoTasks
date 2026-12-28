@@ -70,6 +70,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             NotoCoreRuntime.tasksRefreshEvents.collect { queryDelegate.reloadFromDiskAndRefresh() }
         }
+        syncDelegate.restorePendingTransitionIfAny()
         queryDelegate.refreshAll(syncAlarms = true)
     }
 
@@ -291,10 +292,11 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
         syncDelegate.connectPCloudBrowser(clientId, redirectUri, isEmbedded)
     fun handlePCloudCallback(uri: Uri, embeddedClientId: String) = syncDelegate.handlePCloudCallback(uri, embeddedClientId)
     fun connectPCloudPastedUrl(clientId: String, pastedUrl: String) = syncDelegate.connectPCloudPastedUrl(clientId, pastedUrl)
-    fun disconnectPCloud() = syncDelegate.disconnectPCloud()
+    fun disconnectPCloud(wipeLocalCache: Boolean = false) = syncDelegate.disconnectPCloud(wipeLocalCache)
     fun connectGoogleTasksBrowser(clientId: String, redirectUri: String) = syncDelegate.connectGoogleTasksBrowser(clientId, redirectUri)
     fun handleGoogleTasksCallback(uri: Uri) = syncDelegate.handleGoogleTasksCallback(uri)
-    fun disconnectGoogleTasks() = syncDelegate.disconnectGoogleTasks()
+    fun confirmAccountTransition(mergeLocal: Boolean) = syncDelegate.confirmAccountTransition(mergeLocal)
+    fun disconnectGoogleTasks(wipeLocalCache: Boolean = false) = syncDelegate.disconnectGoogleTasks(wipeLocalCache)
     fun setGoogleTasksEnabled(enabled: Boolean) = syncDelegate.setGoogleTasksEnabled(enabled)
     fun refreshGoogleTaskLists() = syncDelegate.refreshGoogleTaskLists()
     fun toggleGoogleMapping(listId: String, enabled: Boolean, targetIsProject: Boolean, projectId: String?) =

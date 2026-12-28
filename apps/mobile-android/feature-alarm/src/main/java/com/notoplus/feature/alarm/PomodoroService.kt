@@ -22,6 +22,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.notoplus.core.rust.NotoCoreRuntime
 import com.notoplus.core.ui.i18n.NotoStrings
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * Foreground countdown notification service for Pomodoro (uses native Android Chronometer countdown
@@ -211,13 +216,21 @@ class PomodoroReceiver : BroadcastReceiver() {
             PomodoroService.ACTION_RESUME -> PomodoroEngine.startOrResume(context)
             PomodoroService.ACTION_STOP -> PomodoroEngine.reset(context)
             PomodoroService.ACTION_COMPLETE -> {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                val pending = goAsync()
+                val appCtx = context.applicationContext
+                val pm = appCtx.getSystemService(Context.POWER_SERVICE) as PowerManager
                 val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NotoPomodoro::Complete")
-                wl.acquire(5_000L)
-                try {
-                    PomodoroEngine.handleTimerFinished(context, postNotification = true)
-                } finally {
-                    if (wl.isHeld) runCatching { wl.release() }
+                wl.acquire(10_000L)
+                val handler = CoroutineExceptionHandler { _, err ->
+                    Log.e("NotoPomodoroReceiver", "Unhandled error finishing Pomodoro", err)
+                }
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + handler).launch {
+                    try {
+                        PomodoroEngine.handleTimerFinished(appCtx, postNotification = true, persistInline = true)
+                    } finally {
+                        if (wl.isHeld) runCatching { wl.release() }
+                        pending.finish()
+                    }
                 }
             }
         }

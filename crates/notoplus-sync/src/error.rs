@@ -15,16 +15,24 @@ pub enum SyncError {
     #[error("Sync already in progress")]
     SyncInProgress,
 
-    #[error("Device appears offline or Google endpoint is unreachable: {0}")]
+    #[error(
+        "Remote {provider} data changed concurrently after {attempts} attempts; please retry sync"
+    )]
+    RemoteRevisionConflict {
+        provider: &'static str,
+        attempts: u8,
+    },
+
+    #[error("Device appears offline or cloud endpoint is unreachable: {0}")]
     Offline(String),
 
-    #[error("Google API authorization failed (HTTP 401); please reconnect Google")]
+    #[error("Cloud API authorization failed (HTTP 401); please reconnect your account")]
     Unauthorized,
 
     #[error("Google Tasks permission scope was not granted")]
     GoogleTasksScopeRequired,
 
-    #[error("Google API returned HTTP {status}: {detail}")]
+    #[error("Cloud API returned HTTP {status}: {detail}")]
     HttpStatus { status: u16, detail: String },
 
     #[error("Invalid remote payload ({context}): {detail}")]

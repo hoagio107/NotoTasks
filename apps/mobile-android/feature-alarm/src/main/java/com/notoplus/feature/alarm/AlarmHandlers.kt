@@ -110,6 +110,7 @@ class BootReceiver : BroadcastReceiver() {
             try {
                 runCatching {
                     AlarmStoragePrefs.rescheduleFutureAlarms(appCtx)
+                    NotoCoreRuntime.tasksEngine(appCtx).reloadFromDisk()
                     AlarmSyncCoordinator.syncFromRust(appCtx)
                 }.onFailure { err ->
                     Log.e(TAG, "Boot/time alarm sync failed", err)
@@ -130,6 +131,7 @@ class BootReceiver : BroadcastReceiver() {
  */
 object AlarmSyncCoordinator {
     private const val TAG = "NotoAlarmSync"
+    private val syncLock = Any()
 
     private val _activeRingingAlarm = MutableStateFlow<RingingAlarmEvent?>(null)
     val activeRingingAlarm: StateFlow<RingingAlarmEvent?> = _activeRingingAlarm.asStateFlow()
@@ -162,37 +164,39 @@ object AlarmSyncCoordinator {
     }
 
     fun syncFromRust(context: Context, horizonHours: UInt = AlarmReliabilityHelper.DEFAULT_HORIZON_HOURS) {
-        val appCtx = context.applicationContext
-        AlarmReliabilityHelper.scheduleResyncHeartbeat(appCtx)
-        val upcoming = runCatching {
-            NotoCoreRuntime.tasksEngine(appCtx).computeUpcomingAlarms(horizonHours)
-        }.onFailure { err ->
-            Log.e(TAG, "computeUpcomingAlarms failed", err)
-        }.getOrElse { return }
+        synchronized(syncLock) {
+            val appCtx = context.applicationContext
+            AlarmReliabilityHelper.scheduleResyncHeartbeat(appCtx)
+            val upcoming = runCatching {
+                NotoCoreRuntime.tasksEngine(appCtx).computeUpcomingAlarms(horizonHours)
+            }.onFailure { err ->
+                Log.e(TAG, "computeUpcomingAlarms failed", err)
+            }.getOrElse { return }
 
-        val now = System.currentTimeMillis()
-        val eligible = upcoming.mapNotNull { item ->
-            val triggerAt = computeTriggerTimestamp(item.triggerAtMs, now) ?: return@mapNotNull null
-            item to triggerAt
-        }
-        val nextIds = eligible.mapTo(HashSet()) { it.first.alarmId }
-        for (existing in AlarmStoragePrefs.readAllAlarms(appCtx)) {
-            if (existing.id !in nextIds) {
-                AlarmStoragePrefs.cancelSystemAlarm(appCtx, existing.id)
-                AlarmStoragePrefs.removeAlarm(appCtx, existing.id)
+            val now = System.currentTimeMillis()
+            val eligible = upcoming.mapNotNull { item ->
+                val triggerAt = computeTriggerTimestamp(item.triggerAtMs, now) ?: return@mapNotNull null
+                item to triggerAt
             }
-        }
-        for ((item, triggerAt) in eligible) {
-            val entry = PersistedAlarmEntry(
-                id = item.alarmId,
-                timestamp = triggerAt,
-                title = item.title,
-                isAlarm = item.isAlarm,
-                ringtoneUri = item.ringtoneUri,
-                snoozeMinutes = item.snoozeMinutes.coerceAtLeast(1),
-            )
-            AlarmStoragePrefs.saveAlarm(appCtx, entry)
-            AlarmStoragePrefs.scheduleSystemAlarm(appCtx, entry)
+            val nextIds = eligible.mapTo(HashSet()) { it.first.alarmId }
+            for (existing in AlarmStoragePrefs.readAllAlarms(appCtx)) {
+                if (existing.id !in nextIds) {
+                    AlarmStoragePrefs.cancelSystemAlarm(appCtx, existing.id)
+                    AlarmStoragePrefs.removeAlarm(appCtx, existing.id)
+                }
+            }
+            for ((item, triggerAt) in eligible) {
+                val entry = PersistedAlarmEntry(
+                    id = item.alarmId,
+                    timestamp = triggerAt,
+                    title = item.title,
+                    isAlarm = item.isAlarm,
+                    ringtoneUri = item.ringtoneUri,
+                    snoozeMinutes = item.snoozeMinutes.coerceAtLeast(1),
+                )
+                AlarmStoragePrefs.saveAlarm(appCtx, entry)
+                AlarmStoragePrefs.scheduleSystemAlarm(appCtx, entry)
+            }
         }
     }
 

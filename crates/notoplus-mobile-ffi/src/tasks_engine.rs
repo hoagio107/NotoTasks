@@ -1,5 +1,5 @@
 use crate::auth_engine::MobileAuthEngine;
-use crate::dto_auth::MobileCloudProvider;
+use crate::dto_auth::{AccountVaultTransitionDto, MobileCloudProvider};
 use crate::dto_habits::{HabitDetailDto, HabitRowDto, HabitUpsertInputDto};
 use crate::dto_tasks::{
     FilteredTasksViewDto, FocusSessionDto, MatrixViewDto, MobileMatrixQuadrant, MobileStatsRange,
@@ -46,7 +46,12 @@ use notoplus_domain::tasks_ops::{
     toggle_archive_project_in_snapshot, update_project_in_snapshot, update_tag_color_in_snapshot,
     update_task_in_snapshot,
 };
-use notoplus_storage::{ensure_vault_structure, load_tasks_snapshot, save_tasks_snapshot};
+use notoplus_storage::{
+    PendingOnboardingMarker, VaultProfileKey, clear_pending_onboarding_marker,
+    ensure_vault_structure, inspect_vault_data, load_pending_onboarding_marker,
+    load_tasks_snapshot, merge_local_vault_into_target, save_pending_onboarding_marker,
+    save_tasks_snapshot, vault_dir_for_profile, wipe_cloud_profile_vault_cache,
+};
 use notoplus_sync::{
     DirtyTracker, ManualSyncEndpoints, ManualSyncParams, PCloudClient, SyncSingleFlight,
     reconcile_tasks_sync_data, run_manual_sync_async, sync_tasks_via_pcloud_and_gtasks,
@@ -55,6 +60,7 @@ use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 fn load_snapshot_strict(tasks_path: &Path) -> MobileResult<TasksFileSnapshot> {
     if !tasks_path.exists() {
@@ -63,30 +69,79 @@ fn load_snapshot_strict(tasks_path: &Path) -> MobileResult<TasksFileSnapshot> {
     load_tasks_snapshot(tasks_path).map_err(Into::into)
 }
 
+#[derive(Clone)]
+struct PendingMobileTransition {
+    account_label: String,
+    provider: MobileCloudProvider,
+    target_key: VaultProfileKey,
+    target_vault_dir: PathBuf,
+    local_vault_dir: PathBuf,
+}
+
+fn provider_to_wire(provider: MobileCloudProvider) -> &'static str {
+    match provider {
+        MobileCloudProvider::GoogleDrive => "gdrive",
+        MobileCloudProvider::PCloud => "pcloud",
+    }
+}
+
+fn provider_from_wire(wire: &str) -> MobileCloudProvider {
+    match wire.trim() {
+        "gdrive" | "googledrive" => MobileCloudProvider::GoogleDrive,
+        _ => MobileCloudProvider::PCloud,
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct TasksMobileEngine {
-    vault_dir: PathBuf,
-    tasks_path: PathBuf,
     snapshot: RwLock<TasksFileSnapshot>,
     persist_lock: Mutex<()>,
+    pending_transition: Mutex<Option<PendingMobileTransition>>,
+    vault_generation: AtomicU64,
     dirty_tracker: DirtyTracker,
     single_flight: SyncSingleFlight,
     auth: Arc<MobileAuthEngine>,
 }
 
 impl TasksMobileEngine {
+    fn current_tasks_path(&self) -> PathBuf {
+        self.auth
+            .current_vault_dir()
+            .join("task")
+            .join("tasks.json")
+    }
+
+    fn activate_vault_locked(
+        &self,
+        key: VaultProfileKey,
+        target_vault: PathBuf,
+    ) -> MobileResult<()> {
+        ensure_vault_structure(&target_vault)?;
+        let tasks_path = target_vault.join("task").join("tasks.json");
+        let mut snap = load_snapshot_strict(&tasks_path)?;
+        let now = now_epoch_ms();
+        if auto_spawn_missed_tasks(&mut snap, now) {
+            save_tasks_snapshot(&tasks_path, &snap)?;
+        }
+        self.auth.set_active_profile(key, target_vault);
+        self.vault_generation.fetch_add(1, Ordering::AcqRel);
+        *self.snapshot.write() = snap;
+        Ok(())
+    }
+
     fn mutate_and_save<T>(
         &self,
         f: impl FnOnce(&mut TasksFileSnapshot, i64) -> MobileResult<T>,
     ) -> MobileResult<T> {
         let now = now_epoch_ms();
         let _persist_guard = self.persist_lock.lock();
+        let tasks_path = self.current_tasks_path();
         let (out, snap_clone) = {
             let mut snap = self.snapshot.write();
             let out = f(&mut snap, now)?;
             (out, snap.clone())
         };
-        save_tasks_snapshot(&self.tasks_path, &snap_clone)?;
+        save_tasks_snapshot(&tasks_path, &snap_clone)?;
         let _ = self.dirty_tracker.mark_dirty();
         Ok(out)
     }
@@ -94,17 +149,18 @@ impl TasksMobileEngine {
 
 #[uniffi::export]
 impl TasksMobileEngine {
-    /// Opens or initializes `vault_dir/task/tasks.json` and auto-spawns any missed recurring tasks.
+    /// Opens or initializes the active account's isolated `task/tasks.json` and auto-spawns missed recurring tasks.
     ///
     /// # Errors
     /// Returns `MobileError::Storage` if the vault directory cannot be initialized.
     #[uniffi::constructor]
     #[expect(
         clippy::needless_pass_by_value,
-        reason = "UniFFI constructors require owned String/Arc parameters"
+        reason = "UniFFI constructor retains vault_dir String signature for Android ABI compatibility"
     )]
     pub fn new(vault_dir: String, auth: Arc<MobileAuthEngine>) -> MobileResult<Self> {
-        let dir = PathBuf::from(&vault_dir);
+        let _ = vault_dir;
+        let dir = auth.current_vault_dir();
         ensure_vault_structure(&dir)?;
         let tasks_path = dir.join("task").join("tasks.json");
         let mut snap = load_snapshot_strict(&tasks_path)?;
@@ -112,14 +168,54 @@ impl TasksMobileEngine {
         if auto_spawn_missed_tasks(&mut snap, now) {
             save_tasks_snapshot(&tasks_path, &snap)?;
         }
+        let restored_pending =
+            load_pending_onboarding_marker(auth.data_dir_path()).and_then(|marker| {
+                let (desired_key, _, _) = auth.desired_profile_from_auth();
+                if marker.target_key == desired_key
+                    && desired_key != VaultProfileKey::Local
+                    && auth.current_profile_key() == VaultProfileKey::Local
+                    && inspect_vault_data(&marker.local_vault_dir)
+                        .is_ok_and(|s| s.has_meaningful_data())
+                {
+                    Some(PendingMobileTransition {
+                        account_label: marker.account_label,
+                        provider: provider_from_wire(&marker.provider_wire),
+                        target_key: marker.target_key,
+                        target_vault_dir: marker.target_vault_dir,
+                        local_vault_dir: marker.local_vault_dir,
+                    })
+                } else {
+                    if let Err(err) = clear_pending_onboarding_marker(auth.data_dir_path()) {
+                        log::warn!("Failed clearing obsolete onboarding marker: {err}");
+                    }
+                    None
+                }
+            });
         Ok(Self {
-            vault_dir: dir,
-            tasks_path,
             snapshot: RwLock::new(snap),
             persist_lock: Mutex::new(()),
+            pending_transition: Mutex::new(restored_pending),
+            vault_generation: AtomicU64::new(1),
             dirty_tracker: DirtyTracker::default(),
             single_flight: SyncSingleFlight::default(),
             auth,
+        })
+    }
+
+    /// Returns any crash-persisted pending Local -> Cloud onboarding choice that must be resolved before syncing.
+    #[must_use]
+    pub fn get_pending_account_transition(&self) -> Option<AccountVaultTransitionDto> {
+        let pending = self.pending_transition.lock().clone()?;
+        let summary = inspect_vault_data(&pending.local_vault_dir).unwrap_or_default();
+        Some(AccountVaultTransitionDto {
+            needs_local_merge_choice: true,
+            switched_immediately: false,
+            account_label: pending.account_label,
+            provider: pending.provider,
+            local_tasks_count: u32::try_from(summary.task_count).unwrap_or(u32::MAX),
+            local_projects_count: u32::try_from(summary.project_count).unwrap_or(u32::MAX),
+            local_habits_count: u32::try_from(summary.habit_count).unwrap_or(u32::MAX),
+            local_focus_count: u32::try_from(summary.focus_count).unwrap_or(u32::MAX),
         })
     }
 
@@ -129,12 +225,154 @@ impl TasksMobileEngine {
     /// Returns `MobileError::Storage` if reading or writing auto-spawned updates fails.
     pub fn reload_from_disk(&self) -> MobileResult<()> {
         let _persist_guard = self.persist_lock.lock();
-        let mut snap = load_snapshot_strict(&self.tasks_path)?;
+        let tasks_path = self.current_tasks_path();
+        let mut snap = load_snapshot_strict(&tasks_path)?;
         let now = now_epoch_ms();
         if auto_spawn_missed_tasks(&mut snap, now) {
-            save_tasks_snapshot(&self.tasks_path, &snap)?;
+            save_tasks_snapshot(&tasks_path, &snap)?;
         }
         *self.snapshot.write() = snap;
+        Ok(())
+    }
+
+    /// Evaluates an account/provider switch after sign-in or provider toggle.
+    /// Switches immediately when safe (empty Local, returning Cloud account, or Cloud User A -> Cloud User B),
+    /// or pauses and returns `needs_local_merge_choice = true` when upgrading non-empty Local into a fresh Cloud vault.
+    ///
+    /// # Errors
+    /// Returns `MobileError::Storage` if inspecting or loading vaults fails.
+    pub fn prepare_account_vault_transition(&self) -> MobileResult<AccountVaultTransitionDto> {
+        let _persist_guard = self.persist_lock.lock();
+        *self.pending_transition.lock() = None;
+        clear_pending_onboarding_marker(self.auth.data_dir_path())?;
+
+        let (target_key, account_label, provider) = self.auth.desired_profile_from_auth();
+        let cur_key = self.auth.current_profile_key();
+        let cur_vault = self.auth.current_vault_dir();
+        if cur_key == target_key {
+            return Ok(AccountVaultTransitionDto {
+                needs_local_merge_choice: false,
+                switched_immediately: false,
+                account_label,
+                provider,
+                local_tasks_count: 0,
+                local_projects_count: 0,
+                local_habits_count: 0,
+                local_focus_count: 0,
+            });
+        }
+
+        let target_vault = vault_dir_for_profile(self.auth.data_dir_path(), &target_key);
+        let target_has_data = target_vault.join("task").join("tasks.json").is_file()
+            && inspect_vault_data(&target_vault)?.has_meaningful_data();
+
+        if target_key != VaultProfileKey::Local
+            && !target_has_data
+            && cur_key == VaultProfileKey::Local
+        {
+            let summary = inspect_vault_data(&cur_vault)?;
+            if summary.has_meaningful_data() {
+                let marker = PendingOnboardingMarker {
+                    account_label: account_label.clone(),
+                    provider_wire: provider_to_wire(provider).to_string(),
+                    target_key: target_key.clone(),
+                    local_vault_dir: cur_vault.clone(),
+                    target_vault_dir: target_vault.clone(),
+                };
+                save_pending_onboarding_marker(self.auth.data_dir_path(), &marker)?;
+                *self.pending_transition.lock() = Some(PendingMobileTransition {
+                    account_label: account_label.clone(),
+                    provider,
+                    target_key,
+                    target_vault_dir: target_vault,
+                    local_vault_dir: cur_vault,
+                });
+                return Ok(AccountVaultTransitionDto {
+                    needs_local_merge_choice: true,
+                    switched_immediately: false,
+                    account_label,
+                    provider,
+                    local_tasks_count: u32::try_from(summary.task_count).unwrap_or(u32::MAX),
+                    local_projects_count: u32::try_from(summary.project_count).unwrap_or(u32::MAX),
+                    local_habits_count: u32::try_from(summary.habit_count).unwrap_or(u32::MAX),
+                    local_focus_count: u32::try_from(summary.focus_count).unwrap_or(u32::MAX),
+                });
+            }
+        }
+
+        self.activate_vault_locked(target_key, target_vault)?;
+        Ok(AccountVaultTransitionDto {
+            needs_local_merge_choice: false,
+            switched_immediately: true,
+            account_label,
+            provider,
+            local_tasks_count: 0,
+            local_projects_count: 0,
+            local_habits_count: 0,
+            local_focus_count: 0,
+        })
+    }
+
+    /// Completes a paused Local -> Cloud transition after user chooses Merge vs Keep Separate.
+    ///
+    /// # Errors
+    /// Returns `MobileError::Storage` if merging or activating the target vault fails.
+    pub fn apply_account_vault_transition(&self, merge_local: bool) -> MobileResult<bool> {
+        let _persist_guard = self.persist_lock.lock();
+        let Some(pending) = self.pending_transition.lock().clone() else {
+            return Ok(false);
+        };
+        if merge_local {
+            merge_local_vault_into_target(
+                &pending.local_vault_dir,
+                &pending.target_vault_dir,
+                now_epoch_ms(),
+            )?;
+        }
+        self.activate_vault_locked(pending.target_key, pending.target_vault_dir)?;
+        *self.pending_transition.lock() = None;
+        clear_pending_onboarding_marker(self.auth.data_dir_path())?;
+        Ok(true)
+    }
+
+    /// Signs out `provider`, switches immediately to the remaining active Cloud account or Local vault,
+    /// and optionally wipes the signed-out cloud account's local cache folder (for shared devices).
+    ///
+    /// # Errors
+    /// Returns `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+    pub fn disconnect_cloud_account(
+        &self,
+        provider: MobileCloudProvider,
+        wipe_local_cache: bool,
+    ) -> MobileResult<()> {
+        let _flight_guard = self
+            .single_flight
+            .try_acquire()
+            .map_err(|err| MobileError::Sync {
+                detail: format!(
+                    "Sync is currently in progress; wait a moment before signing out ({err})"
+                ),
+            })?;
+        let _persist_guard = self.persist_lock.lock();
+        *self.pending_transition.lock() = None;
+        clear_pending_onboarding_marker(self.auth.data_dir_path())?;
+        let prev_key = self.auth.provider_profile_key(provider);
+        match provider {
+            MobileCloudProvider::GoogleDrive => self.auth.disconnect_google_tasks()?,
+            MobileCloudProvider::PCloud => self.auth.disconnect_pcloud()?,
+        }
+        let (next_key, _, next_provider) = self.auth.desired_profile_from_auth();
+        if next_key != VaultProfileKey::Local && self.auth.get_cloud_provider() != next_provider {
+            self.auth.set_cloud_provider(next_provider)?;
+        }
+        let next_vault = vault_dir_for_profile(self.auth.data_dir_path(), &next_key);
+        self.activate_vault_locked(next_key.clone(), next_vault)?;
+        if wipe_local_cache
+            && let Some(pk) = prev_key
+            && pk != next_key
+        {
+            let _ = wipe_cloud_profile_vault_cache(self.auth.data_dir_path(), &pk)?;
+        }
         Ok(())
     }
 
@@ -1002,6 +1240,24 @@ impl TasksMobileEngine {
         force_full_gtasks: bool,
         endpoints: &ManualSyncEndpoints,
     ) -> MobileResult<TasksSyncReportDto> {
+        if self.pending_transition.lock().is_some() {
+            return Err(MobileError::Validation {
+                detail: "Waiting for Local Merge or Keep Separate choice before syncing"
+                    .to_string(),
+            });
+        }
+        let active_key = self.auth.current_profile_key();
+        let (desired_key, _, _) = self.auth.desired_profile_from_auth();
+        if active_key == VaultProfileKey::Local || active_key != desired_key {
+            return Err(MobileError::Validation {
+                detail:
+                    "Active vault does not match signed-in cloud account; transition vault first"
+                        .to_string(),
+            });
+        }
+        let gen_before = self.vault_generation.load(Ordering::Acquire);
+        let vault_dir = self.auth.current_vault_dir();
+        let tasks_path = vault_dir.join("task").join("tasks.json");
         let rt = shared_mobile_runtime()?;
         let rev_before = self.dirty_tracker.current_revision();
         let (mut merged, report) = match self.auth.get_cloud_provider() {
@@ -1014,7 +1270,7 @@ impl TasksMobileEngine {
                                 .to_string(),
                         })?;
                 let rep = rt.block_on(run_manual_sync_async(ManualSyncParams {
-                    vault_dir: &self.vault_dir,
+                    vault_dir: &vault_dir,
                     auth_manager,
                     client_cfg: &client_cfg,
                     endpoints,
@@ -1026,7 +1282,7 @@ impl TasksMobileEngine {
                     now_ms: None,
                     force_full_google_tasks_sync: force_full_gtasks,
                 }))?;
-                let snap = load_tasks_snapshot(&self.tasks_path)?;
+                let snap = load_tasks_snapshot(&tasks_path)?;
                 (snap, rep)
             }
             MobileCloudProvider::PCloud => {
@@ -1051,7 +1307,7 @@ impl TasksMobileEngine {
                     .as_ref()
                     .map(|c| c as &dyn notoplus_sync::GoogleTasksApi);
                 rt.block_on(sync_tasks_via_pcloud_and_gtasks(
-                    &self.vault_dir,
+                    &vault_dir,
                     pcloud_client.as_ref(),
                     gt_ref,
                     &self.dirty_tracker,
@@ -1062,17 +1318,21 @@ impl TasksMobileEngine {
             }
         };
         let now = now_epoch_ms();
-        let mut snap_guard = self.snapshot.write();
-        let had_concurrent_edit = self.dirty_tracker.current_revision() > rev_before;
-        if had_concurrent_edit {
-            merged = reconcile_tasks_sync_data(&snap_guard, Some(&merged), now).merged;
+        let _persist_guard = self.persist_lock.lock();
+        if self.vault_generation.load(Ordering::Acquire) == gen_before
+            && self.auth.current_vault_dir() == vault_dir
+        {
+            let mut snap_guard = self.snapshot.write();
+            let had_concurrent_edit = self.dirty_tracker.current_revision() > rev_before;
+            if had_concurrent_edit {
+                merged = reconcile_tasks_sync_data(&snap_guard, Some(&merged), now).merged;
+            }
+            let spawned = auto_spawn_missed_tasks(&mut merged, now);
+            if had_concurrent_edit || spawned {
+                save_tasks_snapshot(&tasks_path, &merged)?;
+            }
+            *snap_guard = merged;
         }
-        let spawned = auto_spawn_missed_tasks(&mut merged, now);
-        if had_concurrent_edit || spawned {
-            save_tasks_snapshot(&self.tasks_path, &merged)?;
-        }
-        *snap_guard = merged;
-        drop(snap_guard);
         Ok(TasksSyncReportDto {
             pulled_tasks: u32::try_from(report.pulled_tasks).unwrap_or(u32::MAX),
             pushed_tasks: u32::try_from(report.pushed_tasks).unwrap_or(u32::MAX),

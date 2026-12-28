@@ -30,7 +30,6 @@ import com.notoplus.core.auth.PCloudSyncSection
 import com.notoplus.core.ui.components.NotoBadge
 import com.notoplus.core.ui.components.NotoCard
 import com.notoplus.core.ui.components.NotoChip
-import com.notoplus.core.ui.components.NotoConfirmDialog
 import com.notoplus.core.ui.components.NotoDangerButton
 import com.notoplus.core.ui.components.NotoPrimaryButton
 import com.notoplus.core.ui.components.NotoSecondaryButton
@@ -121,7 +120,7 @@ internal fun SettingsSyncPage(
                         onConnectBrowser = { id -> vm.connectPCloudBrowser(id, pcloudRedirectUri, embeddedPCloudClientId.isNotBlank()) },
                         onConnectPastedUrl = { id, url -> vm.connectPCloudPastedUrl(id, url) },
                         onSyncNow = { vm.syncNow(false) },
-                        onDisconnect = { vm.disconnectPCloud() },
+                        onDisconnect = { wipe -> vm.disconnectPCloud(wipe) },
                     )
                 }
 
@@ -141,12 +140,14 @@ internal fun SettingsSyncPage(
     }
 
     if (confirmDisconnectGoogle) {
-        NotoConfirmDialog(
+        CloudDisconnectDialog(
             title = s.confirmDisconnectTitle,
             message = s.confirmDisconnectMsg,
             confirmText = s.gdriveDisconnect,
-            cancelText = s.cancel,
-            onConfirm = { confirmDisconnectGoogle = false; vm.disconnectGoogleTasks() },
+            onConfirm = { wipe ->
+                confirmDisconnectGoogle = false
+                vm.disconnectGoogleTasks(wipe)
+            },
             onDismiss = { confirmDisconnectGoogle = false },
         )
     }

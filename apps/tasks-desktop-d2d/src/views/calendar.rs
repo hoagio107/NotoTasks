@@ -1139,7 +1139,7 @@ fn render_calendar_hover_popover(
     let is_vi = state.prefs.locale == LocaleMode::Vi;
 
     let logged_m: u32 = state
-        .prefs
+        .snapshot
         .focus_sessions
         .iter()
         .filter(|s| s.task_id.as_deref() == Some(real_id))

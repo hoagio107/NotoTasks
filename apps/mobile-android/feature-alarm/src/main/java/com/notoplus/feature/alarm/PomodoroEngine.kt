@@ -139,6 +139,8 @@ object PomodoroEngine {
         updateState(appCtx, next)
     }
 
+    fun clearAttachedTask(context: Context) = attachTask(context, null, null)
+
     @Synchronized
     fun attachTask(context: Context, taskId: String?, taskTitle: String?) {
         val appCtx = context.applicationContext
@@ -146,7 +148,11 @@ object PomodoroEngine {
         val cur = _state.value
         val next = cur.copy(attachedTaskId = taskId?.ifBlank { null }, attachedTaskTitle = taskTitle?.ifBlank { null })
         updateState(appCtx, next)
-        if (next.status == PomodoroStatus.RUNNING) PomodoroService.startOrUpdate(appCtx, next)
+        when (next.status) {
+            PomodoroStatus.RUNNING -> PomodoroService.startOrUpdate(appCtx, next)
+            PomodoroStatus.PAUSED -> PomodoroService.showPausedNotification(appCtx, next)
+            PomodoroStatus.IDLE -> Unit
+        }
     }
 
     @Synchronized
@@ -202,7 +208,7 @@ object PomodoroEngine {
     }
 
     @Synchronized
-    fun handleTimerFinished(context: Context, postNotification: Boolean = true) {
+    fun handleTimerFinished(context: Context, postNotification: Boolean = true, persistInline: Boolean = false) {
         val appCtx = context.applicationContext
         ensureLoaded(appCtx)
         cancelCompletionAlarm(appCtx)
@@ -223,13 +229,11 @@ object PomodoroEngine {
                 taskId = cur.attachedTaskId,
                 taskTitle = cur.attachedTaskTitle,
             )
-            val updated = (listOf(record) + _sessions.value).take(MAX_SESSIONS)
-            _sessions.value = updated
-            ioScope.launch {
-                runCatching {
-                    NotoCoreRuntime.tasksEngine(appCtx).recordFocusSession(record.toFfiDto())
-                    AlarmSyncCoordinator.onTasksMutatedCallback?.invoke(appCtx)
-                }.onFailure { Log.e(TAG, "Failed persisting focus session to Rust", it) }
+            _sessions.value = (listOf(record) + _sessions.value).take(MAX_SESSIONS)
+            if (persistInline) {
+                persistFocusSession(appCtx, record)
+            } else {
+                ioScope.launch { persistFocusSession(appCtx, record) }
             }
         }
 
@@ -250,6 +254,13 @@ object PomodoroEngine {
         if (postNotification) {
             PomodoroService.postCompletedAlert(appCtx, finishedWasFocus, cur.attachedTaskTitle)
         }
+    }
+
+    private fun persistFocusSession(appCtx: Context, record: FocusSessionRecord) {
+        runCatching {
+            NotoCoreRuntime.tasksEngine(appCtx).recordFocusSession(record.toFfiDto())
+            AlarmSyncCoordinator.onTasksMutatedCallback?.invoke(appCtx)
+        }.onFailure { Log.e(TAG, "Failed persisting focus session to Rust", it) }
     }
 
     @Synchronized

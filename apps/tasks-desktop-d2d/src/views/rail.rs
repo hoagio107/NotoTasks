@@ -1,30 +1,32 @@
 //! Column 1: Exact 62px GPUI Fern Left Icon Rail styled on Smooth frosted glass.
 
 use crate::actions::Action;
-use crate::state::{AppState, NavSection, SettingsCategory};
+use crate::state::{AppState, NavSection};
 use notoplus_d2d::color::Color;
 use notoplus_d2d::draw::{FontWeight, TextAlign, TextStyle};
 use notoplus_d2d::geom::{Point, Rect};
 use notoplus_d2d::icons;
 use notoplus_d2d::ui::{CursorKind, Ui, widget_id};
 use notoplus_domain::i18n::desktop_strings_for;
-use notoplus_domain::models::LocaleMode;
+use notoplus_domain::models::{CloudSyncProvider, LocaleMode};
 
 pub(crate) const FERN_RAIL_WIDTH: f32 = 62.0;
 
 fn account_initials(state: &AppState) -> Option<String> {
-    let name = state
+    let gg = state
         .active_google
         .as_ref()
         .map(|a| a.name.trim())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            state
-                .pcloud_meta
-                .as_ref()
-                .map(|m| m.email.trim())
-                .filter(|s| !s.is_empty())
-        })?;
+        .filter(|s| !s.is_empty());
+    let pc = state
+        .pcloud_meta
+        .as_ref()
+        .map(|m| m.email.trim())
+        .filter(|s| !s.is_empty());
+    let name = match state.prefs.cloud_sync_provider {
+        CloudSyncProvider::GoogleDrive => gg.or(pc),
+        CloudSyncProvider::PCloud => pc.or(gg),
+    }?;
     let mut chars: String = name
         .split_whitespace()
         .filter_map(|part| part.chars().next())
@@ -39,25 +41,32 @@ fn account_initials(state: &AppState) -> Option<String> {
 
 fn render_rail_avatar(ui: &mut Ui<'_, Action>, state: &AppState, rect: Rect) {
     let p = ui.palette;
-    let strings = desktop_strings_for(state.prefs.locale);
+    let is_vi = state.prefs.locale == LocaleMode::Vi;
     let has_cloud = state.sync_provider_connected();
     let id = widget_id("fern-rail-avatar");
     let hovered = ui.is_hovered(id);
-    let bg = p.rail_icon.alpha(if p.is_dark {
-        if hovered { 0.22 } else { 0.14 }
-    } else if hovered {
-        0.24
+    let active = state.account_popover_open;
+    let bg = if active {
+        p.rail_active_bg
     } else {
-        0.16
-    });
+        p.rail_icon.alpha(if p.is_dark {
+            if hovered { 0.22 } else { 0.14 }
+        } else if hovered {
+            0.24
+        } else {
+            0.16
+        })
+    };
+    let ring = if active {
+        p.accent
+    } else {
+        p.rail_icon.alpha(0.28)
+    };
     let radius = rect.w.min(rect.h) * 0.5;
     let center = Point::new(rect.cx(), rect.cy());
-    ui.out.draw.circle(
-        center,
-        radius,
-        Some(bg),
-        Some((1.0, p.rail_icon.alpha(0.28))),
-    );
+    ui.out
+        .draw
+        .circle(center, radius, Some(bg), Some((1.2, ring)));
 
     if let Some(code) = account_initials(state) {
         ui.out.draw.text(
@@ -83,17 +92,24 @@ fn render_rail_avatar(ui: &mut Ui<'_, Action>, state: &AppState, rect: Rect) {
             .draw
             .circle(pt, 4.2, Some(dot), Some((1.6, p.rail_bg.over(p.solid))));
     }
-    let tip = if has_cloud {
-        strings.pcloud_connected_badge
-    } else {
-        strings.settings_tab_sync_tasks
+    let tip = match (
+        state.prefs.cloud_sync_provider,
+        &state.active_google,
+        &state.pcloud_meta,
+    ) {
+        (CloudSyncProvider::GoogleDrive, Some(acct), _) => {
+            format!("{} · Google Drive", acct.email)
+        }
+        (CloudSyncProvider::PCloud, _, Some(meta)) => format!("{} · pCloud", meta.email),
+        _ if is_vi => "Tài khoản Local · Đăng nhập / Đồng bộ".to_string(),
+        _ => "Local Account · Sign in / Sync".to_string(),
     };
     ui.click_spot(
         id,
         rect,
-        Action::OpenSettings(SettingsCategory::Sync),
+        Action::ToggleAccountPopover,
         CursorKind::Hand,
-        Some(tip.to_string()),
+        Some(tip),
     );
 }
 
@@ -320,7 +336,20 @@ fn render_rail_bottom_tools(ui: &mut Ui<'_, Action>, state: &AppState, col: &mut
         );
     }
 
-    // Circular account avatar anchored directly above the bottom utility icons (Sync / Notifications / Settings).
+    // Open Desktop Widget sits directly below the circular account Avatar in the sidebar rail.
+    let widget_slot = col.cut_bottom(37.0);
+    rail_icon_btn(
+        ui,
+        widget_id("rail-open-widget"),
+        widget_slot.center(34.0, 34.0),
+        icons::EXTERNAL_LINK,
+        strings.action_open_widget,
+        false,
+        None,
+        Action::OpenWidgetApp,
+    );
+
+    // Circular account avatar sits directly above Open Widget -> Sync / Notifications / Settings.
     let _ = col.cut_bottom(4.0);
     let av_slot = col.cut_bottom(38.0);
     render_rail_avatar(ui, state, av_slot.center(32.0, 32.0));

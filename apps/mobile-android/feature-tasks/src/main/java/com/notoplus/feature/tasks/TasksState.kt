@@ -11,6 +11,7 @@ import com.notoplus.core.rust.NotoCoreRuntime
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import com.notoplus.feature.alarm.PomodoroEngine
 import com.notoplus.feature.widget.WidgetStatePrefs
+import uniffi.notoplus_mobile_ffi.AccountVaultTransitionDto
 import uniffi.notoplus_mobile_ffi.FilteredTasksViewDto
 import uniffi.notoplus_mobile_ffi.GoogleAccountDto
 import uniffi.notoplus_mobile_ffi.GoogleTasksConfigDto
@@ -126,6 +127,7 @@ data class TasksUiState(
     val pcloudAccount: PCloudAccountDto? = null,
     val googleAccount: GoogleAccountDto? = null,
     val googleConfig: GoogleTasksConfigDto? = null,
+    val pendingAccountTransition: AccountVaultTransitionDto? = null,
     val isSyncing: Boolean = false,
     val syncStatusMessage: String? = null,
     val isSyncError: Boolean = false,
@@ -160,15 +162,53 @@ internal object TasksCloudCoordinator {
     suspend fun connectPCloudPasted(ctx: Context, clientId: String, pastedUrl: String): Result<PCloudAccountDto> =
         PCloudAuthCoordinator.connectFromPastedUrl(ctx, clientId, pastedUrl)
 
-    suspend fun disconnectPCloud(ctx: Context): Result<Unit> = PCloudAuthCoordinator.disconnect(ctx)
-
     suspend fun launchGooglePkce(ctx: Context, clientId: String, redirectUri: String): Result<Unit> =
         GoogleTasksAuthCoordinator.launchBrowserPkce(ctx, clientId, redirectUri)
 
     suspend fun handleGoogleCallback(ctx: Context, uri: Uri): Result<GoogleAccountDto> =
         GoogleTasksAuthCoordinator.handleCallbackUri(ctx, uri)
 
-    suspend fun disconnectGoogle(ctx: Context): Result<Unit> = GoogleTasksAuthCoordinator.disconnect(ctx)
+    suspend fun prepareAccountTransition(ctx: Context): Result<AccountVaultTransitionDto> =
+        NotoCoreRuntime.onIo {
+            runCatching {
+                val tr = NotoCoreRuntime.tasksEngine(ctx).prepareAccountVaultTransition()
+                if (tr.switchedImmediately) {
+                    refreshSidecarsAfterVaultSwitch(ctx)
+                }
+                tr
+            }
+        }
+
+    suspend fun applyAccountTransition(ctx: Context, mergeLocal: Boolean): Result<Boolean> =
+        NotoCoreRuntime.onIo {
+            runCatching {
+                val applied = NotoCoreRuntime.tasksEngine(ctx).applyAccountVaultTransition(mergeLocal)
+                if (applied) {
+                    refreshSidecarsAfterVaultSwitch(ctx)
+                }
+                applied
+            }
+        }
+
+    suspend fun disconnectCloudAccount(
+        ctx: Context,
+        provider: MobileCloudProvider,
+        wipeLocalCache: Boolean,
+    ): Result<Unit> =
+        NotoCoreRuntime.onIo {
+            runCatching {
+                NotoCoreRuntime.tasksEngine(ctx).disconnectCloudAccount(provider, wipeLocalCache)
+                refreshSidecarsAfterVaultSwitch(ctx)
+            }
+        }
+
+    private fun refreshSidecarsAfterVaultSwitch(ctx: Context) {
+        NotoCoreRuntime.saveTasksLastSyncMs(ctx, 0L)
+        AlarmSyncCoordinator.syncFromRust(ctx)
+        PomodoroEngine.clearAttachedTask(ctx)
+        PomodoroEngine.reloadSessionsFromRust(ctx)
+        WidgetStatePrefs.refreshAll(ctx)
+    }
 
     suspend fun syncTasksNow(ctx: Context, forceFullGtasks: Boolean): Result<TasksSyncReportDto> =
         NotoCoreRuntime.onIo {

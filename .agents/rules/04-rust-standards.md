@@ -1,6 +1,6 @@
 # Rust Engineering Standards (Adapted from Koimsurai/Arke)
 
-All Rust crates in this workspace (`crates/notoplus-*`, `apps/desktop-rust`, `apps/tasks-desktop`, `apps/widget-rust`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke). (`legacy/desktop-tauri/src-tauri` is frozen and excluded from the active Rust workspace.)
+All Rust crates in this workspace (`crates/notoplus-*`, `apps/tasks-desktop-d2d`, `apps/widget-rust`, `apps/reminder-daemon`, `apps/tasks-desktop`) MUST follow these rules adapted from [Koimsurai/Arke](https://github.com/Koimsurai/Arke).
 
 ## 1. Compiler, Clippy & Formatting Discipline
 
@@ -24,40 +24,37 @@ All Rust crates in this workspace (`crates/notoplus-*`, `apps/desktop-rust`, `ap
 4. **Profiles & Static CRT (`.cargo/config.toml` & `Cargo.toml`)**:
    - `[target.'cfg(all(windows, target_env = "msvc"))']` enables `-C target-feature=+crt-static` so standalone binaries run cleanly without requiring external VC++ Redistributable installs.
    - `[profile.dev]` uses `debug = "line-tables-only"` and `[profile.dev.package."*"]` uses `opt-level = 2` for snappy UI rendering.
-   - `[profile.release]` uses `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = "debuginfo"` (keep unwinding panics so a background worker failure does not abort the whole process).
+   - `[profile.release]` uses `lto = "fat"`, `codegen-units = 1`, `opt-level = 3`, `strip = "debuginfo"` (keep `panic = "unwind"` so UniFFI catches Rust panics cleanly and a worker panic does not abort the host process).
 
 ## 2. Layer Separation, Platform Isolation & Shared Helpers
 
-1. **Strict OS / Platform Boundary (`platform/` layer)**:
-   - Only `platform/` modules (behind `#[cfg(windows)]` where OS-specific) may import `windows::` / `windows_core::` crates or call raw Win32/Registry/DWM/Tray APIs.
-   - Domain, storage, and UI orchestration modules MUST interact with the OS strictly through neutral facades/traits exposed by `platform`.
-   - Never duplicate UTF-16 NUL-terminated string conversion (`wide()`): define ONE canonical helper (e.g., `platform::wide`) and reuse it everywhere.
-2. **Error Handling**:
-   - Domain, storage, and platform layers MUST return typed errors built with `thiserror`; binaries/CLI tools may use `anyhow` at the top boundary.
+1. **Strict OS / Platform Boundary**:
+   - Only `crates/notoplus-platform/` and the Direct2D rendering backend (`crates/notoplus-d2d/src/backend/`) may import `windows::` / `windows_core::` crates or call raw Win32/D2D/DComp/DWrite/Registry/DWM/Tray APIs (mechanically enforced by `windows_api_is_isolated_to_platform_crate`).
+   - Domain, storage, auth, sync, and UI view modules MUST interact with the OS strictly through neutral facades/traits exposed by `notoplus-platform` or `notoplus-d2d`.
+   - Never duplicate UTF-16 NUL-terminated string conversion (`wide()`): reuse `notoplus_platform::wide` (enforced by `single_wide_helper_definition_in_workspace`).
+2. **Error Handling & Zero Corrupt-Snapshot Overwrite**:
+   - Domain, storage, auth, sync, and platform layers MUST return typed errors built with `thiserror`; binaries/CLI tools may use `anyhow` at the top boundary.
+   - NEVER swallow `load_tasks_snapshot` errors with `.unwrap_or_default()` (mechanically enforced by `workspace_forbids_swallowing_tasks_snapshot_load_errors`) — fail closed so corrupt JSON on disk is never overwritten with an empty snapshot.
 3. **Zero Blocking on the UI Thread**:
-   - File reads/writes, `notify` directory watching, JSON serialization of large files, Registry writes, and IPC MUST run on named background threads (`spawn_thread(name, ...)`) or async workers and push updates back cleanly via channels/UI callbacks.
+   - File reads/writes, `notify` directory watching, JSON serialization, cloud HTTP sync, and Registry writes MUST run on named background threads or the shared Tokio runtime (`SerializedTasksWriter` / `workers.rs`) and communicate via channels/events tagged with `vault_generation`.
 4. **Zero Hardcoded Third-Party Vendor Names**:
-   - Never write fixes targeting a named third-party sync client or external app; implement generic, standards-based file locking/atomic-write behavior instead.
+   - Never write workarounds targeting a named third-party sync client; use generic, standards-based file locking and atomic write-rename semantics.
 
 ## 3. UI Design Tokens, i18n & Testing Discipline
 
-1. **Centralized Design System (GPUI `crates/notoplus-ui` & Slint `ui/theme.slint`)**:
-   - Keep all colors (Light/Dark palettes), spacing, radii, typography, and motion tokens in ONE centralized theme module (`crates/notoplus-ui/src/theme.rs` for GPUI, `ui/theme.slint` for Slint).
-   - Build reusable buttons, icon buttons, checkboxes, switches, cards, popovers, and dialogs inside `crates/notoplus-ui/src/ui_kit/` or `ui/components/*.slint`; never duplicate ad-hoc control styles inside feature screens.
-   - Express disabled/hover/pressed/selected states with explicit semantic theme color tokens — never fake states using opacity under Acrylic/Mica transparency.
-2. **GPUI Runtime Safety & Async Executor Discipline**:
-   - **Zero Duplicate Interactive Hooks**: GPUI `debug_assert!` panics in dev builds if `.hover(...)`, `.on_hover(...)`, `.tooltip(...)`, or `.on_drag(...)` is called twice on the same element (`hover style already set`). NEVER chain `.hover(...)` onto pre-hovered UI kit bricks (`noto_icon_btn_div`, `noto_danger_icon_btn_div`, `noto_btn_div`, `task_checkbox_div`); add a semantic variant inside `crates/notoplus-ui` instead (guarded by `gpui_ui_kit_callers_never_chain_duplicate_hover`).
-   - **GPUI Executor vs Tokio**: Inside GPUI `cx.spawn(...)`, NEVER call `tokio::time::sleep` or Tokio reactor primitives directly (panics with `there is no reactor running`). Use `async_cx.background_executor().timer(...)` for UI timers/debounces, and isolate Tokio I/O on `shared_tokio_runtime()`.
-   - **Floating Popovers**: Render popovers via `floating_popover_host` (`gpui::deferred` + `anchored` + `snap_to_window_with_margin` + `.occlude()` + `.on_mouse_down_out`), toggling triggers on `MouseButton::Left` `on_mouse_down` with `c.stop_propagation()`.
-3. **Root-Cause Rust Fixes (3-Layer Meta-Cognition)**:
+1. **Centralized Design System (`crates/notoplus-d2d` & legacy `crates/notoplus-ui`)**:
+   - Keep all colors (Light/Dark + Wallpaper/Acrylic/Solid palettes), spacing, radii, typography, and motion tokens in ONE centralized theme module (`crates/notoplus-d2d/src/theme.rs`).
+   - Express disabled/hover/pressed/selected states with explicit semantic theme color tokens — never fake states using arbitrary opacity under glass/acrylic transparency.
+2. **Root-Cause Rust Fixes (3-Layer Meta-Cognition)**:
    - When resolving borrow/lifetime/`Send`/`Sync` errors, trace from mechanics up to ownership & data-flow design (`rust-skills`) instead of papering over errors with blind `.clone()`, `Arc<Mutex<_>>`, or `.unwrap()`.
-4. **Localization & Copy**:
-   - Support Vietnamese (`vi`) and English (`en`) cleanly through centralized translation keys; keep code comments, logs, and unit test names in clear English.
-   - Recoverable actions act immediately (with undo/feedback); destructive actions (permanent delete) confirm clearly with explicit action verbs.
-5. **Lossless JSON Persistence & Safe Testing**:
+3. **Localization & Copy**:
+   - Support Vietnamese (`vi`) and English (`en`) cleanly through centralized translation keys (`crates/notoplus-domain/src/i18n.rs`); keep code comments, logs, and unit test names in clear English.
+   - Recoverable actions act immediately (with undo/feedback); destructive actions (permanent delete, shared-PC cache wipe) confirm clearly with explicit action verbs.
+4. **Lossless JSON Persistence & Safe Testing**:
    - Shared files like `tasks.json` MUST preserve unknown fields via `#[serde(flatten)]` (`BTreeMap<String, serde_json::Value>`) and write atomically (temp file + rename with retry).
-   - Unit and integration tests MUST NEVER read or write real user `%LOCALAPPDATA%` / `%APPDATA%` / Vault paths; always use `tempfile::tempdir()` (cleaned up on drop even on panic) or trait-injected fake storage.
-   - Maintain a `source_checks` unit test suite enforcing layer boundaries (`windows::` isolation, no `#[path]`, no `mod.rs`, single `wide()`, theme tokens, i18n key parity).
+   - Multi-process preferences (`tasks_desktop_prefs.json`) MUST be saved via `save_desktop_prefs_three_way_locked_hlc` (never unlocked `save_desktop_prefs`).
+   - Unit and integration tests MUST NEVER read or write real user `%LOCALAPPDATA%` / `%APPDATA%` / Vault paths; always use `tempfile::tempdir()` or trait-injected fake storage.
+   - Maintain `crates/notoplus-domain/src/unit_tests/source_checks.rs` enforcing all architectural, security, BYOD isolation, and i18n invariants mechanically.
 
 ## 4. Mandatory Rust Verification Commands
 

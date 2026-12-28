@@ -214,5 +214,13 @@ fun NotoTasksRootScreen(
         ringingAlarm?.let { event ->
             ForegroundAlarmDialog(event = event)
         }
+
+        state.pendingAccountTransition?.let { tr ->
+            AccountVaultOnboardingDialog(
+                transition = tr,
+                onMergeLocal = { vm.confirmAccountTransition(mergeLocal = true) },
+                onKeepSeparate = { vm.confirmAccountTransition(mergeLocal = false) },
+            )
+        }
     }
 }

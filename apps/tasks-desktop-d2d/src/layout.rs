@@ -4,6 +4,7 @@
 
 use crate::actions::Action;
 use crate::state::{AppState, NavSection, TaskSubTab};
+use crate::views::account_popover::{render_account_popover, render_cloud_onboarding_modal};
 use crate::views::calendar::render_calendar_view;
 use crate::views::detail_drawer::{DETAIL_PANEL_WIDTH, render_detail_panel};
 use crate::views::habits::render_habits_view;
@@ -168,11 +169,14 @@ pub(crate) fn render_app(ui: &mut Ui<'_, Action>, state: &AppState) {
 
     // Popovers, Search Modal, Context Menu, Settings & Toast (all scoped inside `body_vp`)
     render_toolbar_popover(ui, state);
+    render_account_popover(ui, state);
     render_notifications_popover(ui, state);
     render_context_menu(ui, state);
     render_search_modal(ui, state);
     render_confirm_and_input_modals(ui, state);
     render_settings_overlay(ui, state);
+    // Onboarding Merge-vs-Separate dialog must always sit above Settings so it can never be hidden.
+    render_cloud_onboarding_modal(ui, state);
 
     // Restore full viewport and render the 34px titlebar on Layer 3 so drag + 3 glowing lamps always work.
     ui.viewport = vp;

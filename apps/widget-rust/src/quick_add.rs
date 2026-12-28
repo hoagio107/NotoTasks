@@ -32,26 +32,6 @@ pub(crate) enum QaSubPopover {
     Project = 8,
 }
 
-impl QaSubPopover {
-    pub(crate) const fn from_index(idx: i32) -> Self {
-        match idx {
-            1 => Self::Schedule,
-            2 => Self::Time,
-            3 => Self::Duration,
-            4 => Self::Priority,
-            5 => Self::Reminder,
-            6 => Self::Tags,
-            7 => Self::Repeat,
-            8 => Self::Project,
-            _ => Self::None,
-        }
-    }
-
-    pub(crate) const fn to_index(self) -> i32 {
-        self as i32
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum QaDurationUnit {
     #[default]
@@ -62,19 +42,6 @@ pub(crate) enum QaDurationUnit {
 }
 
 impl QaDurationUnit {
-    pub(crate) const fn from_index(idx: i32) -> Self {
-        match idx {
-            1 => Self::Hour,
-            2 => Self::Day,
-            3 => Self::Week,
-            _ => Self::Min,
-        }
-    }
-
-    pub(crate) const fn to_index(self) -> i32 {
-        self as i32
-    }
-
     const fn multiplier_mins(self) -> i64 {
         match self {
             Self::Min => 1,
@@ -301,30 +268,6 @@ impl QuickAddDraft {
         self.due_date_val = self.multi_day.then_some(target);
         self.cal_anchor_month = target;
         self.cal_sub_view = 0;
-    }
-
-    pub(crate) fn select_calendar_month(&mut self, month: u32) {
-        let yr = self.cal_anchor_month.year();
-        self.cal_anchor_month =
-            NaiveDate::from_ymd_opt(yr, month.clamp(1, 12), 1).unwrap_or(self.cal_anchor_month);
-        self.cal_sub_view = 0;
-    }
-
-    pub(crate) fn select_calendar_year(&mut self, year: i32) {
-        let m = self.cal_anchor_month.month();
-        self.cal_anchor_month =
-            NaiveDate::from_ymd_opt(year, m, 1).unwrap_or(self.cal_anchor_month);
-        self.cal_sub_view = 0;
-    }
-
-    pub(crate) fn shift_calendar_years(&mut self, delta_years: i32) {
-        let yr = self.cal_anchor_month.year() + delta_years;
-        let m = self.cal_anchor_month.month();
-        self.cal_anchor_month = NaiveDate::from_ymd_opt(yr, m, 1).unwrap_or(self.cal_anchor_month);
-    }
-
-    pub(crate) fn year_grid_start(&self) -> i32 {
-        (self.cal_anchor_month.year() / 12) * 12
     }
 
     pub(crate) fn select_calendar_day(&mut self, date: NaiveDate) {

@@ -33,8 +33,12 @@ class TasksSyncWorker(
         if (auth.getPcloudAccount() == null && auth.getGoogleAccount() == null) {
             return@onIo Result.success()
         }
+        val engine = NotoCoreRuntime.tasksEngine(ctx)
+        if (engine.getPendingAccountTransition() != null) {
+            return@onIo Result.success()
+        }
         val res = runCatching {
-            val rep = NotoCoreRuntime.tasksEngine(ctx).syncTasksNow(forceFullGtasks = false)
+            val rep = engine.syncTasksNow(forceFullGtasks = false)
             NotoCoreRuntime.saveTasksLastSyncMs(ctx, rep.syncedAtMs)
             AlarmSyncCoordinator.syncFromRust(ctx)
             WidgetStatePrefs.refreshAll(ctx)

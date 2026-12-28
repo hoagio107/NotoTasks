@@ -2,7 +2,7 @@
 name = "notoplus-widget"
 version = "0.1.0"
 edition.workspace = true
-description = "Native Windows desktop task widget for NotoPlus"
+description = "Native Windows Direct2D frosted-glass desktop task widget for NotoTasks"
 
 [lints]
 workspace = true
@@ -13,20 +13,18 @@ chrono = { workspace = true }
 env_logger = { workspace = true }
 log = { workspace = true }
 muda = { workspace = true }
+notoplus-d2d = { path = "../../crates/notoplus-d2d" }
 notoplus-domain = { path = "../../crates/notoplus-domain" }
 notoplus-platform = { path = "../../crates/notoplus-platform" }
 notoplus-storage = { path = "../../crates/notoplus-storage" }
 parking_lot = { workspace = true }
-slint = { workspace = true }
 thiserror = { workspace = true }
 tray-icon = { workspace = true }
 uuid = { workspace = true }
-
-[build-dependencies]
-slint-build = { workspace = true }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [dev-dependencies]
+serde_json = { workspace = true }
 tempfile = { workspace = true }

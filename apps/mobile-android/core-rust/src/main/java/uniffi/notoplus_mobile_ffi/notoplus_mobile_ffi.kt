@@ -915,6 +915,16 @@ internal open class UniffiVTableCallbackInterfaceAndroidSecretBridge(
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -952,6 +962,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_googl
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_pcloud(
 ): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_active_vault_dir(
+): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_cloud_provider(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_google_account(
@@ -969,6 +981,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_set_google_tasks
 fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_update_google_task_mapping(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_subtask(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_apply_account_vault_transition(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_archive_project_with_tasks(
 ): Short
@@ -998,6 +1012,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_delete_tag(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_delete_task(
 ): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_disconnect_cloud_account(
+): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_duplicate_task(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_empty_trash(
@@ -1007,6 +1023,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_eisenhower_
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_habit_detail(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_month_grid(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_pending_account_transition(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_recurring_overview(
 ): Short
@@ -1037,6 +1055,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_move_task_to_ma
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_move_task_to_section(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_parse_natural_task(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_prepare_account_vault_transition(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_purge_task_permanently(
 ): Short
@@ -1168,6 +1188,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_disconnect_google_task
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_disconnect_pcloud(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_active_vault_dir(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_cloud_provider(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_google_account(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1192,6 +1214,8 @@ fun uniffi_notoplus_mobile_ffi_fn_constructor_tasksmobileengine_new(`vaultDir`: 
 ): Pointer
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_subtask(`ptr`: Pointer,`parentId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_apply_account_vault_transition(`ptr`: Pointer,`mergeLocal`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_archive_project_with_tasks(`ptr`: Pointer,`projectId`: RustBuffer.ByValue,`completePending`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_build_widget_dashboard(`ptr`: Pointer,`mode`: RustBuffer.ByValue,`selectedDateMs`: Long,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1220,6 +1244,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_delete_tag(`ptr`: Poi
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_delete_task(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,`deleteSeries`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_disconnect_cloud_account(`ptr`: Pointer,`provider`: RustBuffer.ByValue,`wipeLocalCache`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_duplicate_task(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_empty_trash(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
@@ -1229,6 +1255,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_eisenhower_matrix
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_habit_detail(`ptr`: Pointer,`habitId`: RustBuffer.ByValue,`dateMs`: Long,`heatmapWeeks`: Int,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_month_grid(`ptr`: Pointer,`anchorDateMs`: Long,`selectedDateMs`: Long,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_pending_account_transition(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_recurring_overview(`ptr`: Pointer,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1259,6 +1287,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_move_task_to_matrix_q
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_move_task_to_section(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,`sectionId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_parse_natural_task(`ptr`: Pointer,`rawText`: RustBuffer.ByValue,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_prepare_account_vault_transition(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_purge_task_permanently(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1483,6 +1513,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_disconnect_pcloud() != 63345.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_active_vault_dir() != 19345.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_get_cloud_provider() != 40710.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1508,6 +1541,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_subtask() != 41143.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_apply_account_vault_transition() != 29813.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_archive_project_with_tasks() != 6518.toShort()) {
@@ -1552,6 +1588,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_delete_task() != 14566.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_disconnect_cloud_account() != 53611.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_duplicate_task() != 61938.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1565,6 +1604,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_month_grid() != 3276.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_pending_account_transition() != 27593.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_recurring_overview() != 46443.toShort()) {
@@ -1610,6 +1652,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_parse_natural_task() != 52920.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_prepare_account_vault_transition() != 19088.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_purge_task_permanently() != 60543.toShort()) {
@@ -1693,7 +1738,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_constructor_mobileauthengine_new() != 62174.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_notoplus_mobile_ffi_checksum_constructor_tasksmobileengine_new() != 13824.toShort()) {
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_constructor_tasksmobileengine_new() != 35947.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_androidsecretbridge_save_secret() != 46737.toShort()) {
@@ -2247,6 +2292,11 @@ public interface MobileAuthEngineInterface {
     fun `disconnectPcloud`()
     
     /**
+     * Returns the currently active per-account isolated vault path on disk.
+     */
+    fun `getActiveVaultDir`(): kotlin.String
+    
+    /**
      * Returns the user's selected primary cloud storage provider (`GoogleDrive` or `PCloud`).
      */
     fun `getCloudProvider`(): MobileCloudProvider
@@ -2497,6 +2547,21 @@ open class MobileAuthEngine: Disposable, AutoCloseable, MobileAuthEngineInterfac
 }
     }
     
+    
+
+    
+    /**
+     * Returns the currently active per-account isolated vault path on disk.
+     */override fun `getActiveVaultDir`(): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_mobileauthengine_get_active_vault_dir(
+        it, _status)
+}
+    }
+    )
+    }
     
 
     
@@ -2772,6 +2837,14 @@ public interface TasksMobileEngineInterface {
     fun `addSubtask`(`parentId`: kotlin.String, `title`: kotlin.String): kotlin.String
     
     /**
+     * Completes a paused Local -> Cloud transition after user chooses Merge vs Keep Separate.
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if merging or activating the target vault fails.
+     */
+    fun `applyAccountVaultTransition`(`mergeLocal`: kotlin.Boolean): kotlin.Boolean
+    
+    /**
      * Archives a project, optionally completing all pending top-level tasks inside it first.
      *
      * # Errors
@@ -2872,6 +2945,15 @@ public interface TasksMobileEngineInterface {
     fun `deleteTask`(`taskId`: kotlin.String, `deleteSeries`: kotlin.Boolean)
     
     /**
+     * Signs out `provider`, switches immediately to the remaining active Cloud account or Local vault,
+     * and optionally wipes the signed-out cloud account's local cache folder (for shared devices).
+     *
+     * # Errors
+     * Returns `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+     */
+    fun `disconnectCloudAccount`(`provider`: MobileCloudProvider, `wipeLocalCache`: kotlin.Boolean)
+    
+    /**
      * Duplicates a task including its subtasks, returning the new task UUID.
      *
      * # Errors
@@ -2892,6 +2974,11 @@ public interface TasksMobileEngineInterface {
     fun `getHabitDetail`(`habitId`: kotlin.String, `dateMs`: kotlin.Long, `heatmapWeeks`: kotlin.Int): HabitDetailDto?
     
     fun `getMonthGrid`(`anchorDateMs`: kotlin.Long, `selectedDateMs`: kotlin.Long, `locale`: kotlin.String): List<WeekDayCellDto>
+    
+    /**
+     * Returns any crash-persisted pending Local -> Cloud onboarding choice that must be resolved before syncing.
+     */
+    fun `getPendingAccountTransition`(): AccountVaultTransitionDto?
     
     fun `getRecurringOverview`(`locale`: kotlin.String): RecurringOverviewDto
     
@@ -2949,6 +3036,16 @@ public interface TasksMobileEngineInterface {
     fun `moveTaskToSection`(`taskId`: kotlin.String, `sectionId`: kotlin.String?)
     
     fun `parseNaturalTask`(`rawText`: kotlin.String, `locale`: kotlin.String): ParsedNaturalTaskDto
+    
+    /**
+     * Evaluates an account/provider switch after sign-in or provider toggle.
+     * Switches immediately when safe (empty Local, returning Cloud account, or Cloud User A -> Cloud User B),
+     * or pauses and returns `needs_local_merge_choice = true` when upgrading non-empty Local into a fresh Cloud vault.
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if inspecting or loading vaults fails.
+     */
+    fun `prepareAccountVaultTransition`(): AccountVaultTransitionDto
     
     /**
      * Permanently purges a single task from Trash and records sync tombstones.
@@ -3176,7 +3273,7 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
         this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
     }
     /**
-     * Opens or initializes `vault_dir/task/tasks.json` and auto-spawns any missed recurring tasks.
+     * Opens or initializes the active account's isolated `task/tasks.json` and auto-spawns missed recurring tasks.
      *
      * # Errors
      * Returns `MobileError::Storage` if the vault directory cannot be initialized.
@@ -3265,6 +3362,25 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCallWithError(MobileException) { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_subtask(
         it, FfiConverterString.lower(`parentId`),FfiConverterString.lower(`title`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Completes a paused Local -> Cloud transition after user chooses Merge vs Keep Separate.
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if merging or activating the target vault fails.
+     */
+    @Throws(MobileException::class)override fun `applyAccountVaultTransition`(`mergeLocal`: kotlin.Boolean): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_apply_account_vault_transition(
+        it, FfiConverterBoolean.lower(`mergeLocal`),_status)
 }
     }
     )
@@ -3518,6 +3634,25 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
 
     
     /**
+     * Signs out `provider`, switches immediately to the remaining active Cloud account or Local vault,
+     * and optionally wipes the signed-out cloud account's local cache folder (for shared devices).
+     *
+     * # Errors
+     * Returns `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+     */
+    @Throws(MobileException::class)override fun `disconnectCloudAccount`(`provider`: MobileCloudProvider, `wipeLocalCache`: kotlin.Boolean)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_disconnect_cloud_account(
+        it, FfiConverterTypeMobileCloudProvider.lower(`provider`),FfiConverterBoolean.lower(`wipeLocalCache`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * Duplicates a task including its subtasks, returning the new task UUID.
      *
      * # Errors
@@ -3584,6 +3719,21 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_month_grid(
         it, FfiConverterLong.lower(`anchorDateMs`),FfiConverterLong.lower(`selectedDateMs`),FfiConverterString.lower(`locale`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Returns any crash-persisted pending Local -> Cloud onboarding choice that must be resolved before syncing.
+     */override fun `getPendingAccountTransition`(): AccountVaultTransitionDto? {
+            return FfiConverterOptionalTypeAccountVaultTransitionDto.lift(
+    callWithPointer {
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_pending_account_transition(
+        it, _status)
 }
     }
     )
@@ -3793,6 +3943,27 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_parse_natural_task(
         it, FfiConverterString.lower(`rawText`),FfiConverterString.lower(`locale`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Evaluates an account/provider switch after sign-in or provider toggle.
+     * Switches immediately when safe (empty Local, returning Cloud account, or Cloud User A -> Cloud User B),
+     * or pauses and returns `needs_local_merge_choice = true` when upgrading non-empty Local into a fresh Cloud vault.
+     *
+     * # Errors
+     * Returns `MobileError::Storage` if inspecting or loading vaults fails.
+     */
+    @Throws(MobileException::class)override fun `prepareAccountVaultTransition`(): AccountVaultTransitionDto {
+            return FfiConverterTypeAccountVaultTransitionDto.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_prepare_account_vault_transition(
+        it, _status)
 }
     }
     )
@@ -4306,6 +4477,62 @@ public object FfiConverterTypeTasksMobileEngine: FfiConverter<TasksMobileEngine,
         // The Rust code always expects pointers written as 8 bytes,
         // and will fail to compile if they don't fit.
         buf.putLong(Pointer.nativeValue(lower(value)))
+    }
+}
+
+
+
+data class AccountVaultTransitionDto (
+    var `needsLocalMergeChoice`: kotlin.Boolean, 
+    var `switchedImmediately`: kotlin.Boolean, 
+    var `accountLabel`: kotlin.String, 
+    var `provider`: MobileCloudProvider, 
+    var `localTasksCount`: kotlin.UInt, 
+    var `localProjectsCount`: kotlin.UInt, 
+    var `localHabitsCount`: kotlin.UInt, 
+    var `localFocusCount`: kotlin.UInt
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAccountVaultTransitionDto: FfiConverterRustBuffer<AccountVaultTransitionDto> {
+    override fun read(buf: ByteBuffer): AccountVaultTransitionDto {
+        return AccountVaultTransitionDto(
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterTypeMobileCloudProvider.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AccountVaultTransitionDto) = (
+            FfiConverterBoolean.allocationSize(value.`needsLocalMergeChoice`) +
+            FfiConverterBoolean.allocationSize(value.`switchedImmediately`) +
+            FfiConverterString.allocationSize(value.`accountLabel`) +
+            FfiConverterTypeMobileCloudProvider.allocationSize(value.`provider`) +
+            FfiConverterUInt.allocationSize(value.`localTasksCount`) +
+            FfiConverterUInt.allocationSize(value.`localProjectsCount`) +
+            FfiConverterUInt.allocationSize(value.`localHabitsCount`) +
+            FfiConverterUInt.allocationSize(value.`localFocusCount`)
+    )
+
+    override fun write(value: AccountVaultTransitionDto, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`needsLocalMergeChoice`, buf)
+            FfiConverterBoolean.write(value.`switchedImmediately`, buf)
+            FfiConverterString.write(value.`accountLabel`, buf)
+            FfiConverterTypeMobileCloudProvider.write(value.`provider`, buf)
+            FfiConverterUInt.write(value.`localTasksCount`, buf)
+            FfiConverterUInt.write(value.`localProjectsCount`, buf)
+            FfiConverterUInt.write(value.`localHabitsCount`, buf)
+            FfiConverterUInt.write(value.`localFocusCount`, buf)
     }
 }
 
@@ -7054,6 +7281,38 @@ public object FfiConverterOptionalString: FfiConverterRustBuffer<kotlin.String?>
         } else {
             buf.put(1)
             FfiConverterString.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeAccountVaultTransitionDto: FfiConverterRustBuffer<AccountVaultTransitionDto?> {
+    override fun read(buf: ByteBuffer): AccountVaultTransitionDto? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeAccountVaultTransitionDto.read(buf)
+    }
+
+    override fun allocationSize(value: AccountVaultTransitionDto?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeAccountVaultTransitionDto.allocationSize(value)
+        }
+    }
+
+    override fun write(value: AccountVaultTransitionDto?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeAccountVaultTransitionDto.write(value, buf)
         }
     }
 }

@@ -639,7 +639,7 @@ fn render_focus_today_task_rows(
         );
         let _ = ri.cut_right(4.0);
         let logged_m: u32 = state
-            .prefs
+            .snapshot
             .focus_sessions
             .iter()
             .filter(|s| s.task_id.as_deref() == Some(task.id.as_str()))
@@ -720,7 +720,7 @@ fn render_focus_stats_drawer(ui: &mut Ui<'_, Action>, state: &AppState, rect: Re
 
     render_focus_stats_kpis(
         ui,
-        &state.prefs.focus_sessions,
+        &state.snapshot.focus_sessions,
         today,
         inner.cut_top(128.0),
         is_vi,
@@ -835,7 +835,7 @@ fn render_focus_history_timeline(
 ) {
     let pal = ui.palette;
     let copy = copy_for(state.prefs.locale);
-    let sessions = &state.prefs.focus_sessions;
+    let sessions = &state.snapshot.focus_sessions;
     let mut day_groups: Vec<(chrono::NaiveDate, Vec<&FocusSessionRecord>)> = Vec::new();
     for sess in sessions.iter().take(60) {
         let day = local_ms_to_naive_date(sess.ended_at_ms);

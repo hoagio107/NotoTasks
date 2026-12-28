@@ -1,6 +1,7 @@
 use crate::error::{SyncError, SyncResult, sanitize_http_error_detail};
-use crate::http_retry::shared_http_client;
+use crate::http_retry::{DEFAULT_BACKOFF_DELAYS_MS, shared_http_client};
 use serde::Deserialize;
+use std::time::Duration;
 use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +11,16 @@ pub struct PCloudEntry {
     pub name: String,
     pub is_folder: bool,
     pub size: u64,
+    pub hash: Option<u64>,
+    pub modified: Option<String>,
+}
+
+impl PCloudEntry {
+    /// Comparable optimistic-concurrency signature for detecting concurrent remote edits.
+    #[must_use]
+    pub fn revision_signature(&self) -> (Option<u64>, Option<u64>, u64, Option<String>) {
+        (self.file_id, self.hash, self.size, self.modified.clone())
+    }
 }
 
 #[derive(Deserialize)]
@@ -32,6 +43,10 @@ struct PCloudRawItem {
     isfolder: bool,
     #[serde(default)]
     size: u64,
+    #[serde(default)]
+    hash: Option<u64>,
+    #[serde(default)]
+    modified: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,10 +96,20 @@ fn check_pcloud_result(result: i64, error: Option<String>) -> SyncResult<()> {
     if matches!(result, 1000 | 2000 | 2094 | 4000) {
         return Err(SyncError::Unauthorized);
     }
+    let raw_msg = error.unwrap_or_else(|| "unknown pCloud API error".to_string());
     Err(SyncError::HttpStatus {
-        status: u16::try_from(result.clamp(400, 599)).unwrap_or(500),
-        detail: error.unwrap_or_else(|| format!("pCloud error {result}")),
+        status: if result >= 5000 { 502 } else { 400 },
+        detail: format!("pCloud API error {result}: {raw_msg}"),
     })
+}
+
+fn is_allowed_pcloud_download_host(host: &str) -> bool {
+    let lower = host.trim().to_ascii_lowercase();
+    let bare = lower.split(':').next().unwrap_or("");
+    bare == "pcloud.com"
+        || bare.ends_with(".pcloud.com")
+        || bare.ends_with(".pcloud.cdn")
+        || bare.ends_with(".pcloud.link")
 }
 
 fn build_multipart_form_upload(file_name: &str, bytes: &[u8]) -> (String, Vec<u8>) {
@@ -137,31 +162,54 @@ impl PCloudClient {
     }
 
     async fn send_get(&self, url: Url) -> SyncResult<reqwest::Response> {
-        let res = self
-            .http
-            .get(url)
-            .bearer_auth(&self.bearer_token)
-            .send()
-            .await
-            .map_err(|err| {
-                if err.is_connect() || err.is_timeout() {
-                    SyncError::Offline(err.to_string())
+        let mut last_status = 503_u16;
+        let mut last_detail = String::new();
+        for delay_opt in DEFAULT_BACKOFF_DELAYS_MS
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None))
+        {
+            let res = self
+                .http
+                .get(url.clone())
+                .bearer_auth(&self.bearer_token)
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_connect() || err.is_timeout() {
+                        SyncError::Offline(err.to_string())
+                    } else {
+                        SyncError::Http(err)
+                    }
+                })?;
+            let status = res.status();
+            let code = status.as_u16();
+            if code == 401 {
+                return Err(SyncError::Unauthorized);
+            }
+            if status.is_success() {
+                return Ok(res);
+            }
+            last_status = code;
+            last_detail = sanitize_http_error_detail(&res.text().await.unwrap_or_default());
+            if matches!(code, 429 | 503)
+                && let Some(delay_ms) = delay_opt
+            {
+                let delay = if self.allow_http_download_for_tests {
+                    5
                 } else {
-                    SyncError::Http(err)
-                }
-            })?;
-        let status = res.status();
-        if status.as_u16() == 401 {
-            return Err(SyncError::Unauthorized);
+                    delay_ms
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                continue;
+            }
+            break;
         }
-        if !status.is_success() {
-            let detail = sanitize_http_error_detail(&res.text().await.unwrap_or_default());
-            return Err(SyncError::HttpStatus {
-                status: status.as_u16(),
-                detail,
-            });
-        }
-        Ok(res)
+        Err(SyncError::HttpStatus {
+            status: last_status,
+            detail: last_detail,
+        })
     }
 
     /// Ensures a direct child subfolder exists under `parent_folder_id` (`0` = App Folder root) and returns its folder ID.
@@ -206,6 +254,8 @@ impl PCloudClient {
                 name: it.name,
                 is_folder: it.isfolder,
                 size: it.size,
+                hash: it.hash,
+                modified: it.modified,
             })
             .collect();
         Ok(items)
@@ -260,9 +310,26 @@ impl PCloudClient {
         {
             format!("http://{host}{path}")
         } else {
+            if !is_allowed_pcloud_download_host(host) {
+                return Err(SyncError::InvalidPayload {
+                    context: "pcloud getfilelink",
+                    detail: format!("untrusted download host: {host}"),
+                });
+            }
             format!("https://{host}{path}")
         };
-        let dl_res = self.http.get(&dl_url).send().await.map_err(|err| {
+        let parsed_dl = Url::parse(&dl_url)?;
+        if !self.allow_http_download_for_tests
+            && parsed_dl
+                .host_str()
+                .is_none_or(|h| !is_allowed_pcloud_download_host(h))
+        {
+            return Err(SyncError::InvalidPayload {
+                context: "pcloud getfilelink",
+                detail: "download URL host failed allowlist validation".to_string(),
+            });
+        }
+        let dl_res = self.http.get(parsed_dl).send().await.map_err(|err| {
             if err.is_connect() || err.is_timeout() {
                 SyncError::Offline(err.to_string())
             } else {
@@ -305,35 +372,58 @@ impl PCloudClient {
             .append_pair("folderid", &folder_id.to_string())
             .append_pair("nopartial", "1");
         let (content_type, body) = build_multipart_form_upload(file_name, bytes);
-        let res = self
-            .http
-            .post(url)
-            .bearer_auth(&self.bearer_token)
-            .header(reqwest::header::CONTENT_TYPE, content_type)
-            .body(body)
-            .send()
-            .await
-            .map_err(|err| {
-                if err.is_connect() || err.is_timeout() {
-                    SyncError::Offline(err.to_string())
+        let mut last_status = 503_u16;
+        let mut last_detail = String::new();
+        for delay_opt in DEFAULT_BACKOFF_DELAYS_MS
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(std::iter::once(None))
+        {
+            let res = self
+                .http
+                .post(url.clone())
+                .bearer_auth(&self.bearer_token)
+                .header(reqwest::header::CONTENT_TYPE, content_type.clone())
+                .body(body.clone())
+                .send()
+                .await
+                .map_err(|err| {
+                    if err.is_connect() || err.is_timeout() {
+                        SyncError::Offline(err.to_string())
+                    } else {
+                        SyncError::Http(err)
+                    }
+                })?;
+            let status = res.status();
+            let code = status.as_u16();
+            if code == 401 {
+                return Err(SyncError::Unauthorized);
+            }
+            if status.is_success() {
+                let parsed: PCloudUploadResp = res.json().await?;
+                check_pcloud_result(parsed.result, parsed.error)?;
+                return Ok(parsed.metadata.first().and_then(|m| m.fileid).unwrap_or(0));
+            }
+            last_status = code;
+            last_detail = sanitize_http_error_detail(&res.text().await.unwrap_or_default());
+            if matches!(code, 429 | 503)
+                && let Some(delay_ms) = delay_opt
+            {
+                let delay = if self.allow_http_download_for_tests {
+                    5
                 } else {
-                    SyncError::Http(err)
-                }
-            })?;
-        let status = res.status();
-        if status.as_u16() == 401 {
-            return Err(SyncError::Unauthorized);
+                    delay_ms
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                continue;
+            }
+            break;
         }
-        if !status.is_success() {
-            let detail = sanitize_http_error_detail(&res.text().await.unwrap_or_default());
-            return Err(SyncError::HttpStatus {
-                status: status.as_u16(),
-                detail,
-            });
-        }
-        let parsed: PCloudUploadResp = res.json().await?;
-        check_pcloud_result(parsed.result, parsed.error)?;
-        Ok(parsed.metadata.first().and_then(|m| m.fileid).unwrap_or(0))
+        Err(SyncError::HttpStatus {
+            status: last_status,
+            detail: last_detail,
+        })
     }
 
     /// Deletes a pCloud file by `file_id` (moves to pCloud Trash), ignoring `2009` (not found).

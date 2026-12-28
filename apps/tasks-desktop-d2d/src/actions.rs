@@ -318,6 +318,16 @@ pub(crate) enum Action {
     FocusToggleArchivePreset(String),
 
     // Sync, Auth, Updater & Settings
+    ToggleAccountPopover,
+    SignInWithGoogle,
+    SignInWithPCloud,
+    UseLocalAccount,
+    ConfirmCloudOnboarding {
+        merge_local: bool,
+    },
+    RequestSignOutAndWipe(CloudSyncProvider),
+    ConfirmSignOutAndWipe(CloudSyncProvider),
+    CancelSignOutAndWipe,
     SyncNow,
     ForceFullGoogleTasksSync,
     SetSettingsSyncSubTab(SettingsSyncSubTab),

@@ -17,8 +17,8 @@ use chrono::Utc;
 use notoplus_domain::models::{LocaleMode, ThemeMode};
 use notoplus_platform::{CredentialStore, open_external_url, resolve_desktop_app_data_root};
 use notoplus_storage::{
-    WorkspaceManifestInput, atomic_write_bytes, default_local_data_root, ensure_vault_structure,
-    write_active_workspace_manifest,
+    VaultProfileKey, WorkspaceManifestInput, atomic_write_bytes, default_local_data_root,
+    ensure_vault_structure, vault_dir_for_profile, write_active_workspace_manifest,
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -198,9 +198,10 @@ impl AuthSessionManager {
             .iter()
             .find(|a| a.google_sub == LOCAL_PROFILE_SUB)
             .cloned();
-        let resolved_vault = existing
-            .as_ref()
-            .map_or_else(|| self.default_vault_dir(), |a| PathBuf::from(&a.vault_dir));
+        let resolved_vault = existing.as_ref().map_or_else(
+            || vault_dir_for_profile(&self.data_dir, &VaultProfileKey::Local),
+            |a| PathBuf::from(&a.vault_dir),
+        );
         std::fs::create_dir_all(&resolved_vault)?;
         let display_name = match locale {
             LocaleMode::Vi => "Hồ sơ cục bộ",
@@ -277,7 +278,12 @@ impl AuthSessionManager {
         let resolved_vault = preferred_vault_dir
             .map(Path::to_path_buf)
             .or(existing_vault)
-            .unwrap_or_else(|| self.default_vault_dir());
+            .unwrap_or_else(|| {
+                vault_dir_for_profile(
+                    &self.data_dir,
+                    &VaultProfileKey::Google(userinfo.sub.clone()),
+                )
+            });
 
         std::fs::create_dir_all(&resolved_vault)?;
         let mut merged_tokens = tokens.clone();
@@ -452,9 +458,17 @@ impl AuthSessionManager {
         if !meta.accounts.iter().any(|a| a.google_sub == google_sub) {
             return Err(AuthError::AccountNotFound(google_sub.to_string()));
         }
+        let avatar_to_remove = meta
+            .accounts
+            .iter()
+            .find(|a| a.google_sub == google_sub)
+            .and_then(|a| a.avatar_cache_path.clone());
         if google_sub != LOCAL_PROFILE_SUB {
             self.cred_store
                 .delete_secret(GOOGLE_CRED_SERVICE, google_sub)?;
+        }
+        if let Some(avatar_path) = avatar_to_remove {
+            let _ = std::fs::remove_file(avatar_path);
         }
         meta.accounts.retain(|a| a.google_sub != google_sub);
         meta.workspaces.retain(|w| w.owner_sub != google_sub);

@@ -783,3 +783,485 @@ fn recover_stale_workspace_tasks_path_falls_back_only_when_manifest_target_missi
     );
     assert_eq!(resolved_valid.tasks_path, custom_tasks);
 }
+
+#[test]
+fn vault_isolation_separates_profiles_claims_legacy_once_and_merges_safely() {
+    use crate::persistence::{load_tasks_snapshot, save_tasks_snapshot};
+    use crate::vault_isolation::{
+        VaultProfileKey, claim_legacy_vault_if_unowned, inspect_vault_data,
+        merge_local_vault_into_target, vault_dir_for_profile,
+    };
+    use notoplus_domain::models::{ProjectRecord, TaskRecord, TasksFileSnapshot};
+
+    let Ok(temp) = tempfile::tempdir() else {
+        return;
+    };
+    let data_dir = temp.path();
+
+    let v_local = vault_dir_for_profile(data_dir, &VaultProfileKey::Local);
+    let v_gg_a = vault_dir_for_profile(data_dir, &VaultProfileKey::Google("sub-alice".to_string()));
+    let v_gg_b = vault_dir_for_profile(data_dir, &VaultProfileKey::Google("sub-bob".to_string()));
+    let v_pc_1 = vault_dir_for_profile(data_dir, &VaultProfileKey::PCloud(1001));
+    let v_pc_2 = vault_dir_for_profile(data_dir, &VaultProfileKey::PCloud(2002));
+    assert_ne!(v_local, v_gg_a);
+    assert_ne!(v_gg_a, v_gg_b);
+    assert_ne!(v_pc_1, v_pc_2);
+    assert_ne!(v_gg_a, v_pc_1);
+
+    let legacy = data_dir.join("vault");
+    let mut alice_snap = TasksFileSnapshot::default();
+    alice_snap.tasks.push(TaskRecord {
+        id: "alice-1".to_string(),
+        title: "Alice secret task".to_string(),
+        ..TaskRecord::default()
+    });
+    assert!(save_tasks_snapshot(&legacy.join("task/tasks.json"), &alice_snap).is_ok());
+
+    assert_eq!(
+        claim_legacy_vault_if_unowned(&legacy, &v_gg_a, "google_alice").ok(),
+        Some(true)
+    );
+    assert_eq!(
+        claim_legacy_vault_if_unowned(&legacy, &v_gg_b, "google_bob").ok(),
+        Some(false)
+    );
+    assert_eq!(
+        inspect_vault_data(&v_gg_a).map(|s| s.task_count).ok(),
+        Some(1)
+    );
+    assert_eq!(
+        inspect_vault_data(&v_gg_b).map(|s| s.task_count).ok(),
+        Some(0)
+    );
+
+    let mut local_snap = TasksFileSnapshot::default();
+    local_snap.tasks.push(TaskRecord {
+        id: "local-1".to_string(),
+        title: "Local offline task".to_string(),
+        ..TaskRecord::default()
+    });
+    local_snap.projects.push(ProjectRecord {
+        id: "p-local".to_string(),
+        name: "Local Proj".to_string(),
+        ..ProjectRecord::default()
+    });
+    assert!(save_tasks_snapshot(&v_local.join("task/tasks.json"), &local_snap).is_ok());
+    let summary = inspect_vault_data(&v_local).unwrap_or_default();
+    assert!(summary.has_meaningful_data());
+    assert_eq!((summary.task_count, summary.project_count), (1, 1));
+
+    let merged = merge_local_vault_into_target(&v_local, &v_gg_b, 5000).unwrap_or_default();
+    assert_eq!(merged.tasks.len(), 1);
+    assert_eq!(merged.projects.len(), 1);
+    assert_eq!(
+        load_tasks_snapshot(&v_local.join("task/tasks.json"))
+            .map(|s| s.tasks.len())
+            .ok(),
+        Some(1)
+    );
+}
+
+#[test]
+fn rotating_backups_retain_n_newest_and_wipe_protects_local_vault() {
+    use crate::persistence::save_tasks_snapshot;
+    use crate::vault_isolation::{
+        VaultProfileKey, create_rotating_tasks_backup, vault_dir_for_profile,
+        wipe_cloud_profile_vault_cache,
+    };
+    use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
+
+    let Ok(temp) = tempfile::tempdir() else {
+        return;
+    };
+    let data_dir = temp.path();
+    let v_local = vault_dir_for_profile(data_dir, &VaultProfileKey::Local);
+    let v_gg_a = vault_dir_for_profile(data_dir, &VaultProfileKey::Google("sub-alice".to_string()));
+    assert!(
+        save_tasks_snapshot(
+            &v_local.join("task/tasks.json"),
+            &TasksFileSnapshot::default()
+        )
+        .is_ok()
+    );
+
+    for i in 0..5 {
+        let mut s = TasksFileSnapshot::default();
+        s.tasks.push(TaskRecord {
+            id: format!("bk-{i}"),
+            title: format!("Backup rev {i}"),
+            ..TaskRecord::default()
+        });
+        assert!(save_tasks_snapshot(&v_gg_a.join("task/tasks.json"), &s).is_ok());
+        assert!(
+            create_rotating_tasks_backup(&v_gg_a, 3)
+                .ok()
+                .flatten()
+                .is_some()
+        );
+    }
+    let backups: Vec<_> = std::fs::read_dir(v_gg_a.join(".localnote/backups"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    assert_eq!(backups.len(), 3);
+
+    assert_eq!(
+        wipe_cloud_profile_vault_cache(data_dir, &VaultProfileKey::Local).ok(),
+        Some(false)
+    );
+    assert!(v_local.join("task/tasks.json").is_file());
+    assert_eq!(
+        wipe_cloud_profile_vault_cache(data_dir, &VaultProfileKey::Google("sub-alice".to_string()))
+            .ok(),
+        Some(true)
+    );
+    assert!(!v_gg_a.exists());
+    // Re-wiping missing cloud directory returns Ok(false) cleanly.
+    assert_eq!(
+        wipe_cloud_profile_vault_cache(data_dir, &VaultProfileKey::Google("sub-alice".to_string()))
+            .ok(),
+        Some(false)
+    );
+}
+
+#[test]
+fn vault_isolation_owner_tags_summary_boundaries_and_lww_merge_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::persistence::save_tasks_snapshot;
+    use crate::vault_isolation::{
+        VaultDataSummary, VaultProfileKey, merge_local_vault_into_target, vault_dir_for_profile,
+    };
+    use notoplus_domain::models::{TaskRecord, TasksFileSnapshot, TombstonesRecord};
+
+    assert_eq!(VaultProfileKey::Local.owner_tag(), "local");
+    assert_eq!(VaultProfileKey::PCloud(42).owner_tag(), "pcloud:42");
+    let gg_tag = VaultProfileKey::Google("sub-123".to_string()).owner_tag();
+    assert!(gg_tag.starts_with("google:") && gg_tag.len() == "google:".len() + 16);
+
+    assert!(!VaultDataSummary::default().has_meaningful_data());
+    for summary in [
+        VaultDataSummary {
+            task_count: 1,
+            ..VaultDataSummary::default()
+        },
+        VaultDataSummary {
+            project_count: 1,
+            ..VaultDataSummary::default()
+        },
+        VaultDataSummary {
+            habit_count: 1,
+            ..VaultDataSummary::default()
+        },
+        VaultDataSummary {
+            focus_count: 1,
+            ..VaultDataSummary::default()
+        },
+    ] {
+        assert!(summary.has_meaningful_data());
+    }
+
+    let temp = tempfile::tempdir()?;
+    let data_dir = temp.path();
+    let v_local = vault_dir_for_profile(data_dir, &VaultProfileKey::Local);
+    let v_cloud = vault_dir_for_profile(data_dir, &VaultProfileKey::PCloud(77));
+
+    let mut dst_snap = TasksFileSnapshot::default();
+    dst_snap.tasks.push(TaskRecord {
+        id: "shared-1".to_string(),
+        title: "Older cloud title".to_string(),
+        updated_at: 1_000,
+        ..TaskRecord::default()
+    });
+    dst_snap.tasks.push(TaskRecord {
+        id: "deleted-in-local".to_string(),
+        title: "Should be removed by tombstone".to_string(),
+        updated_at: 1_000,
+        ..TaskRecord::default()
+    });
+    save_tasks_snapshot(&v_cloud.join("task/tasks.json"), &dst_snap)?;
+
+    let mut src_snap = TasksFileSnapshot::default();
+    src_snap.tasks.push(TaskRecord {
+        id: "shared-1".to_string(),
+        title: "Newer local title".to_string(),
+        updated_at: 2_000,
+        ..TaskRecord::default()
+    });
+    let mut tombs = TombstonesRecord::default();
+    tombs.tasks.insert("deleted-in-local".to_string(), 3_000);
+    src_snap.tombstones = Some(tombs);
+    src_snap
+        .extra
+        .insert("customKey".to_string(), serde_json::json!("preserved"));
+    save_tasks_snapshot(&v_local.join("task/tasks.json"), &src_snap)?;
+
+    let merged = merge_local_vault_into_target(&v_local, &v_cloud, 4_000)?;
+    assert_eq!(merged.tasks.len(), 1);
+    assert_eq!(merged.tasks[0].title, "Newer local title");
+    assert_eq!(
+        merged.extra.get("customKey"),
+        Some(&serde_json::json!("preserved"))
+    );
+    assert_eq!(
+        merged
+            .tombstones
+            .as_ref()
+            .and_then(|t| t.tasks.get("deleted-in-local")),
+        Some(&3_000)
+    );
+    assert!(
+        std::fs::read_dir(v_cloud.join(".localnote/backups"))?
+            .flatten()
+            .count()
+            >= 1
+    );
+    Ok(())
+}
+
+#[test]
+fn rapid_backup_burst_onboarding_marker_and_claimed_legacy_fallback_guard_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::manifest::{recover_stale_workspace_tasks_path, resolve_workspace_from_root};
+    use crate::persistence::{load_tasks_snapshot, save_tasks_snapshot};
+    use crate::vault_isolation::{
+        PendingOnboardingMarker, VaultProfileKey, claim_legacy_vault_if_unowned,
+        clear_pending_onboarding_marker, create_rotating_tasks_backup, is_legacy_vault_claimed,
+        load_pending_onboarding_marker, resolve_nototasks_fallback_vault_dir,
+        save_pending_onboarding_marker, vault_dir_for_profile,
+    };
+    use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
+
+    let temp = tempfile::tempdir()?;
+    let data_dir = temp.path();
+    let v_local = vault_dir_for_profile(data_dir, &VaultProfileKey::Local);
+    let v_cloud = vault_dir_for_profile(data_dir, &VaultProfileKey::PCloud(77));
+    save_tasks_snapshot(
+        &v_local.join("task/tasks.json"),
+        &TasksFileSnapshot::default(),
+    )?;
+
+    let backups_dir = v_cloud.join(".localnote/backups");
+    std::fs::create_dir_all(&backups_dir)?;
+    let unrelated_txt = backups_dir.join("README.txt");
+    let unrelated_json = backups_dir.join("other.json");
+    std::fs::write(&unrelated_txt, b"keep-me")?;
+    std::fs::write(&unrelated_json, b"{}")?;
+    for i in 0..8_u32 {
+        let mut s = TasksFileSnapshot::default();
+        s.tasks.push(TaskRecord {
+            id: format!("burst-{i}"),
+            title: format!("Burst {i}"),
+            ..TaskRecord::default()
+        });
+        save_tasks_snapshot(&v_cloud.join("task/tasks.json"), &s)?;
+        let created = create_rotating_tasks_backup(&v_cloud, 3)?
+            .ok_or("Expected backup path during burst")?;
+        assert!(created.is_file());
+    }
+    assert!(unrelated_txt.is_file());
+    assert!(unrelated_json.is_file());
+    let mut kept_backups: Vec<std::path::PathBuf> = std::fs::read_dir(&backups_dir)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("tasks_"))
+                && p.extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .collect();
+    kept_backups.sort();
+    assert_eq!(kept_backups.len(), 3);
+    assert!(std::fs::read_to_string(&kept_backups[2])?.contains("Burst 7"));
+
+    let marker = PendingOnboardingMarker {
+        account_label: "alice@example.com".to_string(),
+        provider_wire: "google_drive".to_string(),
+        target_key: VaultProfileKey::Google("sub-alice".to_string()),
+        local_vault_dir: v_local.clone(),
+        target_vault_dir: v_cloud,
+    };
+    save_pending_onboarding_marker(data_dir, &marker)?;
+    assert_eq!(load_pending_onboarding_marker(data_dir), Some(marker));
+    clear_pending_onboarding_marker(data_dir)?;
+    assert_eq!(load_pending_onboarding_marker(data_dir), None);
+
+    let legacy = data_dir.join("vault");
+    save_tasks_snapshot(
+        &legacy.join("task/tasks.json"),
+        &TasksFileSnapshot::default(),
+    )?;
+    let claimed_target = vault_dir_for_profile(data_dir, &VaultProfileKey::Google("sub-a".into()));
+    assert!(claim_legacy_vault_if_unowned(
+        &legacy,
+        &claimed_target,
+        "google:a"
+    )?);
+    assert!(is_legacy_vault_claimed(&legacy));
+    let manifest_root = temp.path().join("manifest_root");
+    let resolved = resolve_workspace_from_root(&manifest_root);
+    let recovered = recover_stale_workspace_tasks_path(resolved, &legacy.join("task/tasks.json"));
+    assert_ne!(recovered.tasks_path, legacy.join("task/tasks.json"));
+    assert_eq!(resolve_nototasks_fallback_vault_dir(data_dir), v_local);
+    let _ = load_tasks_snapshot(&v_local.join("task/tasks.json"))?;
+    Ok(())
+}
+
+#[test]
+fn vault_isolation_fallback_and_marker_error_classification_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::persistence::save_tasks_snapshot;
+    use crate::vault_isolation::{
+        VaultProfileKey, classify_claim_marker_open_error, clear_pending_onboarding_marker,
+        merge_local_vault_into_target, resolve_nototasks_fallback_vault_dir, vault_dir_for_profile,
+    };
+    use notoplus_domain::models::TasksFileSnapshot;
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+
+    clear_pending_onboarding_marker(root)?;
+    let bad_marker_dir = root.join("marker_err_case");
+    std::fs::create_dir_all(bad_marker_dir.join("pending_cloud_onboarding.json"))?;
+    assert!(clear_pending_onboarding_marker(&bad_marker_dir).is_err());
+
+    let fake_marker = root.join("vault_migrated_owner.txt");
+    assert!(!classify_claim_marker_open_error(
+        &fake_marker,
+        std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists"),
+    )?);
+    assert!(
+        classify_claim_marker_open_error(
+            &fake_marker,
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied"),
+        )
+        .is_err()
+    );
+
+    let local_profile = vault_dir_for_profile(root, &VaultProfileKey::Local);
+    assert_eq!(resolve_nototasks_fallback_vault_dir(root), local_profile);
+
+    let legacy = root.join("vault");
+    save_tasks_snapshot(
+        &legacy.join("task/tasks.json"),
+        &TasksFileSnapshot::default(),
+    )?;
+    assert_eq!(resolve_nototasks_fallback_vault_dir(root), legacy);
+
+    std::fs::create_dir_all(legacy.join(".localnote"))?;
+    std::fs::write(legacy.join(".localnote/vault_migrated_owner.txt"), "local")?;
+    assert_eq!(resolve_nototasks_fallback_vault_dir(root), local_profile);
+
+    let custom_empty = root.join("custom_empty_vault");
+    std::fs::create_dir_all(&custom_empty)?;
+    std::fs::write(
+        root.join("active_vault_dir.txt"),
+        custom_empty.to_string_lossy().as_bytes(),
+    )?;
+    assert_eq!(resolve_nototasks_fallback_vault_dir(root), custom_empty);
+
+    let v_same = root.join("same_vault");
+    save_tasks_snapshot(
+        &v_same.join("task/tasks.json"),
+        &TasksFileSnapshot::default(),
+    )?;
+    let _ = merge_local_vault_into_target(&v_same, &v_same, 1_000)?;
+    assert!(!v_same.join(".localnote/backups").exists());
+    Ok(())
+}
+
+#[test]
+fn vault_isolation_lww_tiebreak_resurrection_and_prune_math_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::persistence::save_tasks_snapshot;
+    use crate::vault_isolation::{create_rotating_tasks_backup, merge_local_vault_into_target};
+    use notoplus_domain::models::{ProjectRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord};
+
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+
+    let v_src = root.join("src_lww");
+    let v_dst = root.join("dst_lww");
+    let mut dst_snap = TasksFileSnapshot::default();
+    dst_snap.tasks.push(TaskRecord {
+        id: "resurrected".to_string(),
+        title: "Old dst".to_string(),
+        updated_at: 100,
+        ..TaskRecord::default()
+    });
+    dst_snap.tasks.push(TaskRecord {
+        id: "tie".to_string(),
+        title: "Dst tie".to_string(),
+        updated_at: 500,
+        ..TaskRecord::default()
+    });
+    dst_snap.tasks.push(TaskRecord {
+        id: "exact-tomb".to_string(),
+        title: "Exact tomb".to_string(),
+        updated_at: 300,
+        ..TaskRecord::default()
+    });
+    dst_snap.projects.push(ProjectRecord {
+        id: "proj-exact-tomb".to_string(),
+        name: "Deleted Project".to_string(),
+        updated_at: Some(300),
+        ..ProjectRecord::default()
+    });
+    save_tasks_snapshot(&v_dst.join("task/tasks.json"), &dst_snap)?;
+
+    let mut src_snap = TasksFileSnapshot::default();
+    src_snap.tasks.push(TaskRecord {
+        id: "resurrected".to_string(),
+        title: "Resurrected src".to_string(),
+        updated_at: 200,
+        ..TaskRecord::default()
+    });
+    src_snap.tasks.push(TaskRecord {
+        id: "tie".to_string(),
+        title: "Src tie".to_string(),
+        updated_at: 500,
+        ..TaskRecord::default()
+    });
+    let mut tombs = TombstonesRecord::default();
+    tombs.tasks.insert("resurrected".to_string(), 50);
+    tombs.tasks.insert("exact-tomb".to_string(), 300);
+    tombs.projects.insert("proj-exact-tomb".to_string(), 300);
+    src_snap.tombstones = Some(tombs);
+    save_tasks_snapshot(&v_src.join("task/tasks.json"), &src_snap)?;
+
+    let merged = merge_local_vault_into_target(&v_src, &v_dst, 9_000)?;
+    assert_eq!(merged.tasks.len(), 2);
+    assert_eq!(merged.projects.len(), 0);
+    assert_eq!(
+        merged
+            .tasks
+            .iter()
+            .find(|t| t.id == "resurrected")
+            .map(|t| t.title.as_str()),
+        Some("Resurrected src")
+    );
+    assert_eq!(
+        merged
+            .tasks
+            .iter()
+            .find(|t| t.id == "tie")
+            .map(|t| t.title.as_str()),
+        Some("Dst tie")
+    );
+    assert!(merged.tasks.iter().all(|t| t.id != "exact-tomb"));
+
+    let v_bk = root.join("bk_math");
+    save_tasks_snapshot(&v_bk.join("task/tasks.json"), &TasksFileSnapshot::default())?;
+    let bk_dir = v_bk.join(".localnote/backups");
+    std::fs::create_dir_all(&bk_dir)?;
+    for i in 1..=5_u32 {
+        std::fs::write(bk_dir.join(format!("tasks_20200101_00000{i}.json")), b"{}")?;
+    }
+    assert!(create_rotating_tasks_backup(&v_bk, 2)?.is_some());
+    let remaining = std::fs::read_dir(&bk_dir)?.flatten().count();
+    assert_eq!(remaining, 2);
+    Ok(())
+}

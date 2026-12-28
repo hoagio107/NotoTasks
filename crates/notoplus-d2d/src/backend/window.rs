@@ -49,13 +49,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
     TranslateMessage, UnregisterClassW, WHEEL_DELTA, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE,
-    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
-    WM_UNICHAR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
+    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WM_SIZE, WM_TIMER, WM_UNICHAR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows_core::PCWSTR;
 
@@ -79,6 +79,19 @@ pub struct WindowConfig {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub maximized: bool,
+    pub min_width: Option<i32>,
+    pub min_height: Option<i32>,
+    pub tool_window: bool,
+}
+
+impl WindowConfig {
+    fn resolved_min_w(&self) -> i32 {
+        self.min_width.unwrap_or(MIN_WIN_W).max(200)
+    }
+
+    fn resolved_min_h(&self) -> i32 {
+        self.min_height.unwrap_or(MIN_WIN_H).max(200)
+    }
 }
 
 /// Thread-safe handle allowing background workers & UI buttons to wake or control the window.
@@ -105,6 +118,13 @@ impl WindowHandle {
     fn hwnd(&self) -> Option<HWND> {
         let raw = self.raw_hwnd.load(Ordering::SeqCst);
         (raw != 0).then_some(HWND(raw as *mut core::ffi::c_void))
+    }
+
+    /// Returns the raw Win32 `HWND` handle (if mounted), e.g. for desktop-layer widget attachment.
+    #[must_use]
+    pub fn raw_hwnd(&self) -> Option<isize> {
+        let raw = self.raw_hwnd.load(Ordering::SeqCst);
+        (raw != 0).then_some(raw)
     }
 
     pub fn wake(&self) {
@@ -212,19 +232,27 @@ impl WindowHandle {
         Some(PersistedWindowBounds {
             x: rect.left as f32,
             y: rect.top as f32,
-            width: (rect.right - rect.left).max(MIN_WIN_W) as f32,
-            height: (rect.bottom - rect.top).max(MIN_WIN_H) as f32,
+            width: (rect.right - rect.left).max(200) as f32,
+            height: (rect.bottom - rect.top).max(200) as f32,
             is_maximized,
         })
     }
 }
 
-/// Clamps restored `(x, y, w, h)` bounds onto the nearest live monitor's work area so disconnecting
-/// an external display or migrating oversized legacy frame bounds never clips the window off-screen.
+/// Clamps restored `(x, y, w, h)` bounds onto the nearest live monitor's work area using custom minimum bounds.
 #[must_use]
-pub fn clamp_window_rect_to_monitors(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
-    let req_w = w.max(MIN_WIN_W);
-    let req_h = h.max(MIN_WIN_H);
+pub fn clamp_window_rect_to_monitors_with_min(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    min_w: i32,
+    min_h: i32,
+) -> (i32, i32, i32, i32) {
+    let min_w = min_w.max(200);
+    let min_h = min_h.max(200);
+    let req_w = w.max(min_w);
+    let req_h = h.max(min_h);
     let probe = RECT {
         left: x,
         top: y,
@@ -242,8 +270,8 @@ pub fn clamp_window_rect_to_monitors(x: i32, y: i32, w: i32, h: i32) -> (i32, i3
         return (x, y, req_w, req_h);
     }
     let work = info.rcWork;
-    let work_w = (work.right - work.left).max(MIN_WIN_W);
-    let work_h = (work.bottom - work.top).max(MIN_WIN_H);
+    let work_w = (work.right - work.left).max(min_w);
+    let work_h = (work.bottom - work.top).max(min_h);
     let clamped_w = req_w.min(work_w);
     let clamped_h = req_h.min(work_h);
     let max_x = (work.right - clamped_w).max(work.left);
@@ -254,6 +282,13 @@ pub fn clamp_window_rect_to_monitors(x: i32, y: i32, w: i32, h: i32) -> (i32, i3
         clamped_w,
         clamped_h,
     )
+}
+
+/// Clamps restored `(x, y, w, h)` bounds onto the nearest live monitor's work area so disconnecting
+/// an external display or migrating oversized legacy frame bounds never clips the window off-screen.
+#[must_use]
+pub fn clamp_window_rect_to_monitors(x: i32, y: i32, w: i32, h: i32) -> (i32, i32, i32, i32) {
+    clamp_window_rect_to_monitors_with_min(x, y, w, h, MIN_WIN_W, MIN_WIN_H)
 }
 
 /// Clamps restored `(x, y)` coordinates onto the nearest live monitor's work area so disconnecting
@@ -285,6 +320,10 @@ pub trait AppDelegate {
     fn is_maximize_button(&self, _pos: Point) -> bool {
         false
     }
+    fn allows_resize(&self) -> bool {
+        true
+    }
+    fn on_bounds_changed(&mut self, _bounds: PersistedWindowBounds) {}
     fn prefers_wallpaper_backdrop(&self) -> bool {
         self.backdrop_config().1 == GlassMode::Wallpaper
     }
@@ -377,6 +416,8 @@ struct WindowHost<D: AppDelegate> {
     mouse_tracking: MouseTracking,
     high_surrogate: Option<u16>,
     dirty: bool,
+    min_w: i32,
+    min_h: i32,
 }
 
 impl<D: AppDelegate> WindowHost<D> {
@@ -724,7 +765,8 @@ fn hit_test_borderless<D: AppDelegate>(host: &WindowHost<D>, lp: LPARAM) -> LRES
     let _ = unsafe { GetWindowRect(host.hwnd, &raw mut win) };
     // SAFETY: Reading maximized flag on live HWND.
     let zoomed = unsafe { IsZoomed(host.hwnd) }.as_bool();
-    if !zoomed {
+    let resizable = host.delegate.allows_resize();
+    if !zoomed && resizable {
         let left = pt.x < win.left + RESIZE_BORDER_PX;
         let right = pt.x >= win.right - RESIZE_BORDER_PX;
         let top = pt.y < win.top + RESIZE_BORDER_PX;
@@ -749,7 +791,7 @@ fn hit_test_borderless<D: AppDelegate>(host: &WindowHost<D>, lp: LPARAM) -> LRES
     let logical = host.to_logical(pt.x, pt.y);
     if host.delegate.is_maximize_button(logical) {
         ht_lresult(HTMAXBUTTON)
-    } else if host.delegate.is_caption(logical) {
+    } else if resizable && host.delegate.is_caption(logical) {
         ht_lresult(HTCAPTION)
     } else {
         ht_lresult(HTCLIENT)
@@ -1149,8 +1191,8 @@ fn handle_get_minmax_info<D: AppDelegate>(host: &WindowHost<D>, lp: LPARAM) -> L
             reason = "Minimum window size in pixels fits cleanly in i32"
         )]
         let min_pt = POINT {
-            x: (MIN_WIN_W as f32 * sc).round() as i32,
-            y: (MIN_WIN_H as f32 * sc).round() as i32,
+            x: (host.min_w as f32 * sc).round() as i32,
+            y: (host.min_h as f32 * sc).round() as i32,
         };
         // SAFETY: Writing `ptMinTrackSize` into valid `MINMAXINFO` supplied by Windows.
         unsafe {
@@ -1213,6 +1255,12 @@ fn dispatch_host_msg<D: AppDelegate>(
         WM_MOVE => {
             if host.delegate.prefers_wallpaper_backdrop() {
                 host.request_paint();
+            }
+            Some(LRESULT(0))
+        }
+        WM_EXITSIZEMOVE => {
+            if let Some(bounds) = host.handle.current_bounds() {
+                host.delegate.on_bounds_changed(bounds);
             }
             Some(LRESULT(0))
         }
@@ -1364,15 +1412,27 @@ fn register_and_create_hwnd<D: AppDelegate + 'static>(cfg: &WindowConfig) -> D2d
     // Use `WS_POPUP` (without `WS_CAPTION`) so Win32 never auto-injects `WS_CAPTION` and Windows 11
     // DWM never paints native minimize/maximize/close controls over our custom frosted titlebar,
     // while retaining rounded corners, DWM shadows, Aero Snap, system menu, and DirectComposition backdrops.
-    let style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU;
-    let ex_style = WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP;
+    let style = if cfg.tool_window {
+        WS_POPUP | WS_THICKFRAME
+    } else {
+        WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
+    };
+    let ex_style = if cfg.tool_window {
+        WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP
+    } else {
+        WS_EX_APPWINDOW | WS_EX_NOREDIRECTIONBITMAP
+    };
+    let min_w = cfg.resolved_min_w();
+    let min_h = cfg.resolved_min_h();
     let (x, y, init_win_w, init_win_h) = match (cfg.x, cfg.y) {
-        (Some(px), Some(py)) => clamp_window_rect_to_monitors(px, py, cfg.width, cfg.height),
+        (Some(px), Some(py)) => {
+            clamp_window_rect_to_monitors_with_min(px, py, cfg.width, cfg.height, min_w, min_h)
+        }
         _ => (
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            cfg.width.max(MIN_WIN_W),
-            cfg.height.max(MIN_WIN_H),
+            cfg.width.max(min_w),
+            cfg.height.max(min_h),
         ),
     };
     // SAFETY: Creating borderless top-level window with `WS_EX_NOREDIRECTIONBITMAP` for DirectComposition alpha.
@@ -1447,6 +1507,8 @@ pub fn run_window<D: AppDelegate + 'static>(cfg: &WindowConfig, mut delegate: D)
         mouse_tracking: MouseTracking::None,
         high_surrogate: None,
         dirty: true,
+        min_w: cfg.resolved_min_w(),
+        min_h: cfg.resolved_min_h(),
     });
     let host_ptr: *mut WindowHost<D> = &raw mut *host;
     // SAFETY: Installing pointer to heap-allocated `WindowHost` valid until message loop ends.
@@ -1525,6 +1587,8 @@ pub(crate) fn run_hidden_win32_window_for_test<D: AppDelegate + 'static>(
         mouse_tracking: MouseTracking::None,
         high_surrogate: None,
         dirty: true,
+        min_w: cfg.resolved_min_w(),
+        min_h: cfg.resolved_min_h(),
     });
     let host_ptr: *mut WindowHost<D> = &raw mut *host;
     // SAFETY: Installing `WindowHost` pointer for the duration of the hidden test window.

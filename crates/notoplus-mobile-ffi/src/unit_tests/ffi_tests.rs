@@ -750,6 +750,10 @@ fn mobile_google_drive_sync_uses_nototasks_data_json_and_respects_independent_gt
     assert!(!auth.get_google_tasks_config().is_enabled);
 
     let tasks = TasksMobileEngine::new(vault_dir.to_string_lossy().to_string(), Arc::clone(&auth))?;
+    // Hard BYOD invariant: sync must refuse until vault has transitioned away from Local.
+    assert!(tasks.sync_tasks_now_inner(false, &endpoints).is_err());
+    let tr = tasks.prepare_account_vault_transition()?;
+    assert!(tr.switched_immediately);
     let _local_id = tasks.create_task(TaskCreateInputDto {
         title: "Local Mobile Task".to_string(),
         description: None,
@@ -807,5 +811,390 @@ fn mobile_google_drive_sync_uses_nototasks_data_json_and_respects_independent_gt
     stop.store(true, Ordering::SeqCst);
     let _ = std::net::TcpStream::connect(addr);
     let _ = server_handle.join();
+    Ok(())
+}
+
+fn spawn_single_pcloud_userinfo_server(
+    uid: u64,
+    email: &'static str,
+) -> std::io::Result<(std::net::SocketAddr, std::thread::JoinHandle<()>)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let addr = listener.local_addr()?;
+    let handle = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut buf = [0_u8; 2048];
+            let _ = stream.read(&mut buf);
+            let body = format!(r#"{{"result":0,"userid":{uid},"email":"{email}"}}"#);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    Ok((addr, handle))
+}
+
+#[test]
+fn mobile_vault_isolation_local_merge_choice_cross_account_and_wipe_work() -> TestResult {
+    use crate::dto_auth::MobileCloudProvider;
+
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let legacy_vault = tmp.path().join("vault");
+    // Seed legacy vault to verify one-time automatic migration into Local profile.
+    let mut legacy_snap = notoplus_domain::models::TasksFileSnapshot::default();
+    legacy_snap.tasks.push(notoplus_domain::models::TaskRecord {
+        id: "legacy-local-1".to_string(),
+        title: "Existing Android Local Task".to_string(),
+        ..notoplus_domain::models::TaskRecord::default()
+    });
+    notoplus_storage::save_tasks_snapshot(
+        &legacy_vault.join("task").join("tasks.json"),
+        &legacy_snap,
+    )?;
+
+    let auth = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        legacy_vault.to_string_lossy().to_string(),
+        Box::new(InMemoryKeystore::new()),
+    )?);
+    let tasks = TasksMobileEngine::new(
+        legacy_vault.to_string_lossy().to_string(),
+        Arc::clone(&auth),
+    )?;
+    assert!(
+        tasks
+            .get_task_detail("legacy-local-1".to_string(), "vi".to_string())
+            .is_some(),
+        "Legacy Android vault must migrate automatically into initial Local vault"
+    );
+
+    // 1. Sign into pCloud User A (uid 888) -> must pause for Merge-vs-Separate choice & block sync!
+    let (addr_a, srv_a) = spawn_single_pcloud_userinfo_server(888, "alice@mobile.test")?;
+    let st_a =
+        auth.begin_pcloud_auth("cid".to_string(), "nototasks://pcloud-callback".to_string())?;
+    let url_a = format!(
+        "nototasks://pcloud-callback#access_token=tok_a&hostname=api.pcloud.com&locationid=1&state={}",
+        st_a.state
+    );
+    let _ = auth.complete_pcloud_auth_with_api_base(
+        "cid",
+        &url_a,
+        Some(&st_a.state),
+        Some(&format!("http://{addr_a}")),
+    )?;
+    let _ = srv_a.join();
+
+    let tr_a = tasks.prepare_account_vault_transition()?;
+    assert!(tr_a.needs_local_merge_choice);
+    assert!(!tr_a.switched_immediately);
+    assert_eq!(tr_a.local_tasks_count, 1);
+    assert!(
+        tasks.sync_tasks_now(false).is_err(),
+        "Sync must refuse to run until user chooses Merge vs Keep Separate"
+    );
+
+    // 2. Choose Keep Separate -> User A gets an empty isolated vault; Local keeps its task!
+    assert!(tasks.apply_account_vault_transition(false)?);
+    assert!(
+        tasks
+            .get_task_detail("legacy-local-1".to_string(), "vi".to_string())
+            .is_none()
+    );
+    let alice_id = tasks.quick_create_from_natural_text("Alice Mobile Secret".to_string(), None)?;
+
+    // 3. Sign into pCloud User B (uid 999) -> switches IMMEDIATELY with ZERO leakage of Alice!
+    let (addr_b, srv_b) = spawn_single_pcloud_userinfo_server(999, "bob@mobile.test")?;
+    let st_b =
+        auth.begin_pcloud_auth("cid".to_string(), "nototasks://pcloud-callback".to_string())?;
+    let url_b = format!(
+        "nototasks://pcloud-callback#access_token=tok_b&hostname=api.pcloud.com&locationid=1&state={}",
+        st_b.state
+    );
+    let _ = auth.complete_pcloud_auth_with_api_base(
+        "cid",
+        &url_b,
+        Some(&st_b.state),
+        Some(&format!("http://{addr_b}")),
+    )?;
+    let _ = srv_b.join();
+
+    let tr_b = tasks.prepare_account_vault_transition()?;
+    assert!(!tr_b.needs_local_merge_choice);
+    assert!(tr_b.switched_immediately);
+    assert!(tasks.get_task_detail(alice_id, "vi".to_string()).is_none());
+    let bob_vault = std::path::PathBuf::from(auth.get_active_vault_dir());
+    assert!(bob_vault.exists());
+
+    // 4. Sign out User B with Shared-Device wipe -> wipes ONLY Bob's cache & returns to Local!
+    tasks.disconnect_cloud_account(MobileCloudProvider::PCloud, true)?;
+    assert!(!bob_vault.exists());
+    assert!(
+        tasks
+            .get_task_detail("legacy-local-1".to_string(), "vi".to_string())
+            .is_some(),
+        "Local vault must remain intact after cloud sign-out + cache wipe"
+    );
+    Ok(())
+}
+
+struct SharedKeystore(Arc<Mutex<HashMap<String, String>>>);
+
+impl AndroidSecretBridge for SharedKeystore {
+    fn save_secret(&self, s: String, a: String, sec: String) -> Result<(), MobileError> {
+        self.0.lock().insert(format!("{s}:{a}"), sec);
+        Ok(())
+    }
+
+    fn load_secret(&self, s: String, a: String) -> Result<Option<String>, MobileError> {
+        Ok(self.0.lock().get(&format!("{s}:{a}")).cloned())
+    }
+
+    fn delete_secret(&self, s: String, a: String) -> Result<(), MobileError> {
+        self.0.lock().remove(&format!("{s}:{a}"));
+        Ok(())
+    }
+}
+
+fn connect_mock_pcloud_account(
+    auth: &MobileAuthEngine,
+    uid: u64,
+    email: &'static str,
+) -> TestResult {
+    let (addr, srv) = spawn_single_pcloud_userinfo_server(uid, email)?;
+    let st =
+        auth.begin_pcloud_auth("cid".to_string(), "nototasks://pcloud-callback".to_string())?;
+    let url = format!(
+        "nototasks://pcloud-callback#access_token=tok_{uid}&hostname=api.pcloud.com&locationid=1&state={}",
+        st.state
+    );
+    let _ = auth.complete_pcloud_auth_with_api_base(
+        "cid",
+        &url,
+        Some(&st.state),
+        Some(&format!("http://{addr}")),
+    )?;
+    let _ = srv.join();
+    Ok(())
+}
+
+#[test]
+fn mobile_cold_start_onboarding_and_merge_error_recovery_work() -> TestResult {
+    use crate::dto_tasks::FocusSessionDto;
+
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let legacy_vault = tmp.path().join("vault");
+    let shared_map = Arc::new(Mutex::new(HashMap::<String, String>::new()));
+
+    let auth1 = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        legacy_vault.to_string_lossy().to_string(),
+        Box::new(SharedKeystore(Arc::clone(&shared_map))),
+    )?);
+    let tasks1 = TasksMobileEngine::new(
+        legacy_vault.to_string_lossy().to_string(),
+        Arc::clone(&auth1),
+    )?;
+
+    let local_tid = tasks1.quick_create_from_natural_text("Local Cold Task".to_string(), None)?;
+    tasks1.record_focus_session(FocusSessionDto {
+        id: "focus-keep".to_string(),
+        started_at_ms: 1_760_000_000_000,
+        ended_at_ms: 1_760_001_500_000,
+        duration_minutes: 25,
+        task_id: Some(local_tid.clone()),
+        label: "Local Cold Task".to_string(),
+        is_stopwatch: false,
+    })?;
+    tasks1.record_focus_session(FocusSessionDto {
+        id: "focus-drop".to_string(),
+        started_at_ms: 1_760_002_000_000,
+        ended_at_ms: 1_760_003_500_000,
+        duration_minutes: 25,
+        task_id: None,
+        label: String::new(),
+        is_stopwatch: false,
+    })?;
+    tasks1.delete_focus_session("focus-drop".to_string())?;
+    assert_eq!(tasks1.list_focus_sessions().len(), 1);
+
+    connect_mock_pcloud_account(&auth1, 7001, "alice@cold.test")?;
+    let tr = tasks1.prepare_account_vault_transition()?;
+    assert!(tr.needs_local_merge_choice);
+    let local_vault_before_kill = auth1.get_active_vault_dir();
+    drop(tasks1);
+    drop(auth1);
+
+    // Cold restart (simulating Android process death before user tapped Merge or Separate):
+    let auth2 = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        legacy_vault.to_string_lossy().to_string(),
+        Box::new(SharedKeystore(Arc::clone(&shared_map))),
+    )?);
+    let tasks2 = TasksMobileEngine::new(
+        legacy_vault.to_string_lossy().to_string(),
+        Arc::clone(&auth2),
+    )?;
+    assert_eq!(auth2.get_active_vault_dir(), local_vault_before_kill);
+    let pending = tasks2
+        .get_pending_account_transition()
+        .ok_or("Expected restored pending transition after cold restart")?;
+    assert_eq!(pending.account_label, "alice@cold.test");
+    assert_eq!(pending.local_tasks_count, 1);
+    assert_eq!(pending.local_focus_count, 1);
+    assert!(tasks2.sync_tasks_now(false).is_err());
+
+    // Corrupt target tasks.json -> apply_account_vault_transition(true) MUST fail AND preserve pending guard!
+    let target_tasks_path = data_dir
+        .join("vaults")
+        .join("pcloud_7001")
+        .join("task")
+        .join("tasks.json");
+    std::fs::create_dir_all(target_tasks_path.parent().ok_or("parent")?)?;
+    std::fs::write(&target_tasks_path, "{corrupt json")?;
+    assert!(tasks2.apply_account_vault_transition(true).is_err());
+    assert!(tasks2.get_pending_account_transition().is_some());
+
+    // Remove corrupt file -> retry Merge -> succeeds, copies task & focus session, clears marker!
+    std::fs::remove_file(&target_tasks_path)?;
+    assert!(tasks2.apply_account_vault_transition(true)?);
+    assert!(tasks2.get_pending_account_transition().is_none());
+    assert!(
+        tasks2
+            .get_task_detail(local_tid, "vi".to_string())
+            .is_some()
+    );
+    assert_eq!(tasks2.list_focus_sessions().len(), 1);
+    assert_eq!(tasks2.list_focus_sessions()[0].id, "focus-keep");
+    Ok(())
+}
+
+#[test]
+fn mobile_dual_cloud_disconnect_auto_aligns_provider_to_remaining_account() -> TestResult {
+    use crate::dto_auth::MobileCloudProvider;
+    use notoplus_sync::ManualSyncEndpoints;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let vault_dir = tmp.path().join("vault");
+    let auth = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        vault_dir.to_string_lossy().to_string(),
+        Box::new(InMemoryKeystore::new()),
+    )?);
+    let tasks = TasksMobileEngine::new(vault_dir.to_string_lossy().to_string(), Arc::clone(&auth))?;
+
+    let (addr_a, srv_a) = spawn_single_pcloud_userinfo_server(7002, "dual@pcloud.test")?;
+    let st_a =
+        auth.begin_pcloud_auth("cid".to_string(), "nototasks://pcloud-callback".to_string())?;
+    let url_a = format!(
+        "nototasks://pcloud-callback#access_token=tok_a&hostname=api.pcloud.com&locationid=1&state={}",
+        st_a.state
+    );
+    let _ = auth.complete_pcloud_auth_with_api_base(
+        "cid",
+        &url_a,
+        Some(&st_a.state),
+        Some(&format!("http://{addr_a}")),
+    )?;
+    let _ = srv_a.join();
+    assert!(
+        tasks
+            .prepare_account_vault_transition()?
+            .switched_immediately
+    );
+
+    let mock_state = Arc::new(Mutex::new(MockGoogleDriveState {
+        legacy_data_json: None,
+        drive_data_json: None,
+        uploaded_nototasks_count: 0,
+        gtasks_hits: AtomicUsize::new(0),
+        next_gtask_id: 0,
+    }));
+    let (g_addr, g_stop, g_srv) = spawn_mock_google_http(Arc::clone(&mock_state))?;
+    let g_endpoints = ManualSyncEndpoints::from_mock_origin(&format!("http://{g_addr}"));
+    let pkce = auth.begin_google_tasks_pkce(
+        "mob-cid".to_string(),
+        "nototasks://google-callback".to_string(),
+    )?;
+    let cb = format!("nototasks://google-callback?code=c1&state={}", pkce.state);
+    let _ = auth.complete_google_tasks_pkce_with_endpoints(
+        "mob-cid",
+        "nototasks://google-callback",
+        &cb,
+        &pkce.code_verifier,
+        &pkce.state,
+        &g_endpoints.oauth,
+    )?;
+    assert_eq!(auth.get_cloud_provider(), MobileCloudProvider::PCloud);
+    tasks.disconnect_cloud_account(MobileCloudProvider::PCloud, false)?;
+    assert_eq!(
+        auth.get_cloud_provider(),
+        MobileCloudProvider::GoogleDrive,
+        "Disconnecting pCloud while Google remains connected must auto-align cloud_provider to GoogleDrive"
+    );
+    assert!(auth.get_active_vault_dir().contains("google_"));
+
+    g_stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(g_addr);
+    let _ = g_srv.join();
+    Ok(())
+}
+
+#[test]
+fn mobile_google_signin_in_default_pcloud_mode_writes_gtasks_enabled_into_google_vault()
+-> TestResult {
+    use crate::dto_auth::MobileCloudProvider;
+    use notoplus_sync::ManualSyncEndpoints;
+    use std::sync::atomic::Ordering;
+
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let vault_dir = tmp.path().join("vault");
+    let auth = Arc::new(MobileAuthEngine::new(
+        data_dir.to_string_lossy().to_string(),
+        vault_dir.to_string_lossy().to_string(),
+        Box::new(InMemoryKeystore::new()),
+    )?);
+    let tasks = TasksMobileEngine::new(vault_dir.to_string_lossy().to_string(), Arc::clone(&auth))?;
+    assert_eq!(auth.get_cloud_provider(), MobileCloudProvider::PCloud);
+
+    let mock_state = Arc::new(Mutex::new(MockGoogleDriveState {
+        legacy_data_json: None,
+        drive_data_json: None,
+        uploaded_nototasks_count: 0,
+        gtasks_hits: std::sync::atomic::AtomicUsize::new(0),
+        next_gtask_id: 0,
+    }));
+    let (g_addr, g_stop, g_srv) = spawn_mock_google_http(Arc::clone(&mock_state))?;
+    let g_endpoints = ManualSyncEndpoints::from_mock_origin(&format!("http://{g_addr}"));
+    let pkce = auth.begin_google_tasks_pkce(
+        "mob-cid".to_string(),
+        "nototasks://google-callback".to_string(),
+    )?;
+    let cb = format!("nototasks://google-callback?code=c2&state={}", pkce.state);
+    let _ = auth.complete_google_tasks_pkce_with_endpoints(
+        "mob-cid",
+        "nototasks://google-callback",
+        &cb,
+        &pkce.code_verifier,
+        &pkce.state,
+        &g_endpoints.oauth,
+    )?;
+
+    let tr = tasks.prepare_account_vault_transition()?;
+    assert!(tr.switched_immediately);
+    assert!(
+        auth.get_google_tasks_config().is_enabled,
+        "Google Tasks auto-enable must persist into Google's target vault instead of being orphaned in Local"
+    );
+
+    g_stop.store(true, Ordering::SeqCst);
+    let _ = std::net::TcpStream::connect(g_addr);
+    let _ = g_srv.join();
     Ok(())
 }

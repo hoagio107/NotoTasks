@@ -18,7 +18,8 @@ use notoplus_platform::{
     resolve_tasks_app_data_root, system_prefers_dark,
 };
 use notoplus_storage::{
-    default_local_data_root, ensure_vault_structure, load_desktop_prefs, resolve_default_workspace,
+    default_local_data_root, ensure_vault_structure, is_legacy_vault_claimed, load_desktop_prefs,
+    resolve_nototasks_fallback_vault_dir,
 };
 use notoplus_ui::{NotoAssets, restored_window_bounds};
 use shell::{NotoShell, init_component_system};
@@ -28,19 +29,18 @@ use theme::{ArkeSurface, apply_arke_theme, set_ui_zoom, window_background_for};
 
 fn find_legacy_tasks_source() -> Option<(PathBuf, PathBuf)> {
     let mut candidates: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if let Ok(resolved) = resolve_default_workspace()
-        && let Some(vault_root) = resolved.tasks_path.parent().and_then(Path::parent)
-    {
-        candidates.push((vault_root.to_path_buf(), resolved.tasks_path));
-    }
     if let Ok(desktop_root) = resolve_desktop_app_data_root() {
         let vault = desktop_root.join("vault");
-        candidates.push((vault.clone(), vault.join("task").join("tasks.json")));
+        if !is_legacy_vault_claimed(&vault) {
+            candidates.push((vault.clone(), vault.join("task").join("tasks.json")));
+        }
     }
     if let Ok(legacy_root) = default_local_data_root() {
         for sub in ["vault", "MyNotes"] {
             let vault = legacy_root.join(sub);
-            candidates.push((vault.clone(), vault.join("task").join("tasks.json")));
+            if !is_legacy_vault_claimed(&vault) {
+                candidates.push((vault.clone(), vault.join("task").join("tasks.json")));
+            }
         }
     }
     candidates.into_iter().find(|(_, tasks)| tasks.is_file())
@@ -73,12 +73,6 @@ fn migrate_legacy_tasks_if_first_launch(tasks_vault: &Path) {
     }
 }
 
-fn load_persisted_vault_dir(app_root: &Path) -> Option<PathBuf> {
-    let raw = std::fs::read_to_string(app_root.join("vault_dir.txt")).ok()?;
-    let trimmed = raw.trim();
-    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
-}
-
 fn main() {
     let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
         .try_init();
@@ -103,10 +97,13 @@ fn main() {
     let vault_dir = args
         .iter()
         .find_map(|a| a.strip_prefix("--vault="))
-        .map(PathBuf::from)
-        .or_else(|| load_persisted_vault_dir(&app_root))
-        .unwrap_or_else(|| app_root.join("vault"));
-    migrate_legacy_tasks_if_first_launch(&vault_dir);
+        .map_or_else(
+            || resolve_nototasks_fallback_vault_dir(&app_root),
+            PathBuf::from,
+        );
+    if !vault_dir.join("task").join("tasks.json").is_file() {
+        migrate_legacy_tasks_if_first_launch(&vault_dir);
+    }
 
     let prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
     set_ui_zoom(prefs.normalized_ui_zoom());

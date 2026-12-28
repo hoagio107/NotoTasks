@@ -5,7 +5,7 @@ use gpui::{Context, Window};
 use notoplus_auth::{
     AuthError, GoogleOAuthClientConfig, GoogleOAuthEndpoints, LOCAL_PROFILE_SUB, PCloudAccountMeta,
     connect_pcloud_from_redirect_url_async, disconnect_pcloud, has_embedded_pcloud_client_id,
-    load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id,
+    load_active_pcloud_bearer, load_pcloud_account_meta, load_pcloud_client_id,
     run_google_pkce_sign_in_async, run_pcloud_token_sign_in_async, save_pcloud_client_id,
 };
 use notoplus_domain::filters::active_projects;
@@ -164,9 +164,10 @@ fn execute_tasks_sync_job(job: &TasksSyncJob) -> Result<CompletedTasksSync, Sync
         }
         CloudSyncProvider::PCloud => {
             let pcloud_client = if let Some(meta) = job.pcloud_meta.as_ref() {
-                let bearer = load_pcloud_bearer(&OsCredentialStore)
-                    .map_err(|_cred_err| SyncError::Unauthorized)?
-                    .ok_or(SyncError::Unauthorized)?;
+                let bearer =
+                    load_active_pcloud_bearer(&tasks_pcloud_data_dir(), &OsCredentialStore)
+                        .map_err(|_cred_err| SyncError::Unauthorized)?
+                        .ok_or(SyncError::Unauthorized)?;
                 Some(PCloudClient::new(&meta.api_hostname, bearer)?)
             } else {
                 None

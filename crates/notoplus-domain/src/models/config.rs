@@ -442,9 +442,27 @@ pub enum WidgetViewMode {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "WidgetConfig persists independent behavior and appearance flags in widget_config.json"
+)]
 pub struct WidgetConfig {
     #[serde(default = "default_theme")]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub dark_shade: DarkShade,
+    #[serde(default = "default_widget_glass_mode")]
+    pub glass_mode: GlassMode,
+    #[serde(default = "default_glass_tint")]
+    pub glass_tint: f32,
+    #[serde(default = "default_true")]
+    pub accent_from_wallpaper: bool,
+    #[serde(default)]
+    pub accent_color: AccentPreset,
+    #[serde(default)]
+    pub motion_mode: MotionMode,
+    #[serde(default = "default_ui_zoom")]
+    pub ui_zoom: f32,
     #[serde(default = "default_opacity")]
     pub opacity: u8,
     #[serde(default = "default_true")]
@@ -475,6 +493,10 @@ const fn default_theme() -> ThemeMode {
     ThemeMode::Light
 }
 
+const fn default_widget_glass_mode() -> GlassMode {
+    GlassMode::Wallpaper
+}
+
 const fn default_opacity() -> u8 {
     92
 }
@@ -491,10 +513,39 @@ const fn default_height() -> i32 {
     620
 }
 
+impl WidgetConfig {
+    /// Returns `glass_tint` clamped safely to `[0.35, 0.95]`, defaulting to `0.68` for non-finite inputs.
+    #[must_use]
+    pub fn normalized_glass_tint(&self) -> f32 {
+        if self.glass_tint.is_finite() {
+            self.glass_tint.clamp(GLASS_TINT_MIN, GLASS_TINT_MAX)
+        } else {
+            GLASS_TINT_DEFAULT
+        }
+    }
+
+    /// Returns `ui_zoom` clamped safely to `[0.5, 2.0]`, defaulting to `1.0` for non-finite inputs.
+    #[must_use]
+    pub fn normalized_ui_zoom(&self) -> f32 {
+        if self.ui_zoom.is_finite() {
+            self.ui_zoom.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX)
+        } else {
+            UI_ZOOM_DEFAULT
+        }
+    }
+}
+
 impl Default for WidgetConfig {
     fn default() -> Self {
         Self {
             theme: default_theme(),
+            dark_shade: DarkShade::Dark,
+            glass_mode: default_widget_glass_mode(),
+            glass_tint: GLASS_TINT_DEFAULT,
+            accent_from_wallpaper: true,
+            accent_color: AccentPreset::Blue,
+            motion_mode: MotionMode::Springy,
+            ui_zoom: UI_ZOOM_DEFAULT,
             opacity: default_opacity(),
             always_on_top: true,
             hide_completed: false,

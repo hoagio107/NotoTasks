@@ -17,6 +17,7 @@ struct MockPCloudFile {
     folder_id: u64,
     name: String,
     bytes: Vec<u8>,
+    hash: u64,
 }
 
 struct MockPCloudState {
@@ -24,6 +25,8 @@ struct MockPCloudState {
     next_id: u64,
     folders: HashMap<(u64, String), u64>,
     files: HashMap<u64, MockPCloudFile>,
+    list_calls: usize,
+    concurrent_inject_on_list_call: Option<(usize, Vec<u8>)>,
 }
 
 impl MockPCloudState {
@@ -33,6 +36,8 @@ impl MockPCloudState {
             next_id: 100,
             folders: HashMap::new(),
             files: HashMap::new(),
+            list_calls: 0,
+            concurrent_inject_on_list_call: None,
         }
     }
 
@@ -143,6 +148,7 @@ fn handle_pcloud_upload(
         .find(|f| f.folder_id == folder_id && f.name == name)
         .map(|f| f.file_id);
     let file_id = existing_id.unwrap_or_else(|| g.alloc_id());
+    let next_hash = g.alloc_id();
     let size = bytes.len();
     g.files.insert(
         file_id,
@@ -151,6 +157,7 @@ fn handle_pcloud_upload(
             folder_id,
             name: name.clone(),
             bytes,
+            hash: next_hash,
         },
     );
     let json = serde_json::json!({
@@ -211,6 +218,21 @@ fn handle_pcloud_req(
         }
         "/listfolder" => {
             let fid = q.get("folderid").and_then(|s| s.parse().ok()).unwrap_or(0);
+            g.list_calls += 1;
+            if let Some((trigger_n, injected_bytes)) = g.concurrent_inject_on_list_call.clone()
+                && g.list_calls == trigger_n
+            {
+                g.concurrent_inject_on_list_call = None;
+                let bumped_hash = g.alloc_id();
+                if let Some(f) = g
+                    .files
+                    .values_mut()
+                    .find(|f| f.folder_id == fid && f.name == "nototasks_data.json")
+                {
+                    f.bytes = injected_bytes;
+                    f.hash = bumped_hash;
+                }
+            }
             let contents: Vec<_> = g
                 .files
                 .values()
@@ -220,7 +242,8 @@ fn handle_pcloud_req(
                         "fileid": f.file_id,
                         "name": f.name,
                         "isfolder": false,
-                        "size": f.bytes.len()
+                        "size": f.bytes.len(),
+                        "hash": f.hash
                     })
                 })
                 .collect();
@@ -453,6 +476,124 @@ async fn pcloud_tasks_sync_migrates_legacy_notoplus_data_json_to_nototasks_data_
     assert!(
         has_new_file,
         "Expected pCloud sync to write nototasks_data.json"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn pcloud_sync_creates_rotating_backup_and_recovers_from_mid_sync_revision_conflict()
+-> TestResult {
+    let (base_url, state) = spawn_mock_pcloud_server()?;
+    let client = PCloudClient::new(&base_url, "test-pc-token".to_string())?;
+    let tmp = tempdir()?;
+    let vault = tmp.path().join("Vault");
+    ensure_vault_structure(&vault)?;
+
+    // Seed initial remote v1 with task-1.
+    let folder_id = client.ensure_subfolder(0, "tasks").await?;
+    let remote_v1 = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 1000,
+        tasks: vec![TaskRecord {
+            id: "task-1".to_string(),
+            title: "Initial synced task".to_string(),
+            created_at: 1000,
+            updated_at: 1000,
+            ..TaskRecord::default()
+        }],
+        ..TasksFileSnapshot::default()
+    };
+    client
+        .upload_bytes(
+            folder_id,
+            "nototasks_data.json",
+            &serde_json::to_vec(&remote_v1)?,
+        )
+        .await?;
+
+    // Device A creates task-a locally.
+    save_tasks_snapshot(
+        &vault.join("task/tasks.json"),
+        &TasksFileSnapshot {
+            schema_version: 2,
+            updated_at: 2000,
+            tasks: vec![TaskRecord {
+                id: "task-a".to_string(),
+                title: "Device A offline task".to_string(),
+                created_at: 2000,
+                updated_at: 2000,
+                ..TaskRecord::default()
+            }],
+            ..TasksFileSnapshot::default()
+        },
+    )?;
+
+    // Inject concurrent Device B push (`task-b`) right when Device A runs its pre-push revision check (2nd listfolder).
+    let remote_v2_device_b = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 2500,
+        tasks: vec![
+            remote_v1.tasks[0].clone(),
+            TaskRecord {
+                id: "task-b".to_string(),
+                title: "Device B concurrent task".to_string(),
+                created_at: 2500,
+                updated_at: 2500,
+                ..TaskRecord::default()
+            },
+        ],
+        ..TasksFileSnapshot::default()
+    };
+    state.lock().concurrent_inject_on_list_call =
+        Some((2, serde_json::to_vec(&remote_v2_device_b)?));
+
+    let dirty = DirtyTracker::new();
+    let flight = SyncSingleFlight::new();
+    let (merged, _rep) = sync_tasks_via_pcloud_and_gtasks(
+        &vault,
+        Some(&client),
+        None,
+        &dirty,
+        &flight,
+        Some(3000),
+        false,
+    )
+    .await?;
+
+    // Must preserve ALL THREE tasks (initial + Device A + concurrent Device B) with ZERO clobbering!
+    assert_eq!(merged.tasks.len(), 3);
+    assert!(merged.tasks.iter().any(|t| t.id == "task-1"));
+    assert!(merged.tasks.iter().any(|t| t.id == "task-a"));
+    assert!(merged.tasks.iter().any(|t| t.id == "task-b"));
+
+    // Assert the UPLOADED remote pCloud file also contains ALL THREE tasks (no theater!).
+    let uploaded_bytes = state
+        .lock()
+        .files
+        .values()
+        .find(|f| f.name == "nototasks_data.json")
+        .map(|f| f.bytes.clone())
+        .ok_or("Expected uploaded nototasks_data.json in mock pCloud")?;
+    let uploaded_snap: TasksFileSnapshot = serde_json::from_slice(&uploaded_bytes)?;
+    assert_eq!(uploaded_snap.tasks.len(), 3);
+    assert!(uploaded_snap.tasks.iter().any(|t| t.id == "task-b"));
+
+    // Must have written a rotating pre-sync backup snapshot before overwriting local tasks.json.
+    let backup_count = std::fs::read_dir(vault.join(".localnote/backups"))?
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("tasks_"))
+                && e.path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        })
+        .count();
+    assert!(
+        backup_count >= 1,
+        "Pre-sync rotating backup must be created"
     );
     Ok(())
 }

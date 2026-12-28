@@ -1444,7 +1444,7 @@ fn titlebar_logo_centered_search_bottom_circular_avatar_and_glass_mode_popovers_
         "Old rail search icon must be removed"
     );
 
-    // Account avatar sits at bottom of rail above Sync/Notifications/Settings and draws a circle.
+    // Account avatar sits at bottom of rail directly above Open Widget -> Sync -> Notifications -> Settings.
     let avatar_spot = frame
         .spots
         .iter()
@@ -1457,7 +1457,7 @@ fn titlebar_logo_centered_search_bottom_circular_avatar_and_glass_mode_popovers_
         .ok_or("sync spot must exist")?;
     assert!(
         avatar_spot.rect.y > vp.h * 0.5 && avatar_spot.rect.bottom() <= sync_spot.rect.y + 4.0,
-        "Avatar must sit in bottom rail directly above Sync"
+        "Avatar must sit in bottom rail above Sync"
     );
     let avatar_circle = frame.draw.commands().iter().any(|c| {
         matches!(
@@ -1513,5 +1513,373 @@ fn titlebar_logo_centered_search_bottom_circular_avatar_and_glass_mode_popovers_
         "Solid mode popovers must not emit WallpaperBackdrop"
     );
     assert!((state.palette().popover.a - 1.0).abs() < 1e-4);
+    Ok(())
+}
+
+#[test]
+fn account_popover_offers_google_pcloud_and_local_with_settings_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use notoplus_d2d::ui::widget_id;
+    use notoplus_domain::models::CloudSyncProvider;
+
+    let mut state = AppState::new_demo(true, LocaleMode::Vi);
+    state.account_popover_open = true;
+    let vp = Rect::new(0.0, 0.0, 1280.0, 820.0);
+    let measurer = ApproxTextMeasurer;
+
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+
+    // Open Widget sits directly below circular Avatar and above Sync in the left sidebar rail.
+    let avatar_spot = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id("fern-rail-avatar"))
+        .ok_or("avatar spot must exist")?;
+    let widget_spot = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id("rail-open-widget"))
+        .ok_or("open-widget spot must exist")?;
+    let sync_spot = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id("rail-sync"))
+        .ok_or("sync spot must exist")?;
+    assert_eq!(avatar_spot.action, Some(Action::ToggleAccountPopover));
+    assert!(
+        avatar_spot.rect.bottom() <= widget_spot.rect.y + 8.0
+            && widget_spot.rect.bottom() <= sync_spot.rect.y + 4.0,
+        "Open Widget must sit directly below Avatar and above Sync"
+    );
+
+    // Local mode (default demo): Google & pCloud sign-in buttons, Local folder picker, and Settings -> Sync link all present.
+    let gg_btn = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id(("acct-signin", "gg")))
+        .ok_or("Google sign-in button must appear in Account popover")?;
+    assert_eq!(gg_btn.action, Some(Action::SignInWithGoogle));
+    let pc_btn = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id(("acct-signin", "pc")))
+        .ok_or("pCloud sign-in button must appear in Account popover")?;
+    assert_eq!(pc_btn.action, Some(Action::SignInWithPCloud));
+    let sync_settings_btn = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id("acct-open-sync-settings"))
+        .ok_or("Advanced sync settings shortcut must remain accessible from Local mode")?;
+    assert_eq!(
+        sync_settings_btn.action,
+        Some(Action::OpenSettings(SettingsCategory::Sync))
+    );
+
+    // Interior empty padding inside popover blocks clicks from falling through to CloseOverlays scrim.
+    let inside = frame.hit_test(Point::new(gg_btn.rect.cx(), gg_btn.rect.y - 12.0));
+    assert_ne!(
+        inside.and_then(|s| s.action.clone()),
+        Some(Action::CloseOverlays),
+        "Account popover interior must block dismiss scrim"
+    );
+
+    // When Google is signed in, Switch-to-Local action appears and Google shows Sync Now + Sign out.
+    state.prefs.cloud_sync_provider = CloudSyncProvider::GoogleDrive;
+    state.active_google = Some(notoplus_auth::PublicGoogleAccount {
+        google_sub: "sub-123".to_string(),
+        email: "user@example.com".to_string(),
+        name: "Test User".to_string(),
+        picture_url: None,
+        avatar_cache_path: None,
+        vault_dir: state.vault_dir.to_string_lossy().to_string(),
+        last_synced_at: None,
+        active_workspace_id: None,
+    });
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let signed_frame = ui.finish();
+    state.ui_state = ui_state;
+
+    assert!(
+        signed_frame
+            .spots
+            .iter()
+            .any(|s| s.action == Some(Action::UseLocalAccount)),
+        "Signed-in cloud account must allow switching cleanly back to Local mode"
+    );
+    assert!(
+        signed_frame
+            .spots
+            .iter()
+            .any(|s| s.action == Some(Action::DisconnectGoogle)),
+        "Signed-in Google card must expose Sign out action"
+    );
+    Ok(())
+}
+
+fn make_local_profile_test_state(
+    data_dir: &std::path::Path,
+) -> Result<(AppState, std::path::PathBuf), Box<dyn std::error::Error>> {
+    use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
+    use notoplus_storage::{VaultProfileKey, save_tasks_snapshot, vault_dir_for_profile};
+
+    let local_vault = vault_dir_for_profile(data_dir, &VaultProfileKey::Local);
+    let mut local_snap = TasksFileSnapshot::default();
+    local_snap.tasks.push(TaskRecord {
+        id: "loc-1".to_string(),
+        title: "Local private note".to_string(),
+        ..TaskRecord::default()
+    });
+    local_snap.tasks.push(TaskRecord {
+        id: "loc-2".to_string(),
+        title: "Local errand".to_string(),
+        ..TaskRecord::default()
+    });
+    save_tasks_snapshot(&local_vault.join("task").join("tasks.json"), &local_snap)?;
+
+    let mut state = AppState::new_demo(true, LocaleMode::Vi);
+    state.is_demo = false;
+    state.data_dir = data_dir.to_path_buf();
+    state.vault_dir.clone_from(&local_vault);
+    state.active_profile_key = VaultProfileKey::Local;
+    state.snapshot = local_snap;
+    Ok((state, local_vault))
+}
+
+#[test]
+fn desktop_onboarding_modal_merges_or_separates_local_without_touching_local()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::workers::{complete_cloud_onboarding, prepare_cloud_account_transition};
+    use notoplus_d2d::ui::widget_id;
+    use notoplus_domain::models::CloudSyncProvider;
+    use notoplus_storage::{VaultProfileKey, vault_dir_for_profile};
+
+    let tmp = tempdir()?;
+    let (mut state, local_vault) = make_local_profile_test_state(tmp.path())?;
+
+    let key_a = VaultProfileKey::Google("google-user-a".to_string());
+    assert!(!prepare_cloud_account_transition(
+        &mut state,
+        key_a.clone(),
+        "alice@example.com".to_string(),
+        CloudSyncProvider::GoogleDrive,
+    )?);
+    assert_eq!(
+        state.cloud_onboarding.as_ref().map(|p| p.local_tasks),
+        Some(2)
+    );
+
+    let vp = Rect::new(0.0, 0.0, 1280.0, 820.0);
+    let measurer = ApproxTextMeasurer;
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+    assert_eq!(
+        frame
+            .spots
+            .iter()
+            .find(|s| s.id == widget_id("onboard-merge-local"))
+            .and_then(|s| s.action.clone()),
+        Some(Action::ConfirmCloudOnboarding { merge_local: true })
+    );
+    assert_eq!(
+        frame
+            .spots
+            .iter()
+            .find(|s| s.id == widget_id("onboard-keep-separate"))
+            .and_then(|s| s.action.clone()),
+        Some(Action::ConfirmCloudOnboarding { merge_local: false })
+    );
+
+    assert!(complete_cloud_onboarding(&mut state, true)?);
+    assert_eq!(state.active_profile_key, key_a);
+    assert_eq!(state.snapshot.tasks.len(), 2);
+    let vault_a = vault_dir_for_profile(tmp.path(), &key_a);
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("active_vault_dir.txt"))?.trim(),
+        vault_a.to_string_lossy()
+    );
+
+    // Keep Separate starts a brand-new Cloud User C empty while Local keeps both tasks.
+    let (mut state_c, local_vault_c) = make_local_profile_test_state(&tmp.path().join("sep"))?;
+    let key_c = VaultProfileKey::Google("google-user-c".to_string());
+    assert!(!prepare_cloud_account_transition(
+        &mut state_c,
+        key_c.clone(),
+        "carol@example.com".to_string(),
+        CloudSyncProvider::GoogleDrive,
+    )?);
+    assert!(complete_cloud_onboarding(&mut state_c, false)?);
+    assert_eq!(state_c.active_profile_key, key_c);
+    assert!(state_c.snapshot.tasks.is_empty());
+    assert_eq!(
+        notoplus_storage::load_tasks_snapshot(&local_vault_c.join("task").join("tasks.json"))?
+            .tasks
+            .len(),
+        2
+    );
+    assert_eq!(
+        notoplus_storage::load_tasks_snapshot(&local_vault.join("task").join("tasks.json"))?
+            .tasks
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn desktop_cross_account_switch_isolates_user_a_from_user_b_and_wipes_shared_pc_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::workers::{
+        complete_cloud_onboarding, prepare_cloud_account_transition, switch_vault_after_sign_out,
+    };
+    use notoplus_domain::models::{CloudSyncProvider, TaskRecord};
+    use notoplus_storage::{VaultProfileKey, save_tasks_snapshot, vault_dir_for_profile};
+
+    let tmp = tempdir()?;
+    let (mut state, local_vault) = make_local_profile_test_state(tmp.path())?;
+    let key_a = VaultProfileKey::Google("google-user-a".to_string());
+    assert!(!prepare_cloud_account_transition(
+        &mut state,
+        key_a.clone(),
+        "alice@example.com".to_string(),
+        CloudSyncProvider::GoogleDrive,
+    )?);
+    assert!(complete_cloud_onboarding(&mut state, false)?);
+    let vault_a = vault_dir_for_profile(tmp.path(), &key_a);
+    state.snapshot.tasks.push(TaskRecord {
+        id: "alice-secret".to_string(),
+        title: "Alice Confidential".to_string(),
+        ..TaskRecord::default()
+    });
+    save_tasks_snapshot(&vault_a.join("task").join("tasks.json"), &state.snapshot)?;
+
+    // Switching directly Cloud User A -> Cloud User B never prompts to merge A into B.
+    let key_b = VaultProfileKey::PCloud(9002);
+    assert!(prepare_cloud_account_transition(
+        &mut state,
+        key_b.clone(),
+        "bob@example.com".to_string(),
+        CloudSyncProvider::PCloud,
+    )?);
+    assert_eq!(state.active_profile_key, key_b);
+    assert!(state.snapshot.tasks.is_empty());
+
+    // Sign out with Shared-PC wipe deletes ONLY User A's local cache & falls back to Local.
+    state.active_google = None;
+    state.pcloud_meta = None;
+    switch_vault_after_sign_out(&mut state, Some(&key_a))?;
+    assert_eq!(state.active_profile_key, VaultProfileKey::Local);
+    assert_eq!(state.snapshot.tasks.len(), 2);
+    assert!(!vault_a.exists());
+    assert!(local_vault.join("task").join("tasks.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn desktop_isolation_guards_block_cross_account_focus_leak_cloud_folder_override_and_provider_split_brain()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::workers::{
+        activate_vault_dir_for_state, complete_cloud_onboarding, prepare_cloud_account_transition,
+        reconcile_external_prefs, switch_local_vault_folder, switch_vault_after_sign_out,
+    };
+    use notoplus_domain::models::{
+        CloudSyncProvider, DesktopPrefs, FocusSessionRecord, NotificationKind, StoredNotification,
+    };
+    use notoplus_storage::{
+        VaultProfileKey, load_pending_onboarding_marker, vault_dir_for_profile,
+    };
+
+    let tmp = tempdir()?;
+    let (mut state, _) = make_local_profile_test_state(tmp.path())?;
+    let key_a = VaultProfileKey::Google("sub-alice".to_string());
+    let key_b = VaultProfileKey::PCloud(9002);
+
+    // 1. Onboarding persists crash-safe pending_cloud_onboarding.json marker on disk.
+    assert!(!prepare_cloud_account_transition(
+        &mut state,
+        key_a.clone(),
+        "alice@example.com".to_string(),
+        CloudSyncProvider::GoogleDrive,
+    )?);
+    assert!(load_pending_onboarding_marker(tmp.path()).is_some());
+
+    // 2. If target vault has corrupt tasks.json, complete_cloud_onboarding fails AND keeps guard active!
+    let vault_a = vault_dir_for_profile(tmp.path(), &key_a);
+    std::fs::create_dir_all(vault_a.join("task"))?;
+    std::fs::write(vault_a.join("task/tasks.json"), b"{corrupt")?;
+    assert!(complete_cloud_onboarding(&mut state, false).is_err());
+    assert!(
+        state.cloud_onboarding.is_some(),
+        "Failed onboarding must retain cloud_onboarding guard so auto-sync cannot leak Local"
+    );
+    std::fs::remove_file(vault_a.join("task/tasks.json"))?;
+    assert!(complete_cloud_onboarding(&mut state, false)?);
+    assert!(load_pending_onboarding_marker(tmp.path()).is_none());
+
+    // 3. Switching vault clears notifications & focus mirror and bumps vault_generation; external prefs do NOT leak User A's focus into User B.
+    let gen_a = state.vault_generation;
+    state.snapshot.focus_sessions.push(FocusSessionRecord {
+        id: "alice-focus".to_string(),
+        task_id: Some("t1".to_string()),
+        label: "Alice private focus".to_string(),
+        started_at_ms: 1000,
+        ended_at_ms: 2000,
+        duration_minutes: 25,
+        is_stopwatch: false,
+    });
+    state.notifications.push(StoredNotification {
+        id: "n-alice".to_string(),
+        task_id: None,
+        title: "Alice reminder".to_string(),
+        detail: "Private".to_string(),
+        created_at_ms: 1000,
+        unread: true,
+        kind: NotificationKind::TaskReminder,
+    });
+    state.known_disk_prefs.focus_sessions = state.snapshot.focus_sessions.clone();
+    let disk_with_alice = DesktopPrefs {
+        focus_sessions: state.snapshot.focus_sessions.clone(),
+        cloud_sync_provider: CloudSyncProvider::GoogleDrive,
+        ..DesktopPrefs::default()
+    };
+
+    let vault_b = vault_dir_for_profile(tmp.path(), &key_b);
+    activate_vault_dir_for_state(&mut state, vault_b, key_b)?;
+    assert_eq!(state.vault_generation, gen_a + 1);
+    assert_eq!(state.notifications.len(), 0);
+    assert_eq!(state.snapshot.focus_sessions.len(), 0);
+
+    // Choosing custom local folder is rejected while signed into Cloud profile.
+    assert!(switch_local_vault_folder(&mut state, tmp.path().join("other")).is_err());
+
+    // External prefs reload from disk containing Alice's old focus_sessions must NOT inject Alice into Bob!
+    state.prefs.cloud_sync_provider = CloudSyncProvider::PCloud;
+    state.known_disk_prefs.focus_sessions = disk_with_alice.focus_sessions.clone();
+    reconcile_external_prefs(&mut state, disk_with_alice);
+    assert_eq!(state.snapshot.focus_sessions.len(), 0);
+    assert_eq!(state.prefs.cloud_sync_provider, CloudSyncProvider::PCloud);
+
+    // 4. Signing out Google while pCloud remains connected auto-aligns cloud_sync_provider -> PCloud.
+    state.prefs.cloud_sync_provider = CloudSyncProvider::GoogleDrive;
+    state.active_google = None;
+    state.pcloud_meta = Some(notoplus_auth::PCloudAccountMeta {
+        client_id: "cid".to_string(),
+        uid: 9002,
+        email: "bob@example.com".to_string(),
+        location_id: 1,
+        api_hostname: "api.pcloud.com".to_string(),
+        connected_at_ms: 1000,
+    });
+    switch_vault_after_sign_out(&mut state, None)?;
+    assert_eq!(state.prefs.cloud_sync_provider, CloudSyncProvider::PCloud);
+    assert_eq!(state.active_profile_key, VaultProfileKey::PCloud(9002));
     Ok(())
 }

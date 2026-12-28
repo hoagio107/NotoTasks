@@ -10,14 +10,19 @@ use notoplus_auth::{
     LOCAL_PROFILE_SUB, PCloudAccountMeta, build_pcloud_auth_url,
     connect_pcloud_from_redirect_url_verified_async, disconnect_pcloud,
     exchange_code_for_tokens_async, generate_oauth_state, generate_pkce_pair,
-    load_pcloud_account_meta, load_pcloud_bearer,
+    load_active_pcloud_bearer, load_pcloud_account_meta,
 };
 use notoplus_platform::CredentialStore;
+use notoplus_storage::{
+    VaultProfileKey, claim_legacy_vault_if_unowned, clear_pending_onboarding_marker,
+    load_pending_onboarding_marker, vault_dir_for_profile,
+};
 use notoplus_sync::{
     AccessTokenSource, AuthTokenSourceAdapter, GoogleTaskListMapping, GoogleTaskTargetType,
     GoogleTasksApi as _, GoogleTasksEndpoints, GoogleTasksHttpClient,
     load_google_tasks_sync_config, merge_discovered_google_lists, save_google_tasks_sync_config,
 };
+use parking_lot::RwLock;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,10 +59,62 @@ fn load_saved_google_client_id(data_dir: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn resolve_mobile_profile_key(
+    provider: MobileCloudProvider,
+    google_acct: Option<&GoogleAccountDto>,
+    pcloud_meta: Option<&PCloudAccountMeta>,
+) -> (VaultProfileKey, String, MobileCloudProvider) {
+    match provider {
+        MobileCloudProvider::GoogleDrive => {
+            if let Some(g) = google_acct {
+                (
+                    VaultProfileKey::Google(g.sub.clone()),
+                    g.email.clone(),
+                    MobileCloudProvider::GoogleDrive,
+                )
+            } else if let Some(p) = pcloud_meta {
+                (
+                    VaultProfileKey::PCloud(p.uid),
+                    p.email.clone(),
+                    MobileCloudProvider::PCloud,
+                )
+            } else {
+                (
+                    VaultProfileKey::Local,
+                    "Local".to_string(),
+                    MobileCloudProvider::GoogleDrive,
+                )
+            }
+        }
+        MobileCloudProvider::PCloud => {
+            if let Some(p) = pcloud_meta {
+                (
+                    VaultProfileKey::PCloud(p.uid),
+                    p.email.clone(),
+                    MobileCloudProvider::PCloud,
+                )
+            } else if let Some(g) = google_acct {
+                (
+                    VaultProfileKey::Google(g.sub.clone()),
+                    g.email.clone(),
+                    MobileCloudProvider::GoogleDrive,
+                )
+            } else {
+                (
+                    VaultProfileKey::Local,
+                    "Local".to_string(),
+                    MobileCloudProvider::PCloud,
+                )
+            }
+        }
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct MobileAuthEngine {
     data_dir: PathBuf,
-    vault_dir: PathBuf,
+    active_vault_dir: RwLock<PathBuf>,
+    active_profile_key: RwLock<VaultProfileKey>,
     cred_store: Arc<dyn CredentialStore>,
     session_manager: Arc<AuthSessionManager>,
 }
@@ -68,12 +125,52 @@ impl MobileAuthEngine {
         load_pcloud_account_meta(&self.data_dir)
     }
 
-    /// Loads the pCloud bearer token from the Android Keystore bridge.
+    #[must_use]
+    pub(crate) fn current_vault_dir(&self) -> PathBuf {
+        self.active_vault_dir.read().clone()
+    }
+
+    #[must_use]
+    pub(crate) fn current_profile_key(&self) -> VaultProfileKey {
+        self.active_profile_key.read().clone()
+    }
+
+    pub(crate) fn set_active_profile(&self, key: VaultProfileKey, vault_dir: PathBuf) {
+        *self.active_profile_key.write() = key;
+        *self.active_vault_dir.write() = vault_dir;
+    }
+
+    #[must_use]
+    pub(crate) fn desired_profile_from_auth(
+        &self,
+    ) -> (VaultProfileKey, String, MobileCloudProvider) {
+        let provider = self.get_cloud_provider();
+        let google = self.get_google_account();
+        let pcloud = self.pcloud_meta();
+        resolve_mobile_profile_key(provider, google.as_ref(), pcloud.as_ref())
+    }
+
+    #[must_use]
+    pub(crate) fn provider_profile_key(
+        &self,
+        provider: MobileCloudProvider,
+    ) -> Option<VaultProfileKey> {
+        match provider {
+            MobileCloudProvider::GoogleDrive => self
+                .get_google_account()
+                .map(|g| VaultProfileKey::Google(g.sub)),
+            MobileCloudProvider::PCloud => {
+                self.pcloud_meta().map(|p| VaultProfileKey::PCloud(p.uid))
+            }
+        }
+    }
+
+    /// Loads the active pCloud account's UID-isolated bearer token from Android Keystore.
     ///
     /// # Errors
     /// Returns `MobileError::Auth` if keystore lookup fails.
     pub fn load_pcloud_token(&self) -> MobileResult<Option<String>> {
-        load_pcloud_bearer(self.cred_store.as_ref()).map_err(Into::into)
+        load_active_pcloud_bearer(&self.data_dir, self.cred_store.as_ref()).map_err(Into::into)
     }
 
     #[must_use]
@@ -115,6 +212,25 @@ impl MobileAuthEngine {
                 client_secret: None,
             },
         ))
+    }
+
+    fn auto_enable_gtasks_for_pcloud_mode(&self, google_sub: &str) -> MobileResult<()> {
+        if self.get_cloud_provider() != MobileCloudProvider::PCloud {
+            return Ok(());
+        }
+        let target_vault = match self.pcloud_meta() {
+            Some(meta) => vault_dir_for_profile(&self.data_dir, &VaultProfileKey::PCloud(meta.uid)),
+            None => vault_dir_for_profile(
+                &self.data_dir,
+                &VaultProfileKey::Google(google_sub.to_string()),
+            ),
+        };
+        let mut gcfg = load_google_tasks_sync_config(&target_vault).unwrap_or_default();
+        if !gcfg.is_enabled {
+            gcfg.is_enabled = true;
+            save_google_tasks_sync_config(&target_vault, &gcfg)?;
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -160,15 +276,11 @@ impl MobileAuthEngine {
         self.session_manager.complete_login(
             &info,
             &tokens,
-            Some(&self.vault_dir),
+            None,
             notoplus_domain::models::ThemeMode::System,
             notoplus_domain::models::LocaleMode::Vi,
         )?;
-        let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
-        if self.get_cloud_provider() == MobileCloudProvider::PCloud && !gcfg.is_enabled {
-            gcfg.is_enabled = true;
-            save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
-        }
+        self.auto_enable_gtasks_for_pcloud_mode(&info.sub)?;
         Ok(GoogleAccountDto {
             sub: info.sub,
             email: info.email,
@@ -218,11 +330,8 @@ impl MobileAuthEngine {
         secret_bridge: Box<dyn AndroidSecretBridge>,
     ) -> MobileResult<Self> {
         let data_path = PathBuf::from(&data_dir);
-        let vault_path = PathBuf::from(&vault_dir);
+        let legacy_vault_path = PathBuf::from(&vault_dir);
         std::fs::create_dir_all(&data_path).map_err(|err| MobileError::Storage {
-            detail: err.to_string(),
-        })?;
-        std::fs::create_dir_all(&vault_path).map_err(|err| MobileError::Storage {
             detail: err.to_string(),
         })?;
         let bridge_arc: Arc<dyn AndroidSecretBridge> = Arc::from(secret_bridge);
@@ -233,12 +342,69 @@ impl MobileAuthEngine {
             Some(data_path.clone()),
             Arc::clone(&cred_store),
         ));
+        let provider = match std::fs::read_to_string(data_path.join(CLOUD_PROVIDER_FILE))
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("gdrive" | "googledrive") => MobileCloudProvider::GoogleDrive,
+            _ => MobileCloudProvider::PCloud,
+        };
+        let initial_google = session_manager
+            .active_account()
+            .ok()
+            .flatten()
+            .filter(|a| a.google_sub != LOCAL_PROFILE_SUB)
+            .map(|a| GoogleAccountDto {
+                sub: a.google_sub,
+                email: a.email,
+                name: a.name,
+                picture_url: a.picture_url,
+            });
+        let initial_pcloud = load_pcloud_account_meta(&data_path);
+        let (desired_key, _, _) =
+            resolve_mobile_profile_key(provider, initial_google.as_ref(), initial_pcloud.as_ref());
+        let (initial_key, isolated_vault) =
+            if let Some(marker) = load_pending_onboarding_marker(&data_path) {
+                if marker.target_key == desired_key && desired_key != VaultProfileKey::Local {
+                    (VaultProfileKey::Local, marker.local_vault_dir)
+                } else {
+                    if let Err(err) = clear_pending_onboarding_marker(&data_path) {
+                        log::warn!("Failed clearing stale mobile onboarding marker: {err}");
+                    }
+                    let vault = vault_dir_for_profile(&data_path, &desired_key);
+                    (desired_key, vault)
+                }
+            } else {
+                let vault = vault_dir_for_profile(&data_path, &desired_key);
+                (desired_key, vault)
+            };
+        if let Err(err) = claim_legacy_vault_if_unowned(
+            &legacy_vault_path,
+            &isolated_vault,
+            &initial_key.owner_tag(),
+        ) {
+            log::warn!(
+                "Failed migrating legacy mobile vault into {}: {err}",
+                isolated_vault.display()
+            );
+        }
+        std::fs::create_dir_all(&isolated_vault).map_err(|err| MobileError::Storage {
+            detail: err.to_string(),
+        })?;
         Ok(Self {
             data_dir: data_path,
-            vault_dir: vault_path,
+            active_vault_dir: RwLock::new(isolated_vault),
+            active_profile_key: RwLock::new(initial_key),
             cred_store,
             session_manager,
         })
+    }
+
+    /// Returns the currently active per-account isolated vault path on disk.
+    #[must_use]
+    pub fn get_active_vault_dir(&self) -> String {
+        self.current_vault_dir().to_string_lossy().to_string()
     }
 
     /// Starts the pCloud `OAuth2` Token Flow (`response_type=token`, zero `client_secret`).
@@ -434,16 +600,12 @@ impl MobileAuthEngine {
         self.session_manager.complete_login(
             &info,
             &tokens,
-            Some(&self.vault_dir),
+            None,
             notoplus_domain::models::ThemeMode::System,
             notoplus_domain::models::LocaleMode::Vi,
         )?;
         // Keep Google Tasks sync independent: only auto-enable on initial connect when in pCloud mode.
-        let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
-        if self.get_cloud_provider() == MobileCloudProvider::PCloud && !gcfg.is_enabled {
-            gcfg.is_enabled = true;
-            save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
-        }
+        self.auto_enable_gtasks_for_pcloud_mode(&info.sub)?;
         Ok(GoogleAccountDto {
             sub: info.sub,
             email: info.email,
@@ -476,9 +638,10 @@ impl MobileAuthEngine {
         {
             self.session_manager.sign_out_active()?;
         }
-        let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
+        let cur_vault = self.current_vault_dir();
+        let mut gcfg = load_google_tasks_sync_config(&cur_vault).unwrap_or_default();
         gcfg.is_enabled = false;
-        save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
+        save_google_tasks_sync_config(&cur_vault, &gcfg)?;
         Ok(())
     }
 
@@ -487,15 +650,17 @@ impl MobileAuthEngine {
     /// # Errors
     /// Returns `MobileError::Sync` if persisting config fails.
     pub fn set_google_tasks_enabled(&self, enabled: bool) -> MobileResult<GoogleTasksConfigDto> {
-        let mut gcfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
+        let cur_vault = self.current_vault_dir();
+        let mut gcfg = load_google_tasks_sync_config(&cur_vault).unwrap_or_default();
         gcfg.is_enabled = enabled;
-        save_google_tasks_sync_config(&self.vault_dir, &gcfg)?;
+        save_google_tasks_sync_config(&cur_vault, &gcfg)?;
         Ok(self.get_google_tasks_config())
     }
 
     #[must_use]
     pub fn get_google_tasks_config(&self) -> GoogleTasksConfigDto {
-        let cfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
+        let cur_vault = self.current_vault_dir();
+        let cfg = load_google_tasks_sync_config(&cur_vault).unwrap_or_default();
         GoogleTasksConfigDto {
             is_enabled: cfg.is_enabled,
             last_synced_at_ms: cfg.last_synced_at,
@@ -519,10 +684,11 @@ impl MobileAuthEngine {
             })?;
         let rt = shared_mobile_runtime()?;
         let lists = rt.block_on(client.list_task_lists())?;
-        let mut cfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
-        let snap = notoplus_storage::load_tasks_snapshot(&self.vault_dir.join("task/tasks.json"))?;
+        let cur_vault = self.current_vault_dir();
+        let mut cfg = load_google_tasks_sync_config(&cur_vault).unwrap_or_default();
+        let snap = notoplus_storage::load_tasks_snapshot(&cur_vault.join("task/tasks.json"))?;
         cfg.mappings = merge_discovered_google_lists(&cfg.mappings, &lists, &snap.projects);
-        save_google_tasks_sync_config(&self.vault_dir, &cfg)?;
+        save_google_tasks_sync_config(&cur_vault, &cfg)?;
         Ok(self.get_google_tasks_config())
     }
 
@@ -537,7 +703,8 @@ impl MobileAuthEngine {
         target_is_project: bool,
         project_id: Option<String>,
     ) -> MobileResult<GoogleTasksConfigDto> {
-        let mut cfg = load_google_tasks_sync_config(&self.vault_dir).unwrap_or_default();
+        let cur_vault = self.current_vault_dir();
+        let mut cfg = load_google_tasks_sync_config(&cur_vault).unwrap_or_default();
         if let Some(m) = cfg
             .mappings
             .iter_mut()
@@ -564,7 +731,7 @@ impl MobileAuthEngine {
                 last_synced_at: None,
             });
         }
-        save_google_tasks_sync_config(&self.vault_dir, &cfg)?;
+        save_google_tasks_sync_config(&cur_vault, &cfg)?;
         Ok(self.get_google_tasks_config())
     }
 }

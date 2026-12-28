@@ -12,7 +12,9 @@ use notoplus_platform::{
     send_local_task_toast_with_alarm, wait_reminder_daemon_stop,
 };
 use notoplus_storage::{
-    load_desktop_prefs, load_tasks_snapshot, save_desktop_prefs, save_tasks_snapshot,
+    load_desktop_prefs, load_tasks_snapshot, resolve_local_hlc_node_id,
+    save_desktop_prefs_three_way_locked_hlc, save_tasks_snapshot,
+    stamp_changed_desktop_prefs_fields_hlc,
 };
 use runner::{evaluate_daemon_tick, resolve_vault_dir};
 use std::path::Path;
@@ -24,7 +26,8 @@ fn run_single_cycle(app_root: &Path) -> bool {
         return true;
     }
     let prefs_path = app_root.join("tasks_desktop_prefs.json");
-    let mut prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    let base_prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    let mut prefs = base_prefs.clone();
     if !prefs.notifications.background_daemon_enabled {
         return false;
     }
@@ -42,16 +45,26 @@ fn run_single_cycle(app_root: &Path) -> bool {
         }
     };
 
-    let outcome = evaluate_daemon_tick(&mut snapshot, &mut prefs, Local::now());
+    let now_local = Local::now();
+    let outcome = evaluate_daemon_tick(&mut snapshot, &mut prefs, now_local);
     if outcome.snapshot_changed
         && let Err(err) = save_tasks_snapshot(&tasks_path, &snapshot)
     {
         log::warn!("Reminder daemon failed persisting tasks.json: {err}");
     }
-    if outcome.prefs_changed
-        && let Err(err) = save_desktop_prefs(&prefs_path, &prefs)
-    {
-        log::warn!("Reminder daemon failed persisting prefs: {err}");
+    if outcome.prefs_changed {
+        let now_ms = now_local.timestamp_millis();
+        let node_id = resolve_local_hlc_node_id(&prefs_path);
+        stamp_changed_desktop_prefs_fields_hlc(&base_prefs, &mut prefs, now_ms, &node_id);
+        if let Err(err) = save_desktop_prefs_three_way_locked_hlc(
+            &prefs_path,
+            &base_prefs,
+            &prefs,
+            now_ms,
+            &node_id,
+        ) {
+            log::warn!("Reminder daemon failed persisting prefs via HLC lock: {err}");
+        }
     }
     for dispatch in outcome.dispatches {
         if let Err(err) =

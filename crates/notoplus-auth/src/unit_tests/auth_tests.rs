@@ -759,8 +759,16 @@ fn pcloud_connect_from_redirect_stores_token_in_keyring_not_json()
         assert!(!raw_json.contains("super-secret-pc-token"));
         assert!(raw_json.contains("kb@pcloud.test"));
         assert_eq!(
-            crate::load_pcloud_bearer(&store)?.as_deref(),
+            crate::load_pcloud_bearer_for_uid(&store, 7788)?.as_deref(),
             Some("super-secret-pc-token")
+        );
+        assert_eq!(
+            crate::load_active_pcloud_bearer(&data_dir, &store)?.as_deref(),
+            Some("super-secret-pc-token")
+        );
+        assert!(
+            crate::load_pcloud_bearer_for_uid(&store, 9999)?.is_none(),
+            "Another pCloud UID must never read UID 7788's token"
         );
         assert_eq!(
             crate::load_pcloud_client_id(&data_dir).as_deref(),
@@ -769,7 +777,8 @@ fn pcloud_connect_from_redirect_stores_token_in_keyring_not_json()
 
         crate::disconnect_pcloud(&data_dir, &store)?;
         assert!(crate::load_pcloud_account_meta(&data_dir).is_none());
-        assert!(crate::load_pcloud_bearer(&store)?.is_none());
+        assert!(crate::load_pcloud_bearer_for_uid(&store, 7788)?.is_none());
+        assert!(crate::load_active_pcloud_bearer(&data_dir, &store)?.is_none());
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
     Ok(())
@@ -945,7 +954,7 @@ fn pcloud_loopback_bridge_full_e2e_csrf_and_cancel_work() -> Result<(), Box<dyn 
         assert_eq!(meta.uid, 9001);
         assert_eq!(meta.email, "loop@pcloud.test");
         assert_eq!(
-            crate::load_pcloud_bearer(&store)?.as_deref(),
+            crate::load_active_pcloud_bearer(&data_dir, &store)?.as_deref(),
             Some("pc-loop-secret")
         );
 
@@ -1000,5 +1009,173 @@ fn pcloud_loopback_bridge_full_e2e_csrf_and_cancel_work() -> Result<(), Box<dyn 
         assert!(matches!(cancel_res, Err(AuthError::Cancelled)));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
+    Ok(())
+}
+
+#[test]
+fn pcloud_rejects_zero_uid_preserves_meta_on_keyring_delete_error_and_blocks_cross_owner_workspace_idor()
+-> Result<(), Box<dyn std::error::Error>> {
+    use notoplus_platform::{CredentialStore, PlatformError};
+    use std::sync::atomic::AtomicBool;
+
+    struct FailingDeleteStore {
+        inner: MemoryCredentialStore,
+        fail_delete: AtomicBool,
+    }
+    impl CredentialStore for FailingDeleteStore {
+        fn save_secret(
+            &self,
+            service: &str,
+            account: &str,
+            secret: &str,
+        ) -> Result<(), PlatformError> {
+            self.inner.save_secret(service, account, secret)
+        }
+        fn load_secret(
+            &self,
+            service: &str,
+            account: &str,
+        ) -> Result<Option<String>, PlatformError> {
+            self.inner.load_secret(service, account)
+        }
+        fn delete_secret(&self, service: &str, account: &str) -> Result<(), PlatformError> {
+            if self.fail_delete.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(PlatformError::Operation {
+                    operation: "delete_secret",
+                    detail: "simulated keyring busy".to_string(),
+                });
+            }
+            self.inner.delete_secret(service, account)
+        }
+    }
+
+    let tmp = tempfile::tempdir()?;
+    let data_dir = tmp.path().join("data");
+    let store = FailingDeleteStore {
+        inner: MemoryCredentialStore::default(),
+        fail_delete: AtomicBool::new(false),
+    };
+
+    // 1. uid == 0 must be rejected by save_pcloud_session (never collapses to shared "default" slot).
+    let zero_meta = crate::PCloudAccountMeta {
+        client_id: "cid".to_string(),
+        uid: 0,
+        email: "zero@pcloud.test".to_string(),
+        location_id: 1,
+        api_hostname: "api.pcloud.com".to_string(),
+        connected_at_ms: 1,
+    };
+    assert!(crate::save_pcloud_session(&data_dir, &store, &zero_meta, "tok0").is_err());
+
+    // 2. Switching pCloud account cleans up User A's uid slot, and failing disconnect keeps meta so retry succeeds.
+    let meta_a = crate::PCloudAccountMeta {
+        uid: 1001,
+        email: "a@pcloud.test".to_string(),
+        ..zero_meta.clone()
+    };
+    let meta_b = crate::PCloudAccountMeta {
+        uid: 2002,
+        email: "b@pcloud.test".to_string(),
+        ..zero_meta
+    };
+    crate::save_pcloud_session(&data_dir, &store, &meta_a, "tok-a")?;
+    assert_eq!(
+        crate::load_pcloud_bearer_for_uid(&store, 1001)?.as_deref(),
+        Some("tok-a")
+    );
+    crate::save_pcloud_session(&data_dir, &store, &meta_b, "tok-b")?;
+    assert_eq!(crate::load_pcloud_bearer_for_uid(&store, 1001)?, None);
+    assert_eq!(
+        crate::load_active_pcloud_bearer(&data_dir, &store)?.as_deref(),
+        Some("tok-b")
+    );
+
+    store
+        .fail_delete
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(crate::disconnect_pcloud(&data_dir, &store).is_err());
+    assert!(
+        crate::load_pcloud_account_meta(&data_dir).is_some(),
+        "Metadata must remain on disk when keyring deletion fails so retry can purge uid:2002"
+    );
+    store
+        .fail_delete
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    crate::disconnect_pcloud(&data_dir, &store)?;
+    assert_eq!(crate::load_pcloud_bearer_for_uid(&store, 2002)?, None);
+    assert!(crate::load_pcloud_account_meta(&data_dir).is_none());
+    Ok(())
+}
+
+#[test]
+fn cross_owner_workspace_idor_is_explicitly_denied() -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = tempfile::tempdir()?;
+    let creds = Arc::new(MemoryCredentialStore::default());
+    let mgr = AuthSessionManager::with_paths(
+        tmp.path().join("auth"),
+        Some(tmp.path().join("widget")),
+        creds,
+    );
+    let avatar_a = tmp.path().join("avatar_a.png");
+    std::fs::write(&avatar_a, b"png")?;
+    mgr.complete_login(
+        &GoogleUserInfo {
+            sub: "sub-alice".to_string(),
+            email: "alice@test.com".to_string(),
+            name: "Alice".to_string(),
+            picture_url: None,
+        },
+        &StoredOAuthTokens {
+            access_token: "a-tok".to_string(),
+            refresh_token: Some("a-ref".to_string()),
+            expires_at_ms: 9_999_999_999_000,
+        },
+        None,
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+    let (_, ws_a) = mgr.create_workspace_for_active(
+        "Alice Secret WS",
+        "#4772FA",
+        Some(tmp.path().join("ws_a").as_path()),
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+
+    mgr.complete_login(
+        &GoogleUserInfo {
+            sub: "sub-bob".to_string(),
+            email: "bob@test.com".to_string(),
+            name: "Bob".to_string(),
+            picture_url: None,
+        },
+        &StoredOAuthTokens {
+            access_token: "b-tok".to_string(),
+            refresh_token: Some("b-ref".to_string()),
+            expires_at_ms: 9_999_999_999_000,
+        },
+        None,
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+    assert!(matches!(
+        mgr.select_workspace_for_active(&ws_a.id, ThemeMode::Dark, LocaleMode::Vi),
+        Err(AuthError::WorkspaceNotFound(_))
+    ));
+    assert!(matches!(
+        mgr.update_workspace_for_active(
+            &ws_a.id,
+            "Hijacked",
+            "#EF4444",
+            None,
+            ThemeMode::Dark,
+            LocaleMode::Vi
+        ),
+        Err(AuthError::WorkspaceNotFound(_))
+    ));
+    assert!(matches!(
+        mgr.delete_workspace_for_active(&ws_a.id, ThemeMode::Dark, LocaleMode::Vi),
+        Err(AuthError::WorkspaceNotFound(_))
+    ));
     Ok(())
 }

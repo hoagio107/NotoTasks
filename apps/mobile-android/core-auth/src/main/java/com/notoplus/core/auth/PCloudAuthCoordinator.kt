@@ -78,8 +78,4 @@ object PCloudAuthCoordinator {
             )
         }
     }
-
-    suspend fun disconnect(context: Context): Result<Unit> = NotoCoreRuntime.onIo {
-        runCatching { NotoCoreRuntime.authEngine(context).disconnectPcloud() }
-    }
 }

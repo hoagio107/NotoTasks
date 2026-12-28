@@ -7,7 +7,7 @@ use notoplus_domain::habits_ops::{
     toggle_habit_skip_in_snapshot,
 };
 use notoplus_domain::models::{
-    LocaleMode, Priority, ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit, TaskRecord,
+    Priority, ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit, TaskRecord,
     TasksFileSnapshot, ThemeMode, WidgetConfig,
 };
 use notoplus_domain::recurrence::{
@@ -147,12 +147,6 @@ impl AppState {
         {
             self.active_detail_id = None;
             self.show_delete_confirm = false;
-        }
-    }
-
-    pub(crate) fn apply_manifest_preferences(&mut self, manifest_locale: Option<LocaleMode>) {
-        if let Some(locale) = manifest_locale {
-            self.config.locale = locale;
         }
     }
 

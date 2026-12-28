@@ -51,6 +51,7 @@ import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
 import com.notoplus.feature.alarm.AlarmReliabilityHelper
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
+import uniffi.notoplus_mobile_ffi.MobileCloudProvider
 
 @Composable
 fun TasksSettingsScreen(
@@ -91,16 +92,9 @@ fun TasksSettingsScreen(
         SettingsPage.RELIABILITY -> s.settingsCatReliability
         SettingsPage.SYNC -> s.settingsCatSync
     }
-    val pageSubtitle = when (state.settingsPage) {
-        SettingsPage.HUB -> s.settingsSubtitle
-        else -> null
-    }
+    val pageSubtitle = if (state.settingsPage == SettingsPage.HUB) s.settingsSubtitle else null
     val onBack: () -> Unit = {
-        if (state.settingsPage == SettingsPage.HUB) {
-            vm.selectTab(TasksTab.WORKSPACE)
-        } else {
-            vm.selectSettingsPage(SettingsPage.HUB)
-        }
+        if (state.settingsPage == SettingsPage.HUB) vm.selectTab(TasksTab.WORKSPACE) else vm.selectSettingsPage(SettingsPage.HUB)
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -155,8 +149,8 @@ private fun SettingsHubContent(
         AppThemeMode.DARK -> s.themeDark
     }
     val localeSummary = if (state.locale == AppLocale.EN) "EN" else "VI"
-    val syncConnected = state.pcloudAccount != null || state.googleAccount != null
-    val syncProviderName = if (state.cloudProvider == uniffi.notoplus_mobile_ffi.MobileCloudProvider.GOOGLE_DRIVE) s.cloudProviderGoogleDrive else s.cloudProviderPCloud
+    val syncConnected = if (state.cloudProvider == MobileCloudProvider.GOOGLE_DRIVE) state.googleAccount != null else state.pcloudAccount != null
+    val syncProviderName = if (state.cloudProvider == MobileCloudProvider.GOOGLE_DRIVE) s.cloudProviderGoogleDrive else s.cloudProviderPCloud
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -208,11 +202,10 @@ private fun SettingsHubContent(
                     icon = Icons.Rounded.Shield,
                     iconTint = if (needsReliability) c.destructive else c.success,
                     trailingContent = {
-                        if (needsReliability) {
-                            NotoBadge("!", c.destructive)
-                        } else {
-                            NotoBadge("$scheduledAlarms", c.success)
-                        }
+                        NotoBadge(
+                            text = if (needsReliability) "!" else "$scheduledAlarms",
+                            toneColor = if (needsReliability) c.destructive else c.success,
+                        )
                     },
                     hasChevron = true,
                     onClick = { onOpenPage(SettingsPage.RELIABILITY) },

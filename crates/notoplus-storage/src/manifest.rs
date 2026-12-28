@@ -120,7 +120,8 @@ pub fn write_active_workspace_manifest(input: &WorkspaceManifestInput<'_>) -> St
 }
 
 /// Falls back to `default_nototasks_tasks` if the resolved manifest points to a non-existent
-/// file whose parent directory also does not exist (e.g., stale/deleted path), while `default_nototasks_tasks` exists.
+/// file whose parent directory also does not exist (e.g., stale/deleted path), while `default_nototasks_tasks` exists
+/// and does not belong to an already-claimed legacy single-vault folder.
 #[must_use]
 pub fn recover_stale_workspace_tasks_path(
     mut resolved: ResolvedWorkspace,
@@ -128,7 +129,11 @@ pub fn recover_stale_workspace_tasks_path(
 ) -> ResolvedWorkspace {
     let tasks_missing = !resolved.tasks_path.exists();
     let parent_missing = resolved.tasks_path.parent().is_none_or(|p| !p.exists());
-    if tasks_missing && parent_missing && default_nototasks_tasks.is_file() {
+    let claimed_legacy = default_nototasks_tasks
+        .parent()
+        .and_then(Path::parent)
+        .is_some_and(crate::vault_isolation::is_legacy_vault_claimed);
+    if tasks_missing && parent_missing && default_nototasks_tasks.is_file() && !claimed_legacy {
         resolved.tasks_path = default_nototasks_tasks.to_path_buf();
     }
     resolved
@@ -142,8 +147,7 @@ pub fn resolve_default_workspace() -> StorageResult<ResolvedWorkspace> {
     let root = default_local_data_root()?;
     let resolved = resolve_workspace_from_root(&root);
     let fallback_tasks = root.parent().map(|base| {
-        base.join("NotoTasks")
-            .join("vault")
+        crate::vault_isolation::resolve_nototasks_fallback_vault_dir(&base.join("NotoTasks"))
             .join("task")
             .join("tasks.json")
     });

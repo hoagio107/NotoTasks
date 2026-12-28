@@ -1,14 +1,16 @@
 //! Background Tokio workers, `WorkspaceWatcher`, serialized `tasks.json` persistence, HLC prefs
 //! reconciliation, dual-cloud & auto-sync, OAuth sign-in, GitHub Release updater, and reminders.
 
+use crate::modal_state::CloudOnboardingPrompt;
 use crate::runtime_io::sync_widget_manifest;
 use crate::state::{AppState, ProjectViewMode, WorkerEvent, WorkerQueue};
 use chrono::Local;
 use notoplus_auth::{
     AuthSessionManager, GoogleOAuthClientConfig, GoogleOAuthEndpoints, LOCAL_PROFILE_SUB,
-    PCloudAccountMeta, connect_pcloud_from_redirect_url_async, disconnect_pcloud,
-    load_client_config, load_pcloud_account_meta, load_pcloud_bearer, load_pcloud_client_id,
-    run_google_pkce_sign_in_async, run_pcloud_token_sign_in_async, save_pcloud_client_id,
+    PCloudAccountMeta, PublicGoogleAccount, connect_pcloud_from_redirect_url_async,
+    disconnect_pcloud, load_active_pcloud_bearer, load_client_config, load_pcloud_account_meta,
+    load_pcloud_client_id, run_google_pkce_sign_in_async, run_pcloud_token_sign_in_async,
+    save_pcloud_client_id,
 };
 use notoplus_d2d::backend::WindowHandle;
 use notoplus_domain::filters::active_projects;
@@ -21,9 +23,12 @@ use notoplus_platform::{
     resolve_tasks_app_data_root, spawn_thread, system_animations_enabled, system_prefers_dark,
 };
 use notoplus_storage::{
-    WatchSignal, WorkspaceWatcher, ensure_vault_structure, load_desktop_prefs, load_tasks_snapshot,
-    resolve_local_hlc_node_id, save_desktop_prefs_three_way_locked_hlc, save_tasks_snapshot,
-    stamp_changed_desktop_prefs_fields_hlc,
+    PendingOnboardingMarker, VaultProfileKey, WatchSignal, WorkspaceWatcher,
+    claim_legacy_vault_if_unowned, clear_pending_onboarding_marker, ensure_vault_structure,
+    inspect_vault_data, load_desktop_prefs, load_pending_onboarding_marker, load_tasks_snapshot,
+    merge_local_vault_into_target, resolve_local_hlc_node_id,
+    save_desktop_prefs_three_way_locked_hlc, save_pending_onboarding_marker, save_tasks_snapshot,
+    stamp_changed_desktop_prefs_fields_hlc, vault_dir_for_profile, wipe_cloud_profile_vault_cache,
 };
 use notoplus_sync::{
     AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_SYNC_GTASKS_POLL_MS,
@@ -60,7 +65,9 @@ pub(crate) fn resolve_data_dir() -> PathBuf {
     let target =
         resolve_tasks_app_data_root().unwrap_or_else(|_| std::env::temp_dir().join("NotoTasks"));
     let _ = std::fs::create_dir_all(&target);
-    if let Ok(legacy_dir) = resolve_desktop_app_data_root()
+    let sentinel = target.join(".legacy_pcloud_imported");
+    if !sentinel.is_file()
+        && let Ok(legacy_dir) = resolve_desktop_app_data_root()
         && legacy_dir != target
     {
         for name in ["pcloud_account.json", "pcloud_client_id.txt"] {
@@ -70,6 +77,7 @@ pub(crate) fn resolve_data_dir() -> PathBuf {
                 let _ = std::fs::copy(&src, &dst);
             }
         }
+        let _ = std::fs::write(&sentinel, b"1");
     }
     target
 }
@@ -80,31 +88,76 @@ fn load_persisted_vault_dir(app_root: &std::path::Path) -> Option<PathBuf> {
     (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
 }
 
-/// Switches the active local vault folder, persists `vault_dir.txt` + `active_workspace.json`,
-/// and reloads `tasks.json` + Google Tasks config cleanly (failing closed on corrupt `tasks.json`).
+/// Resolves the Local offline account's vault (honoring any user-picked custom folder in `vault_dir.txt`).
+#[must_use]
+pub(crate) fn resolve_local_vault_dir(data_dir: &std::path::Path) -> PathBuf {
+    load_persisted_vault_dir(data_dir)
+        .unwrap_or_else(|| vault_dir_for_profile(data_dir, &VaultProfileKey::Local))
+}
+
+/// Resolves the canonical active account profile key from current sync provider & signed-in sessions.
+#[must_use]
+pub(crate) fn resolve_active_profile_key(
+    provider: CloudSyncProvider,
+    active_google: Option<&PublicGoogleAccount>,
+    pcloud_meta: Option<&PCloudAccountMeta>,
+) -> VaultProfileKey {
+    match provider {
+        CloudSyncProvider::GoogleDrive => {
+            if let Some(g) = active_google {
+                VaultProfileKey::Google(g.google_sub.clone())
+            } else if let Some(p) = pcloud_meta {
+                VaultProfileKey::PCloud(p.uid)
+            } else {
+                VaultProfileKey::Local
+            }
+        }
+        CloudSyncProvider::PCloud => {
+            if let Some(p) = pcloud_meta {
+                VaultProfileKey::PCloud(p.uid)
+            } else if let Some(g) = active_google {
+                VaultProfileKey::Google(g.google_sub.clone())
+            } else {
+                VaultProfileKey::Local
+            }
+        }
+    }
+}
+
+fn persist_active_vault_marker(data_dir: &std::path::Path, vault_dir: &std::path::Path) {
+    let _ = std::fs::write(
+        data_dir.join("active_vault_dir.txt"),
+        vault_dir.to_string_lossy().as_bytes(),
+    );
+}
+
+/// Switches the active vault to `target_vault` for `profile_key`, reloads `tasks.json` + Google Tasks
+/// config cleanly (fail-closed on corrupt file), and notifies Widget + Reminder Daemon.
 ///
 /// # Errors
-/// Returns an error message if `tasks.json` in the target folder is corrupt or unreadable.
-pub(crate) fn switch_local_vault_folder(
+/// Returns an error string if `target_vault/task/tasks.json` is corrupt or unreadable.
+pub(crate) fn activate_vault_dir_for_state(
     state: &mut AppState,
-    folder: PathBuf,
+    target_vault: PathBuf,
+    profile_key: VaultProfileKey,
 ) -> Result<(), String> {
-    let tasks_path = folder.join("task").join("tasks.json");
+    let tasks_path = target_vault.join("task").join("tasks.json");
     let mut snapshot = load_tasks_snapshot(&tasks_path).map_err(|err| {
-        log::error!("Refusing vault switch due to unreadable tasks.json: {err}");
+        log::error!("Refusing profile vault switch due to unreadable tasks.json: {err}");
         err.to_string()
     })?;
-    let _ = ensure_vault_structure(&folder);
-    let _ = std::fs::write(
-        state.data_dir.join("vault_dir.txt"),
-        folder.to_string_lossy().as_bytes(),
-    );
+    let _ = ensure_vault_structure(&target_vault);
+    if !state.is_demo {
+        persist_active_vault_marker(&state.data_dir, &target_vault);
+    }
     let now_ms = Local::now().timestamp_millis();
     if auto_spawn_missed_tasks(&mut snapshot, now_ms) {
         let _ = save_tasks_snapshot(&tasks_path, &snapshot);
     }
-    let google_tasks_config = load_google_tasks_sync_config(&folder).unwrap_or_default();
-    state.vault_dir = folder;
+    let google_tasks_config = load_google_tasks_sync_config(&target_vault).unwrap_or_default();
+    state.vault_dir = target_vault;
+    state.active_profile_key = profile_key;
+    state.vault_generation = state.vault_generation.wrapping_add(1);
     state.snapshot = snapshot;
     state.corrupt_tasks_load_error = None;
     state.google_tasks_config = google_tasks_config;
@@ -113,6 +166,22 @@ pub(crate) fn switch_local_vault_folder(
     state.detail_draft = None;
     state.detail_dirty_since_ms = None;
     state.selected_habit_id = None;
+    state.last_sync_report = None;
+    // Isolate per-account notifications, digest keys, and Pomodoro focus mirror across vault switches.
+    state.notifications.clear();
+    state.fired_due_keys.clear();
+    state.last_daily_digest_date = None;
+    state.prefs.notification_history.clear();
+    state.prefs.fired_due_keys.clear();
+    state.prefs.last_daily_digest_date = None;
+    state
+        .prefs
+        .focus_sessions
+        .clone_from(&state.snapshot.focus_sessions);
+    state
+        .known_disk_prefs
+        .focus_sessions
+        .clone_from(&state.snapshot.focus_sessions);
     state.selected_project_id = active_projects(&state.snapshot)
         .first()
         .map(|p| p.id.clone());
@@ -120,27 +189,255 @@ pub(crate) fn switch_local_vault_folder(
     Ok(())
 }
 
+/// Switches the active local vault folder (Local account only), persists `vault_dir.txt` +
+/// `active_vault_dir.txt` + `active_workspace.json`, and reloads `tasks.json` cleanly.
+///
+/// # Errors
+/// Returns an error message if currently signed into a Cloud profile or if `tasks.json` is corrupt.
+pub(crate) fn switch_local_vault_folder(
+    state: &mut AppState,
+    folder: PathBuf,
+) -> Result<(), String> {
+    if state.active_profile_key != VaultProfileKey::Local {
+        return Err(match state.prefs.locale {
+            LocaleMode::Vi => {
+                "Kho Cloud được cô lập tự động theo tài khoản; hãy chuyển sang tài khoản Local để đổi thư mục."
+                    .to_string()
+            }
+            LocaleMode::En => {
+                "Cloud vaults are automatically isolated per account; switch to Local account to change folders."
+                    .to_string()
+            }
+        });
+    }
+    let folder_str = folder.to_string_lossy().into_owned();
+    activate_vault_dir_for_state(state, folder, VaultProfileKey::Local)?;
+    if !state.is_demo {
+        let _ = std::fs::write(state.data_dir.join("vault_dir.txt"), folder_str.as_bytes());
+    }
+    Ok(())
+}
+
+/// Evaluates whether signing into `target_key` can switch immediately (`Ok(true)`) or must pause
+/// to show the Local Merge-vs-Separate onboarding modal (`Ok(false)`).
+/// Switching from Cloud User A -> Cloud User B NEVER merges User A's vault into User B.
+///
+/// # Errors
+/// Returns an error string if inspecting or loading the target vault fails.
+pub(crate) fn prepare_cloud_account_transition(
+    state: &mut AppState,
+    target_key: VaultProfileKey,
+    account_label: String,
+    provider: CloudSyncProvider,
+) -> Result<bool, String> {
+    if state.active_profile_key == target_key {
+        return Ok(true);
+    }
+    let target_vault = vault_dir_for_profile(&state.data_dir, &target_key);
+    let target_has_data = target_vault.join("task").join("tasks.json").is_file()
+        && inspect_vault_data(&target_vault)
+            .map_err(|e| e.to_string())?
+            .has_meaningful_data();
+
+    if !target_has_data && state.active_profile_key == VaultProfileKey::Local {
+        let local_summary = match inspect_vault_data(&state.vault_dir) {
+            Ok(s) => s,
+            Err(err) => {
+                log::warn!(
+                    "Local tasks.json unreadable during cloud sign-in; skipping merge prompt: {err}"
+                );
+                notoplus_storage::VaultDataSummary::default()
+            }
+        };
+        if local_summary.has_meaningful_data() {
+            if !state.is_demo {
+                let marker = PendingOnboardingMarker {
+                    account_label: account_label.clone(),
+                    provider_wire: match provider {
+                        CloudSyncProvider::GoogleDrive => "google_drive".to_string(),
+                        CloudSyncProvider::PCloud => "pcloud".to_string(),
+                    },
+                    target_key: target_key.clone(),
+                    local_vault_dir: state.vault_dir.clone(),
+                    target_vault_dir: target_vault.clone(),
+                };
+                if let Err(err) = save_pending_onboarding_marker(&state.data_dir, &marker) {
+                    log::warn!("Failed persisting pending onboarding marker: {err}");
+                }
+            }
+            state.settings_open = false;
+            state.account_popover_open = false;
+            state.cloud_onboarding = Some(CloudOnboardingPrompt {
+                account_label,
+                provider,
+                target_key,
+                target_vault_dir: target_vault,
+                local_vault_dir: state.vault_dir.clone(),
+                local_tasks: local_summary.task_count,
+                local_projects: local_summary.project_count,
+                local_habits: local_summary.habit_count,
+                local_focus: local_summary.focus_count,
+            });
+            return Ok(false);
+        }
+    }
+
+    if !state.is_demo {
+        let _ = clear_pending_onboarding_marker(&state.data_dir);
+    }
+    activate_vault_dir_for_state(state, target_vault, target_key)?;
+    Ok(true)
+}
+
+/// Completes the Merge-vs-Separate onboarding modal choice, keeping the onboarding guard active
+/// if merging or activating the target vault fails so auto-sync can never leak Local to Cloud.
+///
+/// # Errors
+/// Returns an error string if merging or activating the target vault fails.
+pub(crate) fn complete_cloud_onboarding(
+    state: &mut AppState,
+    merge_local: bool,
+) -> Result<bool, String> {
+    let Some(prompt) = state.cloud_onboarding.clone() else {
+        return Ok(false);
+    };
+    let now_ms = Local::now().timestamp_millis();
+    if merge_local {
+        merge_local_vault_into_target(&prompt.local_vault_dir, &prompt.target_vault_dir, now_ms)
+            .map_err(|e| e.to_string())?;
+    }
+    activate_vault_dir_for_state(state, prompt.target_vault_dir, prompt.target_key)?;
+    state.cloud_onboarding = None;
+    if !state.is_demo {
+        let _ = clear_pending_onboarding_marker(&state.data_dir);
+    }
+    Ok(true)
+}
+
+/// Switches cleanly back to the remaining active cloud account or Local vault after sign-out,
+/// auto-aligning `cloud_sync_provider` and optionally wiping the signed-out cloud account's cache.
+///
+/// # Errors
+/// Returns an error string if activating the fallback vault or wiping cache fails.
+pub(crate) fn switch_vault_after_sign_out(
+    state: &mut AppState,
+    wiped_cloud_key: Option<&VaultProfileKey>,
+) -> Result<(), String> {
+    state.cloud_onboarding = None;
+    if !state.is_demo {
+        let _ = clear_pending_onboarding_marker(&state.data_dir);
+    }
+    let next_key = resolve_active_profile_key(
+        state.prefs.cloud_sync_provider,
+        state.active_google.as_ref(),
+        state.pcloud_meta.as_ref(),
+    );
+    match &next_key {
+        VaultProfileKey::Google(_) => {
+            state.prefs.cloud_sync_provider = CloudSyncProvider::GoogleDrive;
+        }
+        VaultProfileKey::PCloud(_) => {
+            state.prefs.cloud_sync_provider = CloudSyncProvider::PCloud;
+        }
+        VaultProfileKey::Local => {}
+    }
+    let next_vault = if next_key == VaultProfileKey::Local {
+        resolve_local_vault_dir(&state.data_dir)
+    } else {
+        vault_dir_for_profile(&state.data_dir, &next_key)
+    };
+    if wiped_cloud_key.is_some() {
+        state.tasks_writer.invalidate_pending();
+    }
+    activate_vault_dir_for_state(state, next_vault, next_key)?;
+    if let Some(key) = wiped_cloud_key {
+        let _ = wipe_cloud_profile_vault_cache(&state.data_dir, key).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Reconciles external changes written to `tasks_desktop_prefs.json` (by Smooth or GPUI)
-/// into live D2D state, syncing Pomodoro focus sessions without disrupting an open Settings modal.
+/// into live D2D state without leaking another account's `focus_sessions`, `notifications`,
+/// or silently flipping `cloud_sync_provider` out from under the active isolated vault.
 pub(crate) fn reconcile_external_prefs(state: &mut AppState, disk_prefs: DesktopPrefs) {
-    state.known_disk_prefs = disk_prefs.clone();
+    let prev_disk_ids: std::collections::HashSet<&str> = state
+        .known_disk_prefs
+        .focus_sessions
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    let new_ext_sessions: Vec<_> = disk_prefs
+        .focus_sessions
+        .iter()
+        .filter(|s| !prev_disk_ids.contains(s.id.as_str()))
+        .cloned()
+        .collect();
+    for sess in new_ext_sessions {
+        if !state
+            .snapshot
+            .focus_sessions
+            .iter()
+            .any(|cur| cur.id == sess.id)
+        {
+            state.snapshot.focus_sessions.push(sess);
+        }
+    }
     state
         .snapshot
         .focus_sessions
-        .clone_from(&disk_prefs.focus_sessions);
+        .sort_by_key(|a| std::cmp::Reverse(a.ended_at_ms));
+    state.known_disk_prefs = disk_prefs.clone();
     if state.settings_open {
-        state.prefs.focus_sessions = disk_prefs.focus_sessions;
+        state
+            .prefs
+            .focus_sessions
+            .clone_from(&state.snapshot.focus_sessions);
         return;
     }
+    let active_provider = state.prefs.cloud_sync_provider;
     state.sidebar_collapsed = disk_prefs.task_view_prefs.tasks_sidebar_collapsed;
     state.project_view_mode = if disk_prefs.task_view_prefs.kanban_view {
         ProjectViewMode::Kanban
     } else {
         ProjectViewMode::List
     };
-    state.notifications = disk_prefs.notification_history.clone();
-    state.fired_due_keys = disk_prefs.fired_due_keys.keys().cloned().collect();
     state.prefs = disk_prefs;
+    // Never let external prefs silently switch cloud_sync_provider without a vault transition.
+    state.prefs.cloud_sync_provider = active_provider;
+    state
+        .prefs
+        .focus_sessions
+        .clone_from(&state.snapshot.focus_sessions);
+}
+
+fn restore_pending_onboarding_prompt(
+    data_dir: &std::path::Path,
+    profile_key: &mut VaultProfileKey,
+) -> Option<CloudOnboardingPrompt> {
+    let marker = load_pending_onboarding_marker(data_dir)?;
+    if marker.target_key == *profile_key {
+        let summary = inspect_vault_data(&marker.local_vault_dir).unwrap_or_default();
+        if summary.has_meaningful_data() {
+            *profile_key = VaultProfileKey::Local;
+            return Some(CloudOnboardingPrompt {
+                account_label: marker.account_label,
+                provider: if marker.provider_wire == "google_drive" {
+                    CloudSyncProvider::GoogleDrive
+                } else {
+                    CloudSyncProvider::PCloud
+                },
+                target_key: marker.target_key,
+                target_vault_dir: marker.target_vault_dir,
+                local_vault_dir: marker.local_vault_dir,
+                local_tasks: summary.task_count,
+                local_projects: summary.project_count,
+                local_habits: summary.habit_count,
+                local_focus: summary.focus_count,
+            });
+        }
+    }
+    let _ = clear_pending_onboarding_marker(data_dir);
+    None
 }
 
 /// Boots production `AppState` sharing 100% storage with `NotoTasks` Desktop & `Smooth`,
@@ -149,14 +446,65 @@ pub(crate) fn reconcile_external_prefs(state: &mut AppState, disk_prefs: Desktop
 pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
     let data_dir = resolve_data_dir();
     let prefs_path = data_dir.join("tasks_desktop_prefs.json");
-    let cli_vault = std::env::args().find_map(|a| a.strip_prefix("--vault=").map(PathBuf::from));
-    let vault_dir = cli_vault
-        .or_else(|| load_persisted_vault_dir(&data_dir))
-        .unwrap_or_else(|| data_dir.join("vault"));
-    let _ = ensure_vault_structure(&vault_dir);
-
-    let prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
+    let mut prefs = load_desktop_prefs(&prefs_path).unwrap_or_default();
     let hlc_node_id = resolve_local_hlc_node_id(&prefs_path);
+
+    let creds: Arc<dyn notoplus_platform::CredentialStore> = Arc::new(OsCredentialStore);
+    let auth_manager = Arc::new(AuthSessionManager::with_paths(
+        data_dir.clone(),
+        None,
+        creds,
+    ));
+    let active_google = auth_manager
+        .load_offline_active_session()
+        .ok()
+        .flatten()
+        .filter(|a| a.google_sub != LOCAL_PROFILE_SUB);
+    let client_config = load_client_config(&data_dir, &OsCredentialStore)
+        .ok()
+        .flatten();
+    let pcloud_meta = load_pcloud_account_meta(&data_dir).filter(|_| {
+        load_active_pcloud_bearer(&data_dir, &OsCredentialStore)
+            .ok()
+            .flatten()
+            .is_some()
+    });
+    let pcloud_cid = load_pcloud_client_id(&data_dir).unwrap_or_default();
+
+    let mut profile_key = resolve_active_profile_key(
+        prefs.cloud_sync_provider,
+        active_google.as_ref(),
+        pcloud_meta.as_ref(),
+    );
+    match &profile_key {
+        VaultProfileKey::Google(_) => prefs.cloud_sync_provider = CloudSyncProvider::GoogleDrive,
+        VaultProfileKey::PCloud(_) => prefs.cloud_sync_provider = CloudSyncProvider::PCloud,
+        VaultProfileKey::Local => {}
+    }
+    let restored_onboarding = restore_pending_onboarding_prompt(&data_dir, &mut profile_key);
+
+    let cli_vault = std::env::args().find_map(|a| a.strip_prefix("--vault=").map(PathBuf::from));
+    let has_cli_vault = cli_vault.is_some();
+    let vault_dir = cli_vault.unwrap_or_else(|| {
+        if let Some(ref onb) = restored_onboarding {
+            onb.local_vault_dir.clone()
+        } else if profile_key == VaultProfileKey::Local {
+            resolve_local_vault_dir(&data_dir)
+        } else {
+            vault_dir_for_profile(&data_dir, &profile_key)
+        }
+    });
+    if !has_cli_vault {
+        let legacy_vault = data_dir.join("vault");
+        if let Err(err) =
+            claim_legacy_vault_if_unowned(&legacy_vault, &vault_dir, &profile_key.owner_tag())
+        {
+            log::warn!("Legacy vault migration skipped: {err}");
+        }
+    }
+    let _ = ensure_vault_structure(&vault_dir);
+    persist_active_vault_marker(&data_dir, &vault_dir);
+
     let tasks_path = vault_dir.join("task").join("tasks.json");
     let now_ms = Local::now().timestamp_millis();
     let (snapshot, corrupt_err) = match load_tasks_snapshot(&tasks_path) {
@@ -171,24 +519,8 @@ pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
             (TasksFileSnapshot::default(), Some(err.to_string()))
         }
     };
-
-    let creds: Arc<dyn notoplus_platform::CredentialStore> = Arc::new(OsCredentialStore);
-    let auth_manager = Arc::new(AuthSessionManager::with_paths(
-        data_dir.clone(),
-        None,
-        creds,
-    ));
-    let active_google = auth_manager
-        .active_account()
-        .ok()
-        .flatten()
-        .filter(|a| a.google_sub != LOCAL_PROFILE_SUB);
-    let client_config = load_client_config(&data_dir, &OsCredentialStore)
-        .ok()
-        .flatten();
-    let pcloud_meta = load_pcloud_account_meta(&data_dir);
-    let pcloud_cid = load_pcloud_client_id(&data_dir).unwrap_or_default();
     let google_tasks_config = load_google_tasks_sync_config(&vault_dir).unwrap_or_default();
+    prefs.focus_sessions.clone_from(&snapshot.focus_sessions);
 
     let mut state = AppState::new_production_base(
         data_dir,
@@ -199,6 +531,8 @@ pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
         prefs,
         system_prefers_dark(),
     );
+    state.active_profile_key = profile_key;
+    state.cloud_onboarding = restored_onboarding;
     state.corrupt_tasks_load_error = corrupt_err;
     if let Some(err) = state.corrupt_tasks_load_error.clone() {
         state.push_toast(format!("Read-only: {err}"), true);
@@ -220,7 +554,7 @@ pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
 /// suppressing self-write watcher reloads, and marking `dirty_tracker` for auto-sync).
 /// Refuses to overwrite if `corrupt_tasks_load_error` is active.
 pub(crate) fn persist_snapshot_bg(state: &AppState, watcher: Option<Arc<WorkspaceWatcher>>) {
-    if state.is_demo {
+    if state.is_demo || state.cloud_onboarding.is_some() {
         return;
     }
     if state.corrupt_tasks_load_error.is_some() {
@@ -254,7 +588,7 @@ pub(crate) fn flush_snapshot_blocking(state: &AppState, watcher: Option<&Workspa
 }
 
 pub(crate) fn persist_prefs_hlc(state: &mut AppState) {
-    if state.is_demo {
+    if state.is_demo || state.cloud_onboarding.is_some() || state.settings_open {
         return;
     }
     let now_ms = Local::now().timestamp_millis();
@@ -292,15 +626,17 @@ pub(crate) fn start_workspace_watcher(
     let tasks_path = state.vault_dir.join("task").join("tasks.json");
     let tasks_path_watch = tasks_path.clone();
     let prefs_path = state.prefs_path.clone();
+    let watch_gen = state.vault_generation;
     let q_tasks = Arc::clone(&queue);
     let h_tasks = handle.clone();
     let watcher = WorkspaceWatcher::start(&state.vault_dir, &tasks_path_watch, move |sig| {
         if matches!(sig, WatchSignal::TasksChanged)
             && let Ok(snap) = load_tasks_snapshot(&tasks_path)
         {
-            q_tasks
-                .lock()
-                .push(WorkerEvent::ExternalTasksReloaded(Box::new(snap)));
+            q_tasks.lock().push(WorkerEvent::ExternalTasksReloaded {
+                generation: watch_gen,
+                snapshot: Box::new(snap),
+            });
             h_tasks.wake();
         }
     })
@@ -345,12 +681,32 @@ pub(crate) fn spawn_cloud_sync(
     force_full_gtasks: bool,
     is_auto: bool,
 ) {
-    if state.is_demo || state.syncing || state.corrupt_tasks_load_error.is_some() {
+    if state.is_demo
+        || state.syncing
+        || state.corrupt_tasks_load_error.is_some()
+        || state.cloud_onboarding.is_some()
+    {
+        return;
+    }
+    let expected_key = resolve_active_profile_key(
+        state.prefs.cloud_sync_provider,
+        state.active_google.as_ref(),
+        state.pcloud_meta.as_ref(),
+    );
+    if expected_key == VaultProfileKey::Local || state.active_profile_key != expected_key {
+        log::warn!(
+            "Blocked cloud sync because active vault ({:?}) does not match expected profile ({:?})",
+            state.active_profile_key,
+            expected_key
+        );
         return;
     }
     flush_snapshot_blocking(state, watcher);
     state.syncing = true;
+    let generation = state.vault_generation;
+    let start_rev = state.dirty_tracker.current_revision();
     let provider = state.prefs.cloud_sync_provider;
+    let data_dir = state.data_dir.clone();
     let vault_dir = state.vault_dir.clone();
     let google_cfg = state.client_config.clone();
     let has_google = state.active_google.is_some();
@@ -364,6 +720,7 @@ pub(crate) fn spawn_cloud_sync(
     let _ = spawn_thread("d2d-cloud-sync", move || {
         let outcome = run_sync_job(
             provider,
+            &data_dir,
             &vault_dir,
             &manager,
             google_cfg.as_ref(),
@@ -376,6 +733,8 @@ pub(crate) fn spawn_cloud_sync(
             force_full_gtasks,
         );
         queue.lock().push(WorkerEvent::SyncFinished {
+            generation,
+            start_rev,
             result: outcome,
             is_auto,
         });
@@ -395,6 +754,7 @@ pub(crate) fn poll_auto_sync_tick(
         || !state.prefs.auto_sync_enabled
         || !state.sync_provider_connected()
         || state.corrupt_tasks_load_error.is_some()
+        || state.cloud_onboarding.is_some()
     {
         return;
     }
@@ -468,10 +828,13 @@ pub(crate) fn handle_window_focus_sync(
     handle: &WindowHandle,
     watcher: Option<&WorkspaceWatcher>,
 ) {
-    if state.is_demo {
+    if state.is_demo || state.cloud_onboarding.is_some() || state.settings_open {
         return;
     }
-    state.pcloud_meta = load_pcloud_account_meta(&state.data_dir);
+    let disk_pcloud = load_pcloud_account_meta(&state.data_dir);
+    if disk_pcloud.as_ref().map(|m| m.uid) == state.pcloud_meta.as_ref().map(|m| m.uid) {
+        state.pcloud_meta = disk_pcloud;
+    }
     let now_ms = Local::now().timestamp_millis();
     if state.prefs.auto_sync_enabled
         && state.sync_provider_connected()
@@ -497,6 +860,7 @@ pub(crate) fn handle_window_focus_sync(
 )]
 fn run_sync_job(
     provider: CloudSyncProvider,
+    data_dir: &std::path::Path,
     vault_dir: &std::path::Path,
     manager: &Arc<AuthSessionManager>,
     google_cfg: Option<&GoogleOAuthClientConfig>,
@@ -536,7 +900,7 @@ fn run_sync_job(
         }
         CloudSyncProvider::PCloud => {
             let pcloud = if let Some(meta) = pcloud_meta {
-                let bearer = load_pcloud_bearer(&OsCredentialStore)
+                let bearer = load_active_pcloud_bearer(data_dir, &OsCredentialStore)
                     .map_err(|e| e.to_string())?
                     .ok_or_else(|| SyncError::Unauthorized.to_string())?;
                 Some(PCloudClient::new(&meta.api_hostname, bearer).map_err(|e| e.to_string())?)
@@ -598,7 +962,6 @@ pub(crate) fn spawn_google_sign_in(
     let cancel = Arc::new(AtomicBool::new(false));
     state.oauth_cancel_flag = Some(Arc::clone(&cancel));
     let manager = Arc::clone(auth_manager);
-    let vault = state.vault_dir.clone();
     let theme = state.prefs.theme_mode;
     let locale = state.prefs.locale;
     let _ = spawn_thread("d2d-google-oauth", move || {
@@ -606,12 +969,7 @@ pub(crate) fn spawn_google_sign_in(
             let rt = shared_tokio_runtime()?;
             let acct = rt
                 .block_on(run_google_pkce_sign_in_async(
-                    &manager,
-                    &cfg,
-                    Some(&vault),
-                    locale,
-                    theme,
-                    cancel,
+                    &manager, &cfg, None, locale, theme, cancel,
                 ))
                 .map_err(|e| e.to_string())?;
             Ok(acct)
@@ -710,6 +1068,7 @@ pub(crate) fn spawn_refresh_google_lists(
     }
     let manager = Arc::clone(auth_manager);
     let vault = state.vault_dir.clone();
+    let generation = state.vault_generation;
     let projects = active_projects(&state.snapshot);
     let _ = spawn_thread("d2d-gtasks-lists", move || {
         let res = (|| -> Result<notoplus_sync::GoogleTasksSyncConfig, String> {
@@ -729,7 +1088,10 @@ pub(crate) fn spawn_refresh_google_lists(
             save_google_tasks_sync_config(&vault, &gcfg).map_err(|e| e.to_string())?;
             Ok(gcfg)
         })();
-        queue.lock().push(WorkerEvent::GoogleListsRefreshed(res));
+        queue.lock().push(WorkerEvent::GoogleListsRefreshed {
+            generation,
+            result: res,
+        });
         handle.wake();
     });
 }

@@ -1,3 +1,4 @@
+pub(crate) mod account_popover;
 pub(crate) mod calendar;
 pub(crate) mod detail_drawer;
 pub(crate) mod habits;

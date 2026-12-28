@@ -55,9 +55,12 @@ struct MockGoogleServerState {
     refresh_count: usize,
     next_pushed_id: usize,
     drive_data_json: Option<String>,
+    drive_data_version: u64,
     drive_manifest_json: Option<String>,
     concurrent_write_target: std::path::PathBuf,
     concurrent_edit_injected: bool,
+    drive_find_calls: usize,
+    concurrent_remote_drive_inject: Option<(usize, String)>,
 }
 
 fn spawn_mock_google_server(
@@ -72,9 +75,12 @@ fn spawn_mock_google_server(
         refresh_count: 0,
         next_pushed_id: 0,
         drive_data_json: None,
+        drive_data_version: 1,
         drive_manifest_json: None,
         concurrent_write_target,
         concurrent_edit_injected: false,
+        drive_find_calls: 0,
+        concurrent_remote_drive_inject: None,
     }));
     let cloned = Arc::clone(&state);
 
@@ -265,10 +271,26 @@ fn handle_drive_get(
         return ("200 OK", cached_data.unwrap_or_else(|| "{}".to_string()));
     }
     if path_and_q.contains(DRIVE_DATA_FILE_NAME) && has_data {
+        let ver = {
+            let mut g = state.lock();
+            g.drive_find_calls += 1;
+            if let Some((trigger_n, next_json)) = g.concurrent_remote_drive_inject.clone()
+                && g.drive_find_calls == trigger_n
+            {
+                g.concurrent_remote_drive_inject = None;
+                g.drive_data_json = Some(next_json);
+                g.drive_data_version += 1;
+            }
+            g.drive_data_version
+        };
         return (
             "200 OK",
             serde_json::json!({
-                "files": [{ "id": "drive-data-id", "name": DRIVE_DATA_FILE_NAME }]
+                "files": [{
+                    "id": "drive-data-id",
+                    "name": DRIVE_DATA_FILE_NAME,
+                    "version": ver.to_string()
+                }]
             })
             .to_string(),
         );
@@ -625,4 +647,137 @@ fn http_retry_respects_and_caps_retry_after_header() {
         crate::http_retry::parse_retry_after_ms(&headers, 400),
         crate::http_retry::MAX_RETRY_AFTER_MS
     );
+}
+
+#[tokio::test]
+async fn drive_sync_creates_rotating_backup_and_recovers_from_mid_sync_revision_conflict()
+-> TestResult {
+    let tmp = tempdir()?;
+    let data_dir = tmp.path().join("NotoTasks");
+    let vault_dir = data_dir.join("vaults/google_test");
+    let widget_root = tmp.path().join("WidgetData");
+    let tasks_path = vault_dir.join("task/tasks.json");
+
+    let (origin, server_state) = spawn_mock_google_server(tmp.path().join("unused_concurrent"))?;
+    let creds = Arc::new(MemoryCredStore::default());
+    let auth = Arc::new(AuthSessionManager::with_paths(
+        data_dir,
+        Some(widget_root.clone()),
+        Arc::clone(&creds) as Arc<dyn CredentialStore>,
+    ));
+    auth.complete_login(
+        &GoogleUserInfo {
+            sub: "sub-cas".to_string(),
+            email: "cas@example.com".to_string(),
+            name: "CAS Tester".to_string(),
+            picture_url: None,
+        },
+        &StoredOAuthTokens {
+            access_token: "fresh-token-2".to_string(),
+            refresh_token: Some("ref-1".to_string()),
+            expires_at_ms: Utc::now().timestamp_millis() + 3_600_000,
+        },
+        Some(&vault_dir),
+        ThemeMode::Dark,
+        LocaleMode::Vi,
+    )?;
+
+    // Seed initial remote Drive v1 (t-init) and local offline task (t-local).
+    let remote_v1 = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 1000,
+        tasks: vec![TaskRecord {
+            id: "t-init".to_string(),
+            title: "Initial Drive task".to_string(),
+            created_at: 1000,
+            updated_at: 1000,
+            ..TaskRecord::default()
+        }],
+        ..TasksFileSnapshot::default()
+    };
+    let remote_v2_device_b = TasksFileSnapshot {
+        schema_version: 2,
+        updated_at: 2500,
+        tasks: vec![
+            remote_v1.tasks[0].clone(),
+            TaskRecord {
+                id: "t-device-b".to_string(),
+                title: "Pushed concurrently by Device B".to_string(),
+                created_at: 2500,
+                updated_at: 2500,
+                ..TaskRecord::default()
+            },
+        ],
+        ..TasksFileSnapshot::default()
+    };
+    {
+        let mut g = server_state.lock();
+        g.drive_data_json = Some(serde_json::to_string(&remote_v1)?);
+        g.concurrent_remote_drive_inject = Some((2, serde_json::to_string(&remote_v2_device_b)?));
+    }
+
+    save_tasks_snapshot(
+        &tasks_path,
+        &TasksFileSnapshot {
+            schema_version: 2,
+            updated_at: 2000,
+            tasks: vec![TaskRecord {
+                id: "t-local".to_string(),
+                title: "Local offline task".to_string(),
+                created_at: 2000,
+                updated_at: 2000,
+                ..TaskRecord::default()
+            }],
+            ..TasksFileSnapshot::default()
+        },
+    )?;
+
+    let dirty = DirtyTracker::new();
+    let flight = SyncSingleFlight::new();
+    let endpoints = ManualSyncEndpoints::from_mock_origin(&origin);
+    let cfg = GoogleOAuthClientConfig {
+        client_id: "cid-cas".to_string(),
+        client_secret: None,
+    };
+    let _rep = run_manual_sync_async(ManualSyncParams {
+        vault_dir: &vault_dir,
+        auth_manager: Arc::clone(&auth),
+        client_cfg: &cfg,
+        endpoints: &endpoints,
+        dirty_tracker: &dirty,
+        single_flight: &flight,
+        widget_root_override: Some(&widget_root),
+        theme: ThemeMode::Dark,
+        locale: LocaleMode::Vi,
+        now_ms: Some(3000),
+        force_full_google_tasks_sync: false,
+    })
+    .await?;
+
+    let final_local = load_tasks_snapshot(&tasks_path)?;
+    assert_eq!(final_local.tasks.len(), 3);
+    assert!(final_local.tasks.iter().any(|t| t.id == "t-init"));
+    assert!(final_local.tasks.iter().any(|t| t.id == "t-local"));
+    assert!(final_local.tasks.iter().any(|t| t.id == "t-device-b"));
+
+    // Assert the UPLOADED remote Drive snapshot also carries all 3 tasks (no theater!).
+    let remote_raw = server_state
+        .lock()
+        .drive_data_json
+        .clone()
+        .ok_or("Expected uploaded Drive JSON")?;
+    let remote_snap: TasksFileSnapshot = serde_json::from_str(&remote_raw)?;
+    assert_eq!(remote_snap.tasks.len(), 3);
+    assert!(remote_snap.tasks.iter().any(|t| t.id == "t-device-b"));
+
+    let backup_count = std::fs::read_dir(vault_dir.join(".localnote/backups"))?
+        .flatten()
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with("tasks_"))
+        })
+        .count();
+    assert!(backup_count >= 1, "Pre-sync Drive backup must exist");
+    Ok(())
 }

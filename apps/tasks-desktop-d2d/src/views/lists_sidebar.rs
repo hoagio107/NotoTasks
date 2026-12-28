@@ -148,7 +148,6 @@ pub(crate) fn render_fern_lists_sidebar(
     viewport_w: f32,
 ) {
     let p = ui.palette;
-    let strings = desktop_strings_for(state.prefs.locale);
     let counts = compute_counts(state);
     let is_tablet = viewport_w <= 1024.0;
     let is_open = !state.settings_open;
@@ -164,9 +163,6 @@ pub(crate) fn render_fern_lists_sidebar(
     let mut area = rect;
     let top_drag = area.cut_top(10.0);
     ui.add_caption(top_drag);
-
-    // Pinned bottom "Open Widget" footer
-    render_lists_footer(ui, area.cut_bottom(42.0), strings.action_open_widget);
 
     // Compute scrollable content height
     let tags = collect_tag_summaries(&state.snapshot, "", TagSortOrder::NameAsc);
@@ -198,31 +194,6 @@ pub(crate) fn render_fern_lists_sidebar(
     );
     let _ = render_lists_tags_and_archive(ui, state, &counts, &tags, is_open, scroll_vp, y);
     ui.pop_clip();
-}
-
-fn render_lists_footer(ui: &mut Ui<'_, Action>, footer: Rect, label: &str) {
-    let p = ui.palette;
-    ui.out.draw.line(
-        Point::new(footer.x, footer.y),
-        Point::new(footer.right(), footer.y),
-        1.0,
-        p.hairline,
-    );
-    let w_btn = footer.inset(8.0, 6.0);
-    let w_id = widget_id("lists-open-widget");
-    if ui.is_hovered(w_id) {
-        ui.out.draw.fill_rect(w_btn, 6.0, p.glow);
-    }
-    let mut w_row = w_btn.inset(10.0, 0.0);
-    let w_ico = w_row.cut_left(18.0);
-    ui.out.draw.icon(w_ico, icons::EXTERNAL_LINK, 13.0, p.muted);
-    let _ = w_row.cut_left(6.0);
-    ui.out.draw.text(
-        w_row,
-        label,
-        TextStyle::new(12.0, FontWeight::Regular, p.muted),
-    );
-    ui.click_spot(w_id, w_btn, Action::OpenWidgetApp, CursorKind::Hand, None);
 }
 
 fn render_lists_top_and_core(

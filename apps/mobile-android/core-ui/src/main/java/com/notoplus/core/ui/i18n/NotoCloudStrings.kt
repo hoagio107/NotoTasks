@@ -16,6 +16,17 @@ interface NotoCloudStrings {
     val gdriveClientNotConfigured: String
     val gtasksBridgeDesc: String
     val gtasksSignInRequiredHint: String
+    val vaultOnboardingTitle: String
+    val vaultOnboardingBody: String
+    val vaultOnboardingMergeBtn: String
+    val vaultOnboardingSeparateBtn: String
+    val vaultWipeCacheToggle: String
+    val vaultWipeCacheDesc: String
+    val vaultWipedToast: String
+    val vaultUnitTasks: String
+    val vaultUnitProjects: String
+    val vaultUnitHabits: String
+    val vaultUnitFocus: String
 }
 
 @Immutable
@@ -32,6 +43,17 @@ private data class NotoCloudStringsData(
     override val gdriveClientNotConfigured: String,
     override val gtasksBridgeDesc: String,
     override val gtasksSignInRequiredHint: String,
+    override val vaultOnboardingTitle: String,
+    override val vaultOnboardingBody: String,
+    override val vaultOnboardingMergeBtn: String,
+    override val vaultOnboardingSeparateBtn: String,
+    override val vaultWipeCacheToggle: String,
+    override val vaultWipeCacheDesc: String,
+    override val vaultWipedToast: String,
+    override val vaultUnitTasks: String,
+    override val vaultUnitProjects: String,
+    override val vaultUnitHabits: String,
+    override val vaultUnitFocus: String,
 ) : NotoCloudStrings
 
 internal fun buildViCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
@@ -47,6 +69,17 @@ internal fun buildViCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
     gdriveClientNotConfigured = "Bản dựng này chưa gắn sẵn Google OAuth Client ID",
     gtasksBridgeDesc = "Cầu nối API độc lập đồng bộ 2 chiều với Google Tasks / Lịch trên tài khoản của bạn",
     gtasksSignInRequiredHint = "Đăng nhập tài khoản Google để bật đồng bộ Google Tasks",
+    vaultOnboardingTitle = "Dữ liệu Local trên máy này",
+    vaultOnboardingBody = "Kho Local hiện có dữ liệu chưa đồng bộ. Chọn gộp bản sao vào kho riêng của tài khoản đám mây này hoặc giữ tách biệt hoàn toàn.",
+    vaultOnboardingMergeBtn = "Gộp dữ liệu Local vào Cloud",
+    vaultOnboardingSeparateBtn = "Giữ tách biệt (chỉ tải từ Cloud)",
+    vaultWipeCacheToggle = "Xoá bản đệm cục bộ trên máy này",
+    vaultWipeCacheDesc = "Khuyên bật nếu dùng chung thiết bị; dữ liệu trên Cloud và kho Local không bị ảnh hưởng",
+    vaultWipedToast = "Đã đăng xuất & xoá bản đệm cục bộ",
+    vaultUnitTasks = "công việc",
+    vaultUnitProjects = "dự án",
+    vaultUnitHabits = "thói quen",
+    vaultUnitFocus = "phiên tập trung",
 )
 
 internal fun buildEnCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
@@ -62,4 +95,15 @@ internal fun buildEnCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
     gdriveClientNotConfigured = "Google OAuth Client ID is not bundled in this build",
     gtasksBridgeDesc = "Independent 2-way API bridge with Google Tasks / Calendar on your own account",
     gtasksSignInRequiredHint = "Sign in with your Google account to enable Google Tasks sync",
+    vaultOnboardingTitle = "Local data on this device",
+    vaultOnboardingBody = "Your Local vault has unsynced items. Choose whether to copy them into this cloud account's isolated vault or keep them completely separate.",
+    vaultOnboardingMergeBtn = "Merge Local into Cloud",
+    vaultOnboardingSeparateBtn = "Keep Separate (Cloud only)",
+    vaultWipeCacheToggle = "Wipe local cache on this device",
+    vaultWipeCacheDesc = "Recommended on shared devices; your Cloud backup and Local vault stay untouched",
+    vaultWipedToast = "Signed out & wiped local cache",
+    vaultUnitTasks = "tasks",
+    vaultUnitProjects = "projects",
+    vaultUnitHabits = "habits",
+    vaultUnitFocus = "focus sessions",
 )

@@ -110,6 +110,23 @@ pub struct DriveFileMeta {
     pub id: String,
     pub name: Option<String>,
     pub modified_time_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5_checksum: Option<String>,
+}
+
+impl DriveFileMeta {
+    /// Comparable optimistic-concurrency signature for detecting concurrent remote edits.
+    #[must_use]
+    pub fn revision_signature(&self) -> (String, Option<String>, Option<String>, Option<i64>) {
+        (
+            self.id.clone(),
+            self.version.clone(),
+            self.md5_checksum.clone(),
+            self.modified_time_ms,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -148,6 +165,9 @@ struct DriveFileItem {
     name: Option<String>,
     #[serde(rename = "modifiedTime")]
     modified_time: Option<String>,
+    version: Option<String>,
+    #[serde(rename = "md5Checksum")]
+    md5_checksum: Option<String>,
 }
 
 fn escape_drive_query_literal(value: &str) -> String {
@@ -247,11 +267,11 @@ impl DriveClient {
         .await
     }
 
-    /// Finds the latest non-trashed Drive file matching `file_name` within `drive.file` scope.
+    /// Finds all non-trashed Drive files matching `file_name` (newest first, up to 5).
     ///
     /// # Errors
     /// Returns `SyncError` on network, auth, or malformed Drive list JSON failures.
-    pub async fn find_file(&self, file_name: &str) -> SyncResult<Option<DriveFileMeta>> {
+    pub async fn find_all_files(&self, file_name: &str) -> SyncResult<Vec<DriveFileMeta>> {
         let safe = escape_drive_query_literal(file_name);
         let q = format!("name='{safe}' and trashed=false");
         let mut url = Url::parse(&format!("{}/files", self.endpoints.api_base))?;
@@ -260,29 +280,85 @@ impl DriveClient {
             .append_pair("spaces", "drive")
             .append_pair("orderBy", "modifiedTime desc")
             .append_pair("pageSize", "5")
-            .append_pair("fields", "files(id,name,modifiedTime)");
+            .append_pair("fields", "files(id,name,modifiedTime,version,md5Checksum)");
 
         let res = self
             .send_authed(Method::GET, url.as_str(), None, None)
             .await?;
         let data: DriveFilesResponse = res.json().await?;
-        let Some(first) = data.files.into_iter().next() else {
-            return Ok(None);
-        };
-        let Some(id) = first.id.filter(|s| !s.trim().is_empty()) else {
-            return Ok(None);
-        };
-        let modified_time_ms = first
-            .modified_time
-            .as_deref()
-            .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
-            .map(|dt| dt.timestamp_millis());
+        let mut out = Vec::with_capacity(data.files.len());
+        for item in data.files {
+            let Some(id) = item.id.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let modified_time_ms = item
+                .modified_time
+                .as_deref()
+                .and_then(|iso| chrono::DateTime::parse_from_rfc3339(iso).ok())
+                .map(|dt| dt.timestamp_millis());
+            out.push(DriveFileMeta {
+                id,
+                name: item.name,
+                modified_time_ms,
+                version: item.version,
+                md5_checksum: item.md5_checksum,
+            });
+        }
+        Ok(out)
+    }
 
-        Ok(Some(DriveFileMeta {
-            id,
-            name: first.name,
-            modified_time_ms,
-        }))
+    /// Finds the latest non-trashed Drive file matching `file_name` within `drive.file` scope.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on network, auth, or malformed Drive list JSON failures.
+    pub async fn find_file(&self, file_name: &str) -> SyncResult<Option<DriveFileMeta>> {
+        Ok(self.find_all_files(file_name).await?.into_iter().next())
+    }
+
+    async fn download_tasks_snapshot_by_id(&self, file_id: &str) -> SyncResult<TasksFileSnapshot> {
+        let mut url = append_path_segments(&self.endpoints.api_base, &["files", file_id])?;
+        url.query_pairs_mut().append_pair("alt", "media");
+        let res = self
+            .send_authed(Method::GET, url.as_str(), None, None)
+            .await?;
+        let raw = res.text().await?;
+        serde_json::from_str(&raw).map_err(|source| SyncError::Json {
+            context: "drive nototasks_data.json",
+            source,
+        })
+    }
+
+    /// Pulls and parses `nototasks_data.json` (merging any duplicate copies created by first-push
+    /// races, or falling back to legacy `notoplus_data.json`) alongside its primary revision meta.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on HTTP, auth, or malformed JSON payload failures.
+    pub async fn pull_tasks_snapshot_with_revision(
+        &self,
+    ) -> SyncResult<(Option<TasksFileSnapshot>, Option<DriveFileMeta>, bool)> {
+        let primary_files = self.find_all_files(DRIVE_DATA_FILE_NAME).await?;
+        let (metas, migrated_from_legacy) = if primary_files.is_empty() {
+            let legacy_files = self.find_all_files(LEGACY_DATA_FILE_NAME).await?;
+            if legacy_files.is_empty() {
+                return Ok((None, None, false));
+            }
+            (legacy_files, true)
+        } else {
+            (primary_files, false)
+        };
+        let primary = metas[0].clone();
+        let mut merged = self.download_tasks_snapshot_by_id(&primary.id).await?;
+        if metas.len() > 1 {
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            for dup in metas.iter().skip(1) {
+                if let Ok(other) = self.download_tasks_snapshot_by_id(&dup.id).await {
+                    merged =
+                        crate::reconciler::reconcile_tasks_sync_data(&merged, Some(&other), now_ms)
+                            .merged;
+                }
+            }
+        }
+        Ok((Some(merged), Some(primary), migrated_from_legacy))
     }
 
     /// Pulls and parses `nototasks_data.json` from Google Drive, falling back to legacy
@@ -294,26 +370,9 @@ impl DriveClient {
     pub async fn pull_tasks_snapshot_with_origin(
         &self,
     ) -> SyncResult<(Option<TasksFileSnapshot>, bool)> {
-        let (meta, migrated_from_legacy) =
-            if let Some(found) = self.find_file(DRIVE_DATA_FILE_NAME).await? {
-                (found, false)
-            } else if let Some(legacy) = self.find_file(LEGACY_DATA_FILE_NAME).await? {
-                (legacy, true)
-            } else {
-                return Ok((None, false));
-            };
-        let mut url = append_path_segments(&self.endpoints.api_base, &["files", &meta.id])?;
-        url.query_pairs_mut().append_pair("alt", "media");
-        let res = self
-            .send_authed(Method::GET, url.as_str(), None, None)
-            .await?;
-        let raw = res.text().await?;
-        let snap: TasksFileSnapshot =
-            serde_json::from_str(&raw).map_err(|source| SyncError::Json {
-                context: "drive nototasks_data.json",
-                source,
-            })?;
-        Ok((Some(snap), migrated_from_legacy))
+        self.pull_tasks_snapshot_with_revision()
+            .await
+            .map(|(snap, _, migrated)| (snap, migrated))
     }
 
     /// Pulls and parses `nototasks_data.json` from Google Drive (falling back to legacy
@@ -332,12 +391,31 @@ impl DriveClient {
     /// # Errors
     /// Returns `SyncError` on serialization, auth, or Drive upload errors.
     pub async fn push_tasks_snapshot(&self, snapshot: &TasksFileSnapshot) -> SyncResult<()> {
+        self.push_tasks_snapshot_with_id(None, snapshot).await
+    }
+
+    /// Uploads `nototasks_data.json` reusing a previously resolved Drive file ID when available.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on serialization, auth, or Drive upload errors.
+    pub async fn push_tasks_snapshot_with_id(
+        &self,
+        existing_id: Option<&str>,
+        snapshot: &TasksFileSnapshot,
+    ) -> SyncResult<()> {
         let json_body = serde_json::to_string(snapshot).map_err(|source| SyncError::Json {
             context: "serialize nototasks_data.json",
             source,
         })?;
-        self.upsert_json_file(DRIVE_DATA_FILE_NAME, &json_body)
-            .await
+        let _ = self
+            .upsert_text_file(
+                existing_id,
+                DRIVE_DATA_FILE_NAME,
+                "application/json",
+                &json_body,
+            )
+            .await?;
+        Ok(())
     }
 
     /// Pushes the independent `notoplus_vault_manifest.json` file without altering `nototasks_data.json`.

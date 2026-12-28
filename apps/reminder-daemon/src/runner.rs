@@ -30,13 +30,7 @@ pub(crate) struct DaemonTickOutcome {
 
 #[must_use]
 pub(crate) fn resolve_vault_dir(app_root: &Path) -> PathBuf {
-    if let Ok(raw) = std::fs::read_to_string(app_root.join("vault_dir.txt")) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    app_root.join("vault")
+    notoplus_storage::resolve_nototasks_fallback_vault_dir(app_root)
 }
 
 #[must_use]
@@ -373,13 +367,29 @@ mod tests {
     }
 
     #[test]
-    fn resolve_vault_dir_prefers_vault_dir_txt_override() {
+    fn resolve_vault_dir_prefers_active_marker_then_vault_dir_then_local_profile() {
         let tmp = tempfile::tempdir();
         assert!(tmp.is_ok());
         let Ok(dir) = tmp else { return };
-        assert_eq!(resolve_vault_dir(dir.path()), dir.path().join("vault"));
 
+        // Fresh directory defaults to isolated vaults/local.
+        let local_prof = dir.path().join("vaults").join("local");
+        assert_eq!(resolve_vault_dir(dir.path()), local_prof);
+
+        // Unclaimed legacy vault/task/tasks.json is honored when vaults/local doesn't exist yet.
+        let legacy = dir.path().join("vault");
+        assert!(std::fs::create_dir_all(legacy.join("task")).is_ok());
+        assert!(std::fs::write(legacy.join("task").join("tasks.json"), b"{}").is_ok());
+        assert_eq!(resolve_vault_dir(dir.path()), legacy);
+
+        // Once isolated vaults/local exists, prefer it over legacy vault.
+        assert!(std::fs::create_dir_all(local_prof.join("task")).is_ok());
+        assert!(std::fs::write(local_prof.join("task").join("tasks.json"), b"{}").is_ok());
+        assert_eq!(resolve_vault_dir(dir.path()), local_prof);
+
+        // Existing custom folder in vault_dir.txt takes precedence.
         let custom = dir.path().join("custom_vault");
+        assert!(std::fs::create_dir_all(&custom).is_ok());
         assert!(
             std::fs::write(
                 dir.path().join("vault_dir.txt"),
@@ -387,6 +397,22 @@ mod tests {
             )
             .is_ok()
         );
+        assert_eq!(resolve_vault_dir(dir.path()), custom);
+
+        // Existing active account marker takes highest priority.
+        let active_cloud = dir.path().join("vaults").join("pcloud_9001");
+        assert!(std::fs::create_dir_all(&active_cloud).is_ok());
+        assert!(
+            std::fs::write(
+                dir.path().join("active_vault_dir.txt"),
+                active_cloud.to_string_lossy().as_bytes()
+            )
+            .is_ok()
+        );
+        assert_eq!(resolve_vault_dir(dir.path()), active_cloud);
+
+        // If active_vault_dir.txt points to a wiped/deleted directory, safely fall back instead of stalling.
+        assert!(std::fs::remove_dir_all(&active_cloud).is_ok());
         assert_eq!(resolve_vault_dir(dir.path()), custom);
     }
 }

@@ -1550,7 +1550,7 @@ pub(crate) fn render_settings_overlay(ui: &mut Ui<'_, Action>, state: &AppState)
     let est_h = match state.settings_category {
         SettingsCategory::General => 590.0,
         SettingsCategory::Appearance => 540.0,
-        SettingsCategory::Sync => 700.0,
+        SettingsCategory::Sync => 860.0,
         SettingsCategory::Notifications => 580.0,
     };
     let sy = ui.register_scroll(

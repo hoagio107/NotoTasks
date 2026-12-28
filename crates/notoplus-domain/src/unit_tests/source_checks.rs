@@ -365,8 +365,7 @@ fn android_kotlin_enforces_layer_and_theme_isolation() {
     }
 }
 
-fn extract_string_table_keys(path: &Path) -> Vec<String> {
-    let content = std::fs::read_to_string(path).unwrap_or_default();
+fn extract_keys_from_str(content: &str, label: &str) -> Vec<String> {
     let mut keys = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
@@ -379,14 +378,18 @@ fn extract_string_table_keys(path: &Path) -> Vec<String> {
             {
                 assert!(
                     rhs.trim() != "\"\",",
-                    "Empty i18n string for key `{key}` in {}",
-                    path.display()
+                    "Empty i18n string for key `{key}` in {label}"
                 );
                 keys.push(key.to_string());
             }
         }
     }
     keys
+}
+
+fn extract_string_table_keys(path: &Path) -> Vec<String> {
+    let content = std::fs::read_to_string(path).unwrap_or_default();
+    extract_keys_from_str(&content, &path.display().to_string())
 }
 
 #[test]
@@ -408,6 +411,41 @@ fn android_strings_have_vi_en_parity() {
         vi_keys, en_keys,
         "NotoStringsVi.kt and NotoStringsEn.kt must define identical keys in identical order"
     );
+
+    for file_name in [
+        "NotoCloudStrings.kt",
+        "NotoHabitStrings.kt",
+        "NotoParityStrings.kt",
+        "NotoPomodoroStrings.kt",
+        "NotoAdvancedStrings.kt",
+    ] {
+        let path = base.join(file_name);
+        assert!(path.is_file(), "Expected delegated i18n file {file_name}");
+        let content = std::fs::read_to_string(&path).unwrap_or_default();
+        let vi_pos = content.find("internal fun buildVi");
+        let en_pos = content.find("internal fun buildEn");
+        assert!(
+            vi_pos.is_some() && en_pos.is_some(),
+            "{file_name} must define both buildVi* and buildEn* builders"
+        );
+        if let (Some(vs), Some(es)) = (vi_pos, en_pos) {
+            let (vi_block, en_block) = if vs < es {
+                (&content[vs..es], &content[es..])
+            } else {
+                (&content[vs..], &content[es..vs])
+            };
+            let d_vi = extract_keys_from_str(vi_block, file_name);
+            let d_en = extract_keys_from_str(en_block, file_name);
+            assert!(
+                !d_vi.is_empty(),
+                "Expected non-empty VI keys in {file_name}"
+            );
+            assert_eq!(
+                d_vi, d_en,
+                "{file_name} VI and EN builders must define identical keys in identical order"
+            );
+        }
+    }
 }
 
 #[test]
@@ -510,4 +548,74 @@ fn workspace_has_single_manifest_writer_and_auto_sync_state() {
         vec!["crates/notoplus-sync/src/state.rs".to_string()],
         "Expected single AutoSyncRuntimeState definition in crates/notoplus-sync/src/state.rs"
     );
+}
+
+#[test]
+fn byod_isolation_prefs_locking_and_presync_backup_invariants() {
+    for (abs, rel) in collect_active_rust_sources() {
+        if rel.contains("/unit_tests/") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        if !rel.starts_with("crates/notoplus-auth/") {
+            assert!(
+                !content.contains("load_pcloud_bearer("),
+                "Use UID-isolated load_active_pcloud_bearer instead of legacy load_pcloud_bearer in {rel}"
+            );
+        }
+        if rel.starts_with("apps/reminder-daemon/") || rel.starts_with("apps/tasks-desktop-d2d/") {
+            assert!(
+                !content.contains("save_desktop_prefs("),
+                "Multi-process writer {rel} must use save_desktop_prefs_three_way_locked_hlc instead of unlocked save_desktop_prefs"
+            );
+        }
+        if rel == "crates/notoplus-sync/src/manual_sync.rs"
+            || rel == "crates/notoplus-sync/src/pcloud_tasks_sync.rs"
+        {
+            assert!(
+                content.contains("create_rotating_tasks_backup("),
+                "Cloud sync engine {rel} must create a rotating pre-sync tasks.json backup before saving"
+            );
+        }
+    }
+}
+
+#[test]
+fn android_forbids_direct_vault_bypassing_disconnect() {
+    for (abs, rel) in collect_android_main_kt_sources() {
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        assert!(
+            !content.contains(".disconnectPcloud(")
+                && !content.contains(".disconnectGoogleTasks()"),
+            "Android Kotlin {rel} must route sign-out through tasksEngine.disconnectCloudAccount instead of bypassing vault isolation"
+        );
+    }
+}
+
+#[test]
+fn direct2d_views_forbid_raw_ui_emojis() {
+    let banned_symbols = ['⏰', '🔔', '📌', '⚙', '📥', '⚠', '⚑', '◷', '☑', '◢'];
+    for (abs, rel) in collect_active_rust_sources() {
+        if rel.contains("/unit_tests/")
+            || (!rel.starts_with("apps/tasks-desktop-d2d/src/views/")
+                && !rel.starts_with("apps/widget-rust/src/views/"))
+        {
+            continue;
+        }
+        let content = std::fs::read_to_string(&abs).unwrap_or_default();
+        for (line_no, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            for ch in trimmed.chars() {
+                let is_emoji_block = ('\u{1F300}'..='\u{1FAFF}').contains(&ch);
+                assert!(
+                    !is_emoji_block && !banned_symbols.contains(&ch),
+                    "Forbidden raw UI emoji `{ch}` in Direct2D view {rel}:{} (use Segoe Fluent Icons)",
+                    line_no + 1
+                );
+            }
+        }
+    }
 }

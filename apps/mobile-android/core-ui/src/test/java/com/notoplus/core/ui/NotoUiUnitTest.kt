@@ -57,4 +57,34 @@ class NotoUiUnitTest {
         assertNotEquals(vi.settingsCatReliability, en.settingsCatReliability)
         assertNotEquals(vi.workspaceGroupPlanning, en.workspaceGroupPlanning)
     }
+
+    @Test
+    fun cloudAndVaultOnboardingStringsAreCompleteAndLocalized() {
+        val vi = NotoStrings.forLocale(AppLocale.VI)
+        val en = NotoStrings.forLocale(AppLocale.EN)
+        val pairs = listOf(
+            vi.cloudStorageModeLabel to en.cloudStorageModeLabel,
+            vi.cloudStorageModeDesc to en.cloudStorageModeDesc,
+            vi.gdriveSubtitle to en.gdriveSubtitle,
+            vi.gdriveConnect to en.gdriveConnect,
+            vi.gdriveSyncNow to en.gdriveSyncNow,
+            vi.gdriveDisconnect to en.gdriveDisconnect,
+            vi.vaultOnboardingTitle to en.vaultOnboardingTitle,
+            vi.vaultOnboardingBody to en.vaultOnboardingBody,
+            vi.vaultOnboardingMergeBtn to en.vaultOnboardingMergeBtn,
+            vi.vaultOnboardingSeparateBtn to en.vaultOnboardingSeparateBtn,
+            vi.vaultWipeCacheToggle to en.vaultWipeCacheToggle,
+            vi.vaultWipeCacheDesc to en.vaultWipeCacheDesc,
+            vi.vaultWipedToast to en.vaultWipedToast,
+            vi.vaultUnitTasks to en.vaultUnitTasks,
+            vi.vaultUnitProjects to en.vaultUnitProjects,
+            vi.vaultUnitHabits to en.vaultUnitHabits,
+            vi.vaultUnitFocus to en.vaultUnitFocus,
+        )
+        for ((v, e) in pairs) {
+            assertTrue("Expected non-blank VI string", v.isNotBlank())
+            assertTrue("Expected non-blank EN string", e.isNotBlank())
+            assertNotEquals("Expected VI/EN localization for '$e'", v, e)
+        }
+    }
 }
