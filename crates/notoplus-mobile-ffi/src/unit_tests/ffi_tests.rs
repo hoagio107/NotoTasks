@@ -1198,3 +1198,44 @@ fn mobile_google_signin_in_default_pcloud_mode_writes_gtasks_enabled_into_google
     let _ = g_srv.join();
     Ok(())
 }
+
+#[test]
+fn android_updater_bridge_rejects_invalid_repo_version_and_untrusted_urls() -> TestResult {
+    use crate::updater_bridge::{
+        MobileApkDownloadInputDto, check_android_github_update, download_and_verify_android_apk,
+    };
+
+    assert!(
+        check_android_github_update(
+            "invalid-slug".to_string(),
+            "2.1.1".to_string(),
+            "arm64-v8a".to_string()
+        )
+        .is_err()
+    );
+    assert!(
+        check_android_github_update(
+            "hoagio107/NotoTasks".to_string(),
+            "not-a-semver".to_string(),
+            "arm64-v8a".to_string()
+        )
+        .is_err()
+    );
+
+    let tmp = tempdir()?;
+    let untrusted = download_and_verify_android_apk(MobileApkDownloadInputDto {
+        tag_name: "v2.2.0".to_string(),
+        version: "2.2.0".to_string(),
+        html_url: "https://github.com/hoagio107/NotoTasks/releases/tag/v2.2.0".to_string(),
+        asset_name: "NotoTasks-Android-v2.2.0-arm64-v8a.apk".to_string(),
+        asset_download_url: "https://evil.example.com/payload.apk".to_string(),
+        asset_size_bytes: 1024,
+        checksums_url:
+            "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/SHA256SUMS.txt"
+                .to_string(),
+        current_version: "2.1.1".to_string(),
+        dest_dir: tmp.path().to_string_lossy().to_string(),
+    });
+    assert!(untrusted.is_err());
+    Ok(())
+}

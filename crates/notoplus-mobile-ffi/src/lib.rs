@@ -8,6 +8,7 @@ pub mod keystore_bridge;
 mod runtime;
 pub mod tasks_engine;
 mod tasks_helpers;
+pub mod updater_bridge;
 
 #[cfg(test)]
 mod unit_tests;

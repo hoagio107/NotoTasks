@@ -149,6 +149,7 @@ fn compare_prerelease(a: &str, b: &str) -> Ordering {
 pub enum ReleaseAssetKind {
     SetupExe,
     PortableZip,
+    AndroidApk,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,7 +255,7 @@ pub fn is_nsis_installed(current_exe: &Path) -> bool {
         .is_some_and(|dir| dir.join("Uninstall.exe").is_file())
 }
 
-/// Parses a GitHub `releases/latest` JSON payload and compares it against `current_version`.
+/// Parses a GitHub `releases/latest` JSON payload for Windows Desktop and compares against `current_version`.
 ///
 /// # Errors
 /// Returns [`UpdateError`] if JSON/version is malformed or no compatible Windows asset exists.
@@ -263,6 +264,37 @@ pub fn parse_github_release_json(
     current_version: &str,
     prefer_setup: bool,
 ) -> Result<UpdateCheckOutcome, UpdateError> {
+    parse_github_release_with_selector(json_body, current_version, |assets| {
+        select_windows_asset(assets, prefer_setup)
+    })
+}
+
+/// Parses a GitHub `releases/latest` JSON payload for Android and compares against `current_version`.
+///
+/// Selects the matching `arm64-v8a` (or requested `preferred_abi`) `.apk` asset and requires
+/// `SHA256SUMS.txt` over trusted HTTPS GitHub hosts (fail-closed).
+///
+/// # Errors
+/// Returns [`UpdateError`] if JSON/version is malformed, no compatible `.apk` asset exists,
+/// or `SHA256SUMS.txt` is missing / untrusted.
+pub fn parse_github_android_release_json(
+    json_body: &str,
+    current_version: &str,
+    preferred_abi: &str,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    parse_github_release_with_selector(json_body, current_version, |assets| {
+        select_android_apk_asset(assets, preferred_abi)
+    })
+}
+
+fn parse_github_release_with_selector<F>(
+    json_body: &str,
+    current_version: &str,
+    select_asset: F,
+) -> Result<UpdateCheckOutcome, UpdateError>
+where
+    F: FnOnce(&[GitHubAssetPayload]) -> Option<(&GitHubAssetPayload, ReleaseAssetKind)>,
+{
     let current = SemVer::parse(current_version)?;
     let payload: GitHubReleasePayload =
         serde_json::from_str(json_body).map_err(|e| UpdateError::Json(e.to_string()))?;
@@ -274,7 +306,7 @@ pub fn parse_github_release_json(
         return Ok(UpdateCheckOutcome::UpToDate { current, latest });
     }
 
-    let (asset, kind) = select_windows_asset(&payload.assets, prefer_setup)
+    let (asset, kind) = select_asset(&payload.assets)
         .ok_or_else(|| UpdateError::NoCompatibleAsset(payload.tag_name.clone()))?;
     if !is_trusted_github_url(&asset.browser_download_url) {
         return Err(UpdateError::UntrustedUrl(
@@ -312,6 +344,41 @@ pub fn parse_github_release_json(
         asset_kind: kind,
         checksums_url,
     })))
+}
+
+fn select_android_apk_asset<'a>(
+    assets: &'a [GitHubAssetPayload],
+    preferred_abi: &str,
+) -> Option<(&'a GitHubAssetPayload, ReleaseAssetKind)> {
+    let abi_low = preferred_abi.trim().to_ascii_lowercase();
+    let is_apk = |a: &&GitHubAssetPayload| {
+        let low = a.name.to_ascii_lowercase();
+        low.contains("nototasks")
+            && Path::new(&a.name)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
+    };
+    if !abi_low.is_empty()
+        && let Some(exact) = assets
+            .iter()
+            .find(|a| is_apk(a) && a.name.to_ascii_lowercase().contains(&abi_low))
+    {
+        return Some((exact, ReleaseAssetKind::AndroidApk));
+    }
+    // Fallback to universal APK (rejecting APKs explicitly tagged for another ABI).
+    let other_abis = ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"];
+    assets
+        .iter()
+        .find(|a| {
+            if !is_apk(a) {
+                return false;
+            }
+            let low = a.name.to_ascii_lowercase();
+            !other_abis
+                .iter()
+                .any(|abi| *abi != abi_low.as_str() && low.contains(abi))
+        })
+        .map(|a| (a, ReleaseAssetKind::AndroidApk))
 }
 
 fn select_windows_asset(
@@ -389,15 +456,10 @@ fn build_http_client(
         .map_err(|e| UpdateError::Http(e.to_string()))
 }
 
-/// Queries the GitHub Releases API asynchronously for the latest release of `repo`.
-///
-/// # Errors
-/// Returns [`UpdateError`] on invalid repo/version, network/rate-limit errors, or missing assets.
-pub async fn check_latest_github_release_async(
+async fn fetch_latest_github_release_json_async(
     repo: &str,
     current_version: &str,
-    prefer_setup: bool,
-) -> Result<UpdateCheckOutcome, UpdateError> {
+) -> Result<String, UpdateError> {
     let clean_repo = validate_github_repo(repo)?;
     let _ = SemVer::parse(current_version)?;
     let endpoint = format!("https://api.github.com/repos/{clean_repo}/releases/latest");
@@ -421,11 +483,35 @@ pub async fn check_latest_github_release_async(
     if !status.is_success() {
         return Err(UpdateError::Http(format!("GitHub API HTTP {status}")));
     }
-    let body = resp
-        .text()
+    resp.text()
         .await
-        .map_err(|e| UpdateError::Http(e.to_string()))?;
+        .map_err(|e| UpdateError::Http(e.to_string()))
+}
+
+/// Queries the GitHub Releases API asynchronously for the latest Windows Desktop release of `repo`.
+///
+/// # Errors
+/// Returns [`UpdateError`] on invalid repo/version, network/rate-limit errors, or missing assets.
+pub async fn check_latest_github_release_async(
+    repo: &str,
+    current_version: &str,
+    prefer_setup: bool,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    let body = fetch_latest_github_release_json_async(repo, current_version).await?;
     parse_github_release_json(&body, current_version, prefer_setup)
+}
+
+/// Queries the GitHub Releases API asynchronously for the latest Android APK release of `repo`.
+///
+/// # Errors
+/// Returns [`UpdateError`] on invalid repo/version, network/rate-limit errors, or missing APK/checksums.
+pub async fn check_latest_android_github_release_async(
+    repo: &str,
+    current_version: &str,
+    preferred_abi: &str,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    let body = fetch_latest_github_release_json_async(repo, current_version).await?;
+    parse_github_android_release_json(&body, current_version, preferred_abi)
 }
 
 /// Blocking wrapper for [`check_latest_github_release_async`] suitable for background threads.
@@ -448,15 +534,16 @@ pub fn check_latest_github_release_blocking(
     ))
 }
 
-/// Downloads `release`'s Windows asset to a temporary staging folder and enforces mandatory
-/// SHA-256 verification against the release's `SHA256SUMS.txt` (fail-closed).
+/// Downloads `release`'s asset into `dest_dir` and enforces mandatory SHA-256 verification
+/// against the release's `SHA256SUMS.txt` (fail-closed).
 ///
 /// # Errors
 /// Returns [`UpdateError`] on untrusted URL, missing checksums, download failure, size limit,
 /// checksum mismatch, or I/O error.
-pub async fn download_and_stage_update_async(
+pub async fn download_and_verify_update_to_dir_async(
     release: &ReleaseInfo,
     current_version: &str,
+    dest_dir: &Path,
 ) -> Result<StagedUpdate, UpdateError> {
     if !is_trusted_github_url(&release.asset_download_url) {
         return Err(UpdateError::UntrustedUrl(
@@ -534,8 +621,63 @@ pub async fn download_and_stage_update_async(
             actual: actual_hash,
         });
     }
-    let sha256_verified = true;
 
+    std::fs::create_dir_all(dest_dir).map_err(|e| UpdateError::Io {
+        path: dest_dir.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    let raw_leaf = release
+        .asset_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("nototasks-update.bin");
+    let safe_leaf: String = raw_leaf
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let leaf_name = if safe_leaf.is_empty() || safe_leaf.starts_with('.') {
+        "nototasks-update.bin".to_string()
+    } else {
+        safe_leaf
+    };
+    let file_path = dest_dir.join(leaf_name);
+    let tmp_path = dest_dir.join(format!(".tmp-{}.part", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp_path, &bytes).map_err(|e| UpdateError::Io {
+        path: tmp_path.display().to_string(),
+        detail: e.to_string(),
+    })?;
+    if let Err(err) = std::fs::rename(&tmp_path, &file_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(UpdateError::Io {
+            path: file_path.display().to_string(),
+            detail: err.to_string(),
+        });
+    }
+
+    Ok(StagedUpdate {
+        file_path,
+        kind: release.asset_kind,
+        version: release.version.to_string(),
+        sha256_verified: true,
+    })
+}
+
+/// Downloads `release`'s Windows asset to a temporary staging folder and enforces mandatory
+/// SHA-256 verification against the release's `SHA256SUMS.txt` (fail-closed).
+///
+/// # Errors
+/// Returns [`UpdateError`] on untrusted URL, missing checksums, download failure, size limit,
+/// checksum mismatch, or I/O error.
+pub async fn download_and_stage_update_async(
+    release: &ReleaseInfo,
+    current_version: &str,
+) -> Result<StagedUpdate, UpdateError> {
     let safe_tag: String = release
         .tag_name
         .chars()
@@ -548,27 +690,7 @@ pub async fn download_and_stage_update_async(
         })
         .collect();
     let stage_dir = std::env::temp_dir().join(format!("nototasks-update-{safe_tag}"));
-    std::fs::create_dir_all(&stage_dir).map_err(|e| UpdateError::Io {
-        path: stage_dir.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    let leaf_name = release
-        .asset_name
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("nototasks-update.bin");
-    let file_path = stage_dir.join(leaf_name);
-    std::fs::write(&file_path, &bytes).map_err(|e| UpdateError::Io {
-        path: file_path.display().to_string(),
-        detail: e.to_string(),
-    })?;
-
-    Ok(StagedUpdate {
-        file_path,
-        kind: release.asset_kind,
-        version: release.version.to_string(),
-        sha256_verified,
-    })
+    download_and_verify_update_to_dir_async(release, current_version, &stage_dir).await
 }
 
 /// Blocking wrapper for [`download_and_stage_update_async`].
@@ -610,6 +732,11 @@ pub fn launch_staged_update(
             Ok(())
         }
         ReleaseAssetKind::PortableZip => launch_portable_zip_swap(staged, current_exe, current_pid),
+        ReleaseAssetKind::AndroidApk => Err(UpdateError::Io {
+            path: staged.file_path.display().to_string(),
+            detail: "Android APK installation must be launched via Android FileProvider"
+                .to_string(),
+        }),
     }
 }
 

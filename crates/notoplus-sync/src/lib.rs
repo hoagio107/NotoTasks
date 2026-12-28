@@ -45,8 +45,10 @@ pub use state::{
 };
 pub use updater::{
     AUTO_UPDATE_CHECK_COOLDOWN_MS, DEFAULT_UPDATE_REPO, ReleaseAssetKind, ReleaseInfo, SemVer,
-    StagedUpdate, UpdateCheckOutcome, UpdateError, check_latest_github_release_async,
-    check_latest_github_release_blocking, compute_sha256_hex, download_and_stage_update_async,
-    download_and_stage_update_blocking, is_nsis_installed, is_trusted_github_url,
-    launch_staged_update, parse_github_release_json, parse_sha256sums, validate_github_repo,
+    StagedUpdate, UpdateCheckOutcome, UpdateError, check_latest_android_github_release_async,
+    check_latest_github_release_async, check_latest_github_release_blocking, compute_sha256_hex,
+    download_and_stage_update_async, download_and_stage_update_blocking,
+    download_and_verify_update_to_dir_async, is_nsis_installed, is_trusted_github_url,
+    launch_staged_update, parse_github_android_release_json, parse_github_release_json,
+    parse_sha256sums, validate_github_repo,
 };

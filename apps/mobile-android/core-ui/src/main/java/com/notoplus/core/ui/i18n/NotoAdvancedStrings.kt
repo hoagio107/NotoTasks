@@ -41,6 +41,20 @@ interface NotoAdvancedStrings {
     val repeatPosLast: String
     val repeatAddDateLabel: String
     val alarmRingingNow: String
+    val settingsCatUpdates: String
+    val settingsCatUpdatesDesc: String
+    val updateChannelGitHub: String
+    val updateChannelPlay: String
+    val updateCheckNow: String
+    val updateChecking: String
+    val updateUpToDate: String
+    val updateAvailableBadge: String
+    val updateDownloadAndInstall: String
+    val updateDownloading: String
+    val updateOpenReleases: String
+    val updateUnknownSourcesBanner: String
+    val updateGrantPermission: String
+    val updateSha256Verified: String
 }
 
 @Immutable
@@ -82,6 +96,20 @@ private data class NotoAdvancedStringsData(
     override val repeatPosLast: String,
     override val repeatAddDateLabel: String,
     override val alarmRingingNow: String,
+    override val settingsCatUpdates: String,
+    override val settingsCatUpdatesDesc: String,
+    override val updateChannelGitHub: String,
+    override val updateChannelPlay: String,
+    override val updateCheckNow: String,
+    override val updateChecking: String,
+    override val updateUpToDate: String,
+    override val updateAvailableBadge: String,
+    override val updateDownloadAndInstall: String,
+    override val updateDownloading: String,
+    override val updateOpenReleases: String,
+    override val updateUnknownSourcesBanner: String,
+    override val updateGrantPermission: String,
+    override val updateSha256Verified: String,
 ) : NotoAdvancedStrings
 
 internal fun buildViAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStringsData(
@@ -122,6 +150,20 @@ internal fun buildViAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStrings
     repeatPosLast = "Cuối cùng",
     repeatAddDateLabel = "Thêm ngày",
     alarmRingingNow = "Đang đổ chuông báo thức",
+    settingsCatUpdates = "Cập nhật ứng dụng",
+    settingsCatUpdatesDesc = "Kiểm tra & cài đặt APK từ GitHub Releases (SHA-256)",
+    updateChannelGitHub = "GitHub Release",
+    updateChannelPlay = "Google Play",
+    updateCheckNow = "Kiểm tra bản cập nhật",
+    updateChecking = "Đang kiểm tra...",
+    updateUpToDate = "Bạn đang dùng phiên bản mới nhất",
+    updateAvailableBadge = "Bản mới",
+    updateDownloadAndInstall = "Tải & Cài đặt ngay",
+    updateDownloading = "Đang tải & xác minh SHA-256...",
+    updateOpenReleases = "Mở GitHub Releases",
+    updateUnknownSourcesBanner = "Cần bật quyền \"Cài đặt ứng dụng không xác định\" cho NotoTasks để cài APK cập nhật.",
+    updateGrantPermission = "Cấp quyền",
+    updateSha256Verified = "Đã xác minh SHA-256 hợp lệ",
 )
 
 internal fun buildEnAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStringsData(
@@ -162,4 +204,18 @@ internal fun buildEnAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStrings
     repeatPosLast = "Last",
     repeatAddDateLabel = "Add date",
     alarmRingingNow = "Alarm ringing",
+    settingsCatUpdates = "App Updates",
+    settingsCatUpdatesDesc = "Check & install verified APK updates from GitHub Releases",
+    updateChannelGitHub = "GitHub Release",
+    updateChannelPlay = "Google Play",
+    updateCheckNow = "Check for updates",
+    updateChecking = "Checking...",
+    updateUpToDate = "You are on the latest version",
+    updateAvailableBadge = "New",
+    updateDownloadAndInstall = "Download & Install",
+    updateDownloading = "Downloading & verifying SHA-256...",
+    updateOpenReleases = "Open GitHub Releases",
+    updateUnknownSourcesBanner = "Allow \"Install unknown apps\" for NotoTasks to install APK updates directly.",
+    updateGrantPermission = "Allow",
+    updateSha256Verified = "SHA-256 verified",
 )

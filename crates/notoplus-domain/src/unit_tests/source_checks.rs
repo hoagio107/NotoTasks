@@ -460,6 +460,38 @@ fn android_manifests_enforce_security_invariants() {
         "{app} manifest must not request Play-restricted USE_EXACT_ALARM"
     );
     assert!(
+        !manifest.contains("REQUEST_INSTALL_PACKAGES"),
+        "{app} main manifest must never request REQUEST_INSTALL_PACKAGES (must be isolated to src/github/ flavor only)"
+    );
+    let play_manifest_path = root.join(app).join("src/play/AndroidManifest.xml");
+    if play_manifest_path.is_file() {
+        let play_manifest = std::fs::read_to_string(&play_manifest_path).unwrap_or_default();
+        assert!(
+            !play_manifest.contains("REQUEST_INSTALL_PACKAGES"),
+            "{app} play flavor manifest must never declare REQUEST_INSTALL_PACKAGES"
+        );
+    }
+    let play_handler_path = root
+        .join(app)
+        .join("src/play/java/com/hoagio107/nototasks/FlavorUpdateHandler.kt");
+    assert!(
+        play_handler_path.is_file(),
+        "Expected Play flavor FlavorUpdateHandler.kt"
+    );
+    let play_handler = std::fs::read_to_string(&play_handler_path).unwrap_or_default();
+    assert!(
+        !play_handler.contains("package-archive") && !play_handler.contains("FileProvider"),
+        "Play flavor FlavorUpdateHandler must contain zero APK install or FileProvider code"
+    );
+    let github_manifest =
+        std::fs::read_to_string(root.join(app).join("src/github/AndroidManifest.xml"))
+            .unwrap_or_default();
+    assert!(
+        github_manifest.contains("REQUEST_INSTALL_PACKAGES")
+            && github_manifest.contains("android:exported=\"false\""),
+        "GitHub flavor manifest must declare REQUEST_INSTALL_PACKAGES and non-exported FileProvider"
+    );
+    assert!(
         manifest.contains("data_extraction_rules") && manifest.contains("backup_rules"),
         "{app} manifest must declare backup_rules and data_extraction_rules"
     );

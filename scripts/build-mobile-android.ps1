@@ -1,4 +1,6 @@
 param(
+    [ValidateSet("github", "play", "both")]
+    [string]$Flavor = "github",
     [switch]$DebugBuild,
     [switch]$IncludeEmulatorAbi,
     [switch]$SkipRust,
@@ -45,27 +47,42 @@ if (-not $SkipRust) {
     }
 }
 
-Write-Host "==> 3/3 Building NotoTasks Android APK..." -ForegroundColor Cyan
+Write-Host "==> 3/3 Building NotoTasks Android ($Flavor)..." -ForegroundColor Cyan
 $variant = if ($DebugBuild) { "Debug" } else { "Release" }
-$gradleTasks = @(":app-nototasks:assemble$variant")
+$vLow = $variant.ToLowerInvariant()
 
 Push-Location $AndroidDir
 try {
-    & .\gradlew.bat @gradleTasks
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if ($Flavor -eq "github" -or $Flavor -eq "both") {
+        & .\gradlew.bat ":app-nototasks:assembleGithub$variant"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
+    if ($Flavor -eq "play" -or $Flavor -eq "both") {
+        $playTask = if ($DebugBuild) { ":app-nototasks:assemblePlayDebug" } else { ":app-nototasks:bundlePlayRelease" }
+        & .\gradlew.bat $playTask
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    }
 } finally {
     Pop-Location
 }
 
-$vLow = $variant.ToLowerInvariant()
-$apkPaths = Get-ChildItem (Join-Path $AndroidDir "app-nototasks\build\outputs\apk\$vLow") -Filter "*.apk" -ErrorAction SilentlyContinue
+if ($Flavor -eq "github" -or $Flavor -eq "both") {
+    $apkPaths = Get-ChildItem (Join-Path $AndroidDir "app-nototasks\build\outputs\apk\github\$vLow") -Filter "*.apk" -ErrorAction SilentlyContinue
+    foreach ($apk in $apkPaths) {
+        $mb = [math]::Round($apk.Length / 1MB, 2)
+        Write-Host ("GitHub APK: {0} ({1} MB)" -f $apk.FullName, $mb) -ForegroundColor Green
+        if ($Install) {
+            $adb = Join-Path $SdkDir "platform-tools\adb.exe"
+            & $adb install -r $apk.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    }
+}
 
-foreach ($apk in $apkPaths) {
-    $mb = [math]::Round($apk.Length / 1MB, 2)
-    Write-Host ("APK: {0} ({1} MB)" -f $apk.FullName, $mb) -ForegroundColor Green
-    if ($Install) {
-        $adb = Join-Path $SdkDir "platform-tools\adb.exe"
-        & $adb install -r $apk.FullName
-        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (($Flavor -eq "play" -or $Flavor -eq "both") -and -not $DebugBuild) {
+    $aabPaths = Get-ChildItem (Join-Path $AndroidDir "app-nototasks\build\outputs\bundle\playRelease") -Filter "*.aab" -ErrorAction SilentlyContinue
+    foreach ($aab in $aabPaths) {
+        $mb = [math]::Round($aab.Length / 1MB, 2)
+        Write-Host ("Google Play AAB: {0} ({1} MB)" -f $aab.FullName, $mb) -ForegroundColor Green
     }
 }

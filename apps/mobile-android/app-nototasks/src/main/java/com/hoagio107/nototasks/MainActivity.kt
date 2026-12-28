@@ -46,6 +46,7 @@ class MainActivity : ComponentActivity() {
                 embeddedGoogleClientId = BuildConfig.GOOGLE_TASKS_CLIENT_ID,
                 pcloudRedirectUri = BuildConfig.PCLOUD_REDIRECT_URI,
                 googleRedirectUri = BuildConfig.GOOGLE_REDIRECT_URI,
+                updateHandler = FlavorUpdateHandler,
             )
         }
     }

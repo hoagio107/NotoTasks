@@ -143,3 +143,76 @@ fn sha256_sums_parser_and_digest_verification_catch_tampering() {
     let tampered = compute_sha256_hex(b"nototasks-release-binary-payloae");
     assert_ne!(tampered, expected);
 }
+
+#[test]
+fn android_release_parser_selects_matching_abi_apk_and_requires_checksums() {
+    use crate::updater::{
+        ReleaseAssetKind, UpdateCheckOutcome, UpdateError, parse_github_android_release_json,
+    };
+
+    let json = r#"{
+        "tag_name": "v2.2.0",
+        "html_url": "https://github.com/hoagio107/NotoTasks/releases/tag/v2.2.0",
+        "body": "Android performance & updater",
+        "published_at": "2026-12-28T10:00:00Z",
+        "draft": false,
+        "assets": [
+            {
+                "name": "NotoTasks-Rust-v2.2.0-setup.exe",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/NotoTasks-Rust-v2.2.0-setup.exe",
+                "size": 4500000
+            },
+            {
+                "name": "NotoTasks-Android-v2.2.0-x86_64.apk",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/NotoTasks-Android-v2.2.0-x86_64.apk",
+                "size": 7100000
+            },
+            {
+                "name": "NotoTasks-Android-v2.2.0-arm64-v8a.apk",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/NotoTasks-Android-v2.2.0-arm64-v8a.apk",
+                "size": 6720000
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/SHA256SUMS.txt",
+                "size": 512
+            }
+        ]
+    }"#;
+
+    let res = parse_github_android_release_json(json, "2.1.1", "arm64-v8a");
+    assert!(matches!(res, Ok(UpdateCheckOutcome::Available(_))));
+    if let Ok(UpdateCheckOutcome::Available(info)) = res {
+        assert_eq!(info.asset_name, "NotoTasks-Android-v2.2.0-arm64-v8a.apk");
+        assert_eq!(info.asset_kind, ReleaseAssetKind::AndroidApk);
+        assert_eq!(info.version.to_string(), "2.2.0");
+    }
+
+    let up_to_date = parse_github_android_release_json(json, "2.2.0", "arm64-v8a");
+    assert!(matches!(
+        up_to_date,
+        Ok(UpdateCheckOutcome::UpToDate { .. })
+    ));
+
+    // Rejects mismatched ABI when only x86_64 exists and arm64-v8a is requested.
+    let wrong_abi_json = r#"{
+        "tag_name": "v2.2.0",
+        "html_url": "https://github.com/hoagio107/NotoTasks/releases/tag/v2.2.0",
+        "assets": [
+            {
+                "name": "NotoTasks-Android-v2.2.0-x86_64.apk",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/NotoTasks-Android-v2.2.0-x86_64.apk",
+                "size": 7100000
+            },
+            {
+                "name": "SHA256SUMS.txt",
+                "browser_download_url": "https://github.com/hoagio107/NotoTasks/releases/download/v2.2.0/SHA256SUMS.txt",
+                "size": 512
+            }
+        ]
+    }"#;
+    assert!(matches!(
+        parse_github_android_release_json(wrong_abi_json, "2.1.1", "arm64-v8a"),
+        Err(UpdateError::NoCompatibleAsset(_))
+    ));
+}

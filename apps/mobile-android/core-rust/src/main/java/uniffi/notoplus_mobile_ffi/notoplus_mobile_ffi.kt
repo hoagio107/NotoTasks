@@ -925,6 +925,10 @@ internal open class UniffiVTableCallbackInterfaceAndroidSecretBridge(
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -940,7 +944,11 @@ internal open class UniffiVTableCallbackInterfaceAndroidSecretBridge(
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_notoplus_mobile_ffi_checksum_func_format_lunar_badge_for_ms(
+    fun uniffi_notoplus_mobile_ffi_checksum_func_check_android_github_update(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_func_download_and_verify_android_apk(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_func_format_lunar_badge_for_ms(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_func_format_lunar_full_for_ms(
 ): Short
@@ -1344,6 +1352,10 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_update_task(`ptr`: Po
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_init_callback_vtable_androidsecretbridge(`vtable`: UniffiVTableCallbackInterfaceAndroidSecretBridge,
 ): Unit
+fun uniffi_notoplus_mobile_ffi_fn_func_check_android_github_update(`repo`: RustBuffer.ByValue,`currentVersion`: RustBuffer.ByValue,`preferredAbi`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_func_download_and_verify_android_apk(`input`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_func_format_lunar_badge_for_ms(`epochMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_func_format_lunar_full_for_ms(`epochMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1480,6 +1492,12 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_func_check_android_github_update() != 59850.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_func_download_and_verify_android_apk() != 30730.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_func_format_lunar_badge_for_ms() != 43376.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -5202,6 +5220,166 @@ public object FfiConverterTypeMatrixViewDto: FfiConverterRustBuffer<MatrixViewDt
 
 
 
+data class MobileApkDownloadInputDto (
+    var `tagName`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `htmlUrl`: kotlin.String, 
+    var `assetName`: kotlin.String, 
+    var `assetDownloadUrl`: kotlin.String, 
+    var `assetSizeBytes`: kotlin.ULong, 
+    var `checksumsUrl`: kotlin.String, 
+    var `currentVersion`: kotlin.String, 
+    var `destDir`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileApkDownloadInputDto: FfiConverterRustBuffer<MobileApkDownloadInputDto> {
+    override fun read(buf: ByteBuffer): MobileApkDownloadInputDto {
+        return MobileApkDownloadInputDto(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileApkDownloadInputDto) = (
+            FfiConverterString.allocationSize(value.`tagName`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`htmlUrl`) +
+            FfiConverterString.allocationSize(value.`assetName`) +
+            FfiConverterString.allocationSize(value.`assetDownloadUrl`) +
+            FfiConverterULong.allocationSize(value.`assetSizeBytes`) +
+            FfiConverterString.allocationSize(value.`checksumsUrl`) +
+            FfiConverterString.allocationSize(value.`currentVersion`) +
+            FfiConverterString.allocationSize(value.`destDir`)
+    )
+
+    override fun write(value: MobileApkDownloadInputDto, buf: ByteBuffer) {
+            FfiConverterString.write(value.`tagName`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`htmlUrl`, buf)
+            FfiConverterString.write(value.`assetName`, buf)
+            FfiConverterString.write(value.`assetDownloadUrl`, buf)
+            FfiConverterULong.write(value.`assetSizeBytes`, buf)
+            FfiConverterString.write(value.`checksumsUrl`, buf)
+            FfiConverterString.write(value.`currentVersion`, buf)
+            FfiConverterString.write(value.`destDir`, buf)
+    }
+}
+
+
+
+data class MobileStagedApkDto (
+    var `filePath`: kotlin.String, 
+    var `version`: kotlin.String, 
+    var `sha256Verified`: kotlin.Boolean
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileStagedApkDto: FfiConverterRustBuffer<MobileStagedApkDto> {
+    override fun read(buf: ByteBuffer): MobileStagedApkDto {
+        return MobileStagedApkDto(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileStagedApkDto) = (
+            FfiConverterString.allocationSize(value.`filePath`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterBoolean.allocationSize(value.`sha256Verified`)
+    )
+
+    override fun write(value: MobileStagedApkDto, buf: ByteBuffer) {
+            FfiConverterString.write(value.`filePath`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterBoolean.write(value.`sha256Verified`, buf)
+    }
+}
+
+
+
+data class MobileUpdateCheckDto (
+    var `isAvailable`: kotlin.Boolean, 
+    var `currentVersion`: kotlin.String, 
+    var `latestVersion`: kotlin.String, 
+    var `tagName`: kotlin.String, 
+    var `htmlUrl`: kotlin.String, 
+    var `releaseNotes`: kotlin.String, 
+    var `assetName`: kotlin.String, 
+    var `assetDownloadUrl`: kotlin.String, 
+    var `assetSizeBytes`: kotlin.ULong, 
+    var `checksumsUrl`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeMobileUpdateCheckDto: FfiConverterRustBuffer<MobileUpdateCheckDto> {
+    override fun read(buf: ByteBuffer): MobileUpdateCheckDto {
+        return MobileUpdateCheckDto(
+            FfiConverterBoolean.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: MobileUpdateCheckDto) = (
+            FfiConverterBoolean.allocationSize(value.`isAvailable`) +
+            FfiConverterString.allocationSize(value.`currentVersion`) +
+            FfiConverterString.allocationSize(value.`latestVersion`) +
+            FfiConverterString.allocationSize(value.`tagName`) +
+            FfiConverterString.allocationSize(value.`htmlUrl`) +
+            FfiConverterString.allocationSize(value.`releaseNotes`) +
+            FfiConverterString.allocationSize(value.`assetName`) +
+            FfiConverterString.allocationSize(value.`assetDownloadUrl`) +
+            FfiConverterULong.allocationSize(value.`assetSizeBytes`) +
+            FfiConverterString.allocationSize(value.`checksumsUrl`)
+    )
+
+    override fun write(value: MobileUpdateCheckDto, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`isAvailable`, buf)
+            FfiConverterString.write(value.`currentVersion`, buf)
+            FfiConverterString.write(value.`latestVersion`, buf)
+            FfiConverterString.write(value.`tagName`, buf)
+            FfiConverterString.write(value.`htmlUrl`, buf)
+            FfiConverterString.write(value.`releaseNotes`, buf)
+            FfiConverterString.write(value.`assetName`, buf)
+            FfiConverterString.write(value.`assetDownloadUrl`, buf)
+            FfiConverterULong.write(value.`assetSizeBytes`, buf)
+            FfiConverterString.write(value.`checksumsUrl`, buf)
+    }
+}
+
+
+
 data class PCloudAccountDto (
     var `clientId`: kotlin.String, 
     var `uid`: kotlin.ULong, 
@@ -8100,6 +8278,40 @@ public object FfiConverterSequenceTypeMobilePriority: FfiConverterRustBuffer<Lis
         }
     }
 }
+        /**
+         * Checks GitHub Releases (`owner/repo`) for a newer Android APK matching `preferred_abi`
+         * (with mandatory `SHA256SUMS.txt` presence and HTTPS GitHub host allowlist).
+         *
+         * # Errors
+         * Returns `MobileError` on invalid repo/version, network error, missing APK, or missing checksums.
+         */
+    @Throws(MobileException::class) fun `checkAndroidGithubUpdate`(`repo`: kotlin.String, `currentVersion`: kotlin.String, `preferredAbi`: kotlin.String): MobileUpdateCheckDto {
+            return FfiConverterTypeMobileUpdateCheckDto.lift(
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_func_check_android_github_update(
+        FfiConverterString.lower(`repo`),FfiConverterString.lower(`currentVersion`),FfiConverterString.lower(`preferredAbi`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Downloads the Android APK into `input.dest_dir` and verifies its SHA-256 against `SHA256SUMS.txt`
+         * (fail-closed: refuses untrusted URLs, missing checksums, oversized files, or tampered bytes).
+         *
+         * # Errors
+         * Returns `MobileError` if validation, download, checksum verification, or disk write fails.
+         */
+    @Throws(MobileException::class) fun `downloadAndVerifyAndroidApk`(`input`: MobileApkDownloadInputDto): MobileStagedApkDto {
+            return FfiConverterTypeMobileStagedApkDto.lift(
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_func_download_and_verify_android_apk(
+        FfiConverterTypeMobileApkDownloadInputDto.lower(`input`),_status)
+}
+    )
+    }
+    
+
         /**
          * Formats the Vietnamese Lunar calendar badge (e.g. `15/8` or `12`) for calendar cells.
          */ fun `formatLunarBadgeForMs`(`epochMs`: kotlin.Long): kotlin.String {

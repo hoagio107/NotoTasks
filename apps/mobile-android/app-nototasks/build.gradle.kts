@@ -50,6 +50,7 @@ val releaseKeyAlias = readDotEnvValue(envCandidates, listOf("NOTOPLUS_KEY_ALIAS"
 val releaseKeyPassword = readDotEnvValue(envCandidates, listOf("NOTOPLUS_KEY_PASSWORD"))
 val hasReleaseKeystore = releaseStoreFile.isNotEmpty() && File(releaseStoreFile).isFile
 val includeEmulatorAbi = (project.findProperty("includeEmulatorAbi")?.toString() == "true")
+val isBundleTask = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
 
 android {
     namespace = "com.hoagio107.nototasks"
@@ -73,6 +74,22 @@ android {
         buildConfig = true
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_GITHUB_UPDATER", "true")
+            buildConfigField("String", "GITHUB_UPDATE_REPO", "\"hoagio107/NotoTasks\"")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"github\"")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_GITHUB_UPDATER", "false")
+            buildConfigField("String", "GITHUB_UPDATE_REPO", "\"\"")
+            buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"play\"")
+        }
+    }
+
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
@@ -86,7 +103,7 @@ android {
 
     splits {
         abi {
-            isEnable = true
+            isEnable = !isBundleTask
             reset()
             if (includeEmulatorAbi) {
                 include("arm64-v8a", "x86_64")

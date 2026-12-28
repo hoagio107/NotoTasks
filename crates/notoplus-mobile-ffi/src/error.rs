@@ -71,3 +71,18 @@ impl From<notoplus_platform::PlatformError> for MobileError {
         }
     }
 }
+
+impl From<notoplus_sync::UpdateError> for MobileError {
+    fn from(value: notoplus_sync::UpdateError) -> Self {
+        match value {
+            notoplus_sync::UpdateError::InvalidRepo(_)
+            | notoplus_sync::UpdateError::InvalidVersion(_)
+            | notoplus_sync::UpdateError::UntrustedUrl(_) => Self::Validation {
+                detail: value.to_string(),
+            },
+            other => Self::Sync {
+                detail: other.to_string(),
+            },
+        }
+    }
+}

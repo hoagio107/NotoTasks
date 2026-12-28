@@ -59,6 +59,7 @@ enum class SettingsPage {
     ALARMS,
     RELIABILITY,
     SYNC,
+    UPDATES,
 }
 
 data class TasksUiState(

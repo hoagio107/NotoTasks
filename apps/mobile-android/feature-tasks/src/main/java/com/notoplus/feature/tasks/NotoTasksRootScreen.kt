@@ -34,6 +34,7 @@ fun NotoTasksRootScreen(
     embeddedGoogleClientId: String,
     pcloudRedirectUri: String,
     googleRedirectUri: String,
+    updateHandler: AppUpdateHandler = PlayStubUpdateHandler,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val ringingAlarm by AlarmSyncCoordinator.activeRingingAlarm.collectAsStateWithLifecycle()
@@ -126,6 +127,7 @@ fun NotoTasksRootScreen(
                             embeddedGoogleClientId = embeddedGoogleClientId,
                             pcloudRedirectUri = pcloudRedirectUri,
                             googleRedirectUri = googleRedirectUri,
+                            updateHandler = updateHandler,
                         )
                     }
 
