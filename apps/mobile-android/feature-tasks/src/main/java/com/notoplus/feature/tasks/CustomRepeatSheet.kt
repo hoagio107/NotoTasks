@@ -260,7 +260,7 @@ internal fun CustomRepeatSheet(
 
             NotoModalActionFooter(
                 cancelDesc = s.cancel,
-                confirmDesc = s.save,
+                confirmDesc = s.confirm,
                 confirmEnabled = true,
                 onCancel = onDismiss,
                 onConfirm = { onApply(encoded) },

@@ -53,4 +53,5 @@ target/
 
 # Tooling / MCP temporary logs
 .playwright-mcp/
+.shrink/
 

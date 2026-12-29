@@ -7,6 +7,7 @@ use crate::copy::copy_for;
 use crate::state::{AppState, NavSection, TaskSubTab};
 use crate::views::count_f32;
 use chrono::{Datelike, Days, Local, NaiveDate, Timelike, Weekday};
+use notoplus_d2d::attachment_badge::draw_task_row_attachments_trail;
 use notoplus_d2d::color::Color;
 use notoplus_d2d::draw::{FontWeight, TextAlign, TextStyle};
 use notoplus_d2d::geom::{Point, Rect};
@@ -547,15 +548,26 @@ fn render_inline_expanded_subtasks(
     consumed + 4.0
 }
 
-fn render_row_right_meta(
+fn render_row_attachments_and_due(
     ui: &mut Ui<'_, Action>,
     state: &AppState,
     row_data: &ProjectedTaskRow,
     inner: &mut Rect,
 ) {
     let p = ui.palette;
-    let vp = &state.prefs.task_view_prefs;
-    let tid = &row_data.source_task_id;
+    if !row_data.attachments.is_empty() && inner.w > 70.0 {
+        let used_w = draw_task_row_attachments_trail(
+            &mut ui.out.draw,
+            inner.right(),
+            inner.cy(),
+            &row_data.attachments,
+            &state.vault_dir,
+            &p,
+        );
+        if used_w > 0.0 {
+            let _ = inner.cut_right(used_w + 8.0);
+        }
+    }
     let combined_due = match (row_data.date_label.trim(), row_data.time_label.trim()) {
         ("", "") => String::new(),
         (d, "") => d.to_string(),
@@ -581,6 +593,18 @@ fn render_row_right_meta(
         );
         let _ = inner.cut_right(6.0);
     }
+}
+
+fn render_row_right_meta(
+    ui: &mut Ui<'_, Action>,
+    state: &AppState,
+    row_data: &ProjectedTaskRow,
+    inner: &mut Rect,
+) {
+    let p = ui.palette;
+    let vp = &state.prefs.task_view_prefs;
+    let tid = &row_data.source_task_id;
+    render_row_attachments_and_due(ui, state, row_data, inner);
 
     if row_data.has_alarm {
         ui.out

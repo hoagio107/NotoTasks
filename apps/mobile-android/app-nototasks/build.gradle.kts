@@ -60,8 +60,8 @@ android {
         applicationId = "com.hoagio107.nototasks"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "2.1.1"
+        versionCode = 13
+        versionName = "2.2.0"
 
         buildConfigField("String", "PCLOUD_CLIENT_ID", "\"${pcloudClientId.replace("\"", "")}\"")
         buildConfigField("String", "GOOGLE_TASKS_CLIENT_ID", "\"${googleTasksClientId.replace("\"", "")}\"")

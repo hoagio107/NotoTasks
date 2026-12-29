@@ -8,11 +8,12 @@ pub use workspace_ops::{
     soft_delete_task_in_snapshot, trashed_root_tasks,
 };
 
+use crate::attachments::MAX_ATTACHMENTS_PER_TASK;
 use crate::error::{DomainError, DomainResult};
 use crate::filters::task_appears_on_date;
 use crate::models::{
-    Priority, ProjectRecord, ReminderMode, ReminderRecord, RepeatConfig, TagRecord, TaskRecord,
-    TasksFileSnapshot, TombstonesRecord,
+    AttachmentRecord, Priority, ProjectRecord, ReminderMode, ReminderRecord, RepeatConfig,
+    TagRecord, TaskRecord, TasksFileSnapshot, TombstonesRecord,
 };
 use crate::recurrence::{
     compute_reminder_timestamp, local_ms_to_naive_date, naive_date_to_local_midnight_ms,
@@ -35,6 +36,7 @@ pub struct NewTaskInput {
     pub tags: Vec<String>,
     pub repeat_config: Option<RepeatConfig>,
     pub reminders: Option<Vec<ReminderRecord>>,
+    pub attachments: Option<Vec<AttachmentRecord>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -51,6 +53,7 @@ pub struct TaskPatch {
     pub tags: Option<Vec<String>>,
     pub repeat_config: Option<Option<RepeatConfig>>,
     pub reminders: Option<Option<Vec<ReminderRecord>>>,
+    pub attachments: Option<Option<Vec<AttachmentRecord>>>,
 }
 
 /// Converts legacy `BlockNote` JSON array descriptions into clean multi-line plain text.
@@ -131,6 +134,7 @@ pub fn create_task_in_snapshot(
         tags,
         repeat_config: input.repeat_config,
         reminders: input.reminders,
+        attachments: input.attachments.filter(|list| !list.is_empty()),
         series_id,
         ..TaskRecord::default()
     };
@@ -235,6 +239,9 @@ fn apply_task_patch_fields(
         task.reminders = rem.filter(|list| !list.is_empty());
     } else if schedule_changed && !reminders_explicitly_patched {
         recalculate_relative_reminders(task, now_ms);
+    }
+    if let Some(atts) = patch.attachments {
+        task.attachments = atts.filter(|list| !list.is_empty());
     }
     task.updated_at = now_ms;
     Ok(cascade)
@@ -1095,4 +1102,58 @@ pub fn create_or_link_project_for_google_list_in_snapshot(
     });
     snapshot.updated_at = now_ms;
     Ok(new_id)
+}
+
+/// Appends an `AttachmentRecord` to a task in `snapshot` (deduplicating by `id`, enforcing cap).
+///
+/// # Errors
+/// Returns `DomainError::TaskNotFound` if the task is absent, or `DomainError::Validation` if the cap is reached.
+pub fn add_attachment_to_task_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    attachment: AttachmentRecord,
+    now_ms: i64,
+) -> DomainResult<()> {
+    let task = find_task_mut(snapshot, task_id)?;
+    let list = task.attachments.get_or_insert_with(Vec::new);
+    if let Some(existing) = list.iter_mut().find(|a| a.id == attachment.id) {
+        *existing = attachment;
+    } else {
+        if list.len() >= MAX_ATTACHMENTS_PER_TASK {
+            return Err(DomainError::Validation(format!(
+                "Maximum {MAX_ATTACHMENTS_PER_TASK} attachments per task reached"
+            )));
+        }
+        list.push(attachment);
+    }
+    task.updated_at = now_ms;
+    snapshot.updated_at = now_ms;
+    Ok(())
+}
+
+/// Removes an attachment by `attachment_id` from a task in `snapshot`, returning the removed record if present.
+///
+/// # Errors
+/// Returns `DomainError::TaskNotFound` if the task is absent.
+pub fn remove_attachment_from_task_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    attachment_id: &str,
+    now_ms: i64,
+) -> DomainResult<Option<AttachmentRecord>> {
+    let task = find_task_mut(snapshot, task_id)?;
+    let mut removed = None;
+    if let Some(list) = task.attachments.as_mut()
+        && let Some(pos) = list.iter().position(|a| a.id == attachment_id)
+    {
+        removed = Some(list.remove(pos));
+        if list.is_empty() {
+            task.attachments = None;
+        }
+    }
+    if removed.is_some() {
+        task.updated_at = now_ms;
+        snapshot.updated_at = now_ms;
+    }
+    Ok(removed)
 }

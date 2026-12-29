@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import com.notoplus.core.rust.NotoCoreRuntime
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.core.ui.i18n.NotoStrings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -234,6 +235,7 @@ internal class TasksSyncDelegate(
                         isSyncError = false,
                         lastSyncedAtMs = rep.syncedAtMs,
                         snackbarMessage = msg,
+                        snackbarTone = NotoToastTone.SUCCESS,
                     )
                 }
                 state.value.editingTask?.id?.let { openId ->
@@ -288,6 +290,7 @@ internal class TasksSyncDelegate(
                 syncStatusMessage = null,
                 isSyncError = false,
                 snackbarMessage = toast ?: st.snackbarMessage,
+                snackbarTone = if (toast != null) NotoToastTone.INFO else st.snackbarTone,
             )
         }
     }
@@ -296,7 +299,13 @@ internal class TasksSyncDelegate(
         val msg = detail?.takeIf { it.isNotBlank() } ?: "Sync failed"
         Log.e(TAG, "Cloud sync/auth error: $msg")
         state.update {
-            it.copy(isSyncing = false, syncStatusMessage = msg, isSyncError = true, snackbarMessage = msg)
+            it.copy(
+                isSyncing = false,
+                syncStatusMessage = msg,
+                isSyncError = true,
+                snackbarMessage = msg,
+                snackbarTone = NotoToastTone.ERROR,
+            )
         }
     }
 

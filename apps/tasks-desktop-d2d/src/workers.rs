@@ -15,7 +15,7 @@ use notoplus_auth::{
 use notoplus_d2d::backend::WindowHandle;
 use notoplus_domain::filters::active_projects;
 use notoplus_domain::models::{
-    CloudSyncProvider, DesktopPrefs, LocaleMode, TasksFileSnapshot, ThemeMode,
+    AttachmentRecord, CloudSyncProvider, DesktopPrefs, LocaleMode, TasksFileSnapshot, ThemeMode,
 };
 use notoplus_domain::recurrence::auto_spawn_missed_tasks;
 use notoplus_platform::{
@@ -32,10 +32,11 @@ use notoplus_storage::{
 };
 use notoplus_sync::{
     AUTO_SYNC_DEBOUNCE_MS, AUTO_SYNC_FOCUS_COOLDOWN_MS, AUTO_UPDATE_CHECK_COOLDOWN_MS,
-    AccessTokenSource, AuthTokenSourceAdapter, DEFAULT_UPDATE_REPO, GoogleTasksApi as _,
-    GoogleTasksEndpoints, GoogleTasksHttpClient, ManualSyncEndpoints, ManualSyncParams,
-    PCloudClient, ReleaseInfo, SyncError, SyncRemoteCache, UpdateCheckOutcome,
-    check_latest_github_release_blocking, download_and_stage_update_blocking, is_nsis_installed,
+    AccessTokenSource, AuthTokenSourceAdapter, DEFAULT_UPDATE_REPO, DriveClient, DriveEndpoints,
+    GoogleTasksApi as _, GoogleTasksEndpoints, GoogleTasksHttpClient, ManualSyncEndpoints,
+    ManualSyncParams, PCloudClient, ReleaseInfo, SyncError, SyncRemoteCache, UpdateCheckOutcome,
+    check_latest_github_release_blocking, download_and_stage_update_blocking,
+    ensure_attachment_downloaded_drive, ensure_attachment_downloaded_pcloud, is_nsis_installed,
     launch_staged_update, load_google_tasks_sync_config, merge_discovered_google_lists,
     run_manual_sync_cached_async, save_google_tasks_sync_config,
     sync_tasks_via_pcloud_and_gtasks_cached, validate_github_repo,
@@ -1203,6 +1204,67 @@ pub(crate) fn spawn_download_and_install_update(
             Ok(release.tag_name.clone())
         })();
         queue.lock().push(WorkerEvent::UpdateInstalled(res));
+        handle.wake();
+    });
+}
+
+/// Downloads a cloud-only attachment lazily on a background thread (Drive or pCloud), verifies SHA-256,
+/// saves it atomically inside `<vault_dir>/attachments/`, and posts `WorkerEvent::AttachmentDownloaded`.
+pub(crate) fn spawn_download_and_open_attachment(
+    state: &AppState,
+    auth_manager: &Arc<AuthSessionManager>,
+    attachment: AttachmentRecord,
+    queue: WorkerQueue,
+    handle: WindowHandle,
+) {
+    let vault_dir = state.vault_dir.clone();
+    let data_dir = state.data_dir.clone();
+    let provider_tag = attachment.cloud_provider.clone().unwrap_or_else(|| {
+        match state.prefs.cloud_sync_provider {
+            CloudSyncProvider::GoogleDrive => "gdrive".to_string(),
+            CloudSyncProvider::PCloud => "pcloud".to_string(),
+        }
+    });
+    let auth_mgr = Arc::clone(auth_manager);
+    let pcloud_meta = state.pcloud_meta.clone();
+    let _ = spawn_thread("d2d-att-download", move || {
+        let res = (|| -> Result<PathBuf, String> {
+            let rt = shared_tokio_runtime()?;
+            if provider_tag == "gdrive" {
+                let cfg = load_client_config(&data_dir, &OsCredentialStore)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| {
+                        "Google OAuth client not configured for Drive download".to_string()
+                    })?;
+                let token_adapter = Arc::new(
+                    AuthTokenSourceAdapter::new(auth_mgr, cfg, GoogleOAuthEndpoints::default())
+                        .map_err(|e| e.to_string())?,
+                );
+                let token_dyn: Arc<dyn AccessTokenSource> = token_adapter;
+                let drive = DriveClient::new(DriveEndpoints::default(), token_dyn)
+                    .map_err(|e| e.to_string())?;
+                rt.block_on(ensure_attachment_downloaded_drive(
+                    &vault_dir,
+                    &attachment,
+                    &drive,
+                ))
+                .map_err(|e| e.to_string())
+            } else {
+                let meta = pcloud_meta.ok_or_else(|| "pCloud account not connected".to_string())?;
+                let bearer = load_active_pcloud_bearer(&data_dir, &OsCredentialStore)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "pCloud access token missing".to_string())?;
+                let pc =
+                    PCloudClient::new(&meta.api_hostname, bearer).map_err(|e| e.to_string())?;
+                rt.block_on(ensure_attachment_downloaded_pcloud(
+                    &vault_dir,
+                    &attachment,
+                    &pc,
+                ))
+                .map_err(|e| e.to_string())
+            }
+        })();
+        queue.lock().push(WorkerEvent::AttachmentDownloaded(res));
         handle.wake();
     });
 }

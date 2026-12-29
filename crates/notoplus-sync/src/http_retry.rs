@@ -55,6 +55,10 @@ pub(crate) enum AuthedBody<'a> {
         content_type: Option<&'a str>,
         text: &'a str,
     },
+    Bytes {
+        content_type: Option<&'a str>,
+        bytes: &'a [u8],
+    },
     Json(&'a serde_json::Value),
 }
 
@@ -83,6 +87,15 @@ pub(crate) async fn send_authed_with_retry(
                     req = req.header(reqwest::header::CONTENT_TYPE, ct);
                 }
                 req = req.body(text.to_string());
+            }
+            AuthedBody::Bytes {
+                content_type,
+                bytes,
+            } => {
+                if let Some(ct) = content_type {
+                    req = req.header(reqwest::header::CONTENT_TYPE, ct);
+                }
+                req = req.body(bytes.to_vec());
             }
             AuthedBody::Json(json) => {
                 req = req.json(json);

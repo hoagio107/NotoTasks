@@ -1,3 +1,4 @@
+use crate::attachments_sync::upload_pending_drive_attachments;
 pub use crate::drive_client::AuthTokenSourceAdapter;
 use crate::drive_client::{
     AccessTokenSource, DRIVE_DATA_FILE_NAME, DriveClient, DriveEndpoints, DriveFileMeta,
@@ -63,7 +64,7 @@ pub struct ManualSyncParams<'a> {
     pub force_full_google_tasks_sync: bool,
 }
 
-fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
+pub(crate) fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
     let before_map: HashMap<&str, String> = before
         .iter()
         .map(|t| (t.id.as_str(), serde_json::to_string(t).unwrap_or_default()))
@@ -253,9 +254,13 @@ async fn sync_drive_snapshot_with_cas(
         let latest_disk: TasksFileSnapshot = load_tasks_snapshot(tasks_path)?;
         let final_reconcile =
             reconcile_tasks_sync_data(&latest_disk, Some(&first_reconcile.merged), now_ms);
-        let final_snapshot = final_reconcile.merged;
-        let needs_push =
-            should_push || final_reconcile.should_push_remote || remote_drive.is_none();
+        let mut final_snapshot = final_reconcile.merged;
+        let uploaded_attachments =
+            upload_pending_drive_attachments(vault_dir, &mut final_snapshot, drive).await?;
+        let needs_push = should_push
+            || final_reconcile.should_push_remote
+            || remote_drive.is_none()
+            || uploaded_attachments > 0;
 
         let mut report = SyncReport {
             pulled_tasks: if first_reconcile.should_save_local {
@@ -301,7 +306,7 @@ async fn sync_drive_snapshot_with_cas(
             target_drive_id = current_meta.map(|m| m.id);
         }
 
-        if final_reconcile.should_save_local || !tasks_path.is_file() {
+        if final_reconcile.should_save_local || uploaded_attachments > 0 || !tasks_path.is_file() {
             if tasks_path.is_file()
                 && let Err(err) = create_rotating_tasks_backup(vault_dir, DEFAULT_MAX_TASK_BACKUPS)
             {

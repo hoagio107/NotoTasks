@@ -197,6 +197,41 @@ fn build_multipart_related_payload(
     (format!("multipart/related; boundary={boundary}"), payload)
 }
 
+fn build_multipart_related_binary_payload(
+    name: &str,
+    parent_folder_id: Option<&str>,
+    mime_type: &str,
+    bytes: &[u8],
+) -> (String, Vec<u8>) {
+    let boundary = format!("notoplus_bin_{}", uuid::Uuid::new_v4().simple());
+    let metadata_json = if let Some(parent) = parent_folder_id {
+        serde_json::json!({
+            "name": name,
+            "mimeType": mime_type,
+            "parents": [parent],
+        })
+    } else {
+        serde_json::json!({
+            "name": name,
+            "mimeType": mime_type,
+        })
+    }
+    .to_string();
+    let header = format!(
+        "--{boundary}\r\n\
+         Content-Type: application/json; charset=UTF-8\r\n\r\n\
+         {metadata_json}\r\n\
+         --{boundary}\r\n\
+         Content-Type: {mime_type}\r\n\r\n"
+    );
+    let footer = format!("\r\n--{boundary}--");
+    let mut payload = Vec::with_capacity(header.len() + bytes.len() + footer.len());
+    payload.extend_from_slice(header.as_bytes());
+    payload.extend_from_slice(bytes);
+    payload.extend_from_slice(footer.as_bytes());
+    (format!("multipart/related; boundary={boundary}"), payload)
+}
+
 fn append_path_segments(base: &str, segments: &[&str]) -> SyncResult<Url> {
     let mut url = Url::parse(base)?;
     {
@@ -587,5 +622,112 @@ impl DriveClient {
             Ok(_) | Err(SyncError::HttpStatus { status: 404, .. }) => Ok(()),
             Err(err) => Err(err),
         }
+    }
+
+    /// Finds or creates a Google Drive folder by exact name within the app's `drive.file` scope.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on auth, transport, or Drive API errors.
+    pub async fn ensure_folder(&self, folder_name: &str) -> SyncResult<String> {
+        let safe = escape_drive_query_literal(folder_name);
+        let q = format!(
+            "name='{safe}' and mimeType='application/vnd.google-apps.folder' and trashed=false"
+        );
+        let mut list_url = Url::parse(&format!("{}/files", self.endpoints.api_base))?;
+        list_url
+            .query_pairs_mut()
+            .append_pair("q", &q)
+            .append_pair("spaces", "drive")
+            .append_pair("pageSize", "1")
+            .append_pair("fields", "files(id,name)");
+        let res = self
+            .send_authed(Method::GET, list_url.as_str(), None, None)
+            .await?;
+        let data: DriveFilesResponse = res.json().await?;
+        if let Some(id) = data
+            .files
+            .into_iter()
+            .find_map(|f| f.id.filter(|s| !s.trim().is_empty()))
+        {
+            return Ok(id);
+        }
+
+        let mut create_url = append_path_segments(&self.endpoints.api_base, &["files"])?;
+        create_url.query_pairs_mut().append_pair("fields", "id");
+        let meta_body = serde_json::json!({
+            "name": folder_name,
+            "mimeType": "application/vnd.google-apps.folder",
+        })
+        .to_string();
+        let created = self
+            .send_authed(
+                Method::POST,
+                create_url.as_str(),
+                Some("application/json; charset=UTF-8"),
+                Some(meta_body),
+            )
+            .await?;
+        let item: DriveFileItem = created.json().await?;
+        item.id
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| SyncError::InvalidPayload {
+                context: "drive create folder",
+                detail: "missing folder id".to_string(),
+            })
+    }
+
+    /// Uploads raw binary bytes into `parent_folder_id` via `multipart/related` and returns the Drive file ID.
+    ///
+    /// # Errors
+    /// Returns `SyncError` on auth, transport, or Drive API upload failures.
+    pub async fn upload_binary_in_folder(
+        &self,
+        parent_folder_id: &str,
+        file_name: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> SyncResult<String> {
+        let (ct, payload) = build_multipart_related_binary_payload(
+            file_name,
+            Some(parent_folder_id),
+            mime_type,
+            bytes,
+        );
+        let mut url = append_path_segments(&self.endpoints.upload_base, &["files"])?;
+        url.query_pairs_mut()
+            .append_pair("uploadType", "multipart")
+            .append_pair("fields", "id");
+        let res = send_authed_with_retry(
+            &self.http,
+            self.token_source.as_ref(),
+            &self.retry_delays_ms,
+            Method::POST,
+            url.as_str(),
+            AuthedBody::Bytes {
+                content_type: Some(&ct),
+                bytes: &payload,
+            },
+        )
+        .await?;
+        let item: DriveFileItem = res.json().await?;
+        item.id
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| SyncError::InvalidPayload {
+                context: "drive upload binary",
+                detail: "missing uploaded file id".to_string(),
+            })
+    }
+
+    /// Downloads raw binary bytes by Google Drive file ID (`alt=media`).
+    ///
+    /// # Errors
+    /// Returns `SyncError` on network, auth, or Drive HTTP error responses.
+    pub async fn download_binary_file(&self, file_id: &str) -> SyncResult<Vec<u8>> {
+        let mut url = append_path_segments(&self.endpoints.api_base, &["files", file_id])?;
+        url.query_pairs_mut().append_pair("alt", "media");
+        let res = self
+            .send_authed(Method::GET, url.as_str(), None, None)
+            .await?;
+        Ok(res.bytes().await?.to_vec())
     }
 }

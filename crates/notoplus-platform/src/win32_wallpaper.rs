@@ -215,6 +215,13 @@ pub(crate) fn read_wallpaper_sample_for_monitor(
     decode_image_rgba(&path, max_dim)
 }
 
+pub(crate) fn decode_image_file_rgba(path: &Path, max_dim: u32) -> Option<WallpaperSample> {
+    if !path.is_file() {
+        return None;
+    }
+    decode_image_rgba(&path.to_string_lossy(), max_dim)
+}
+
 pub(crate) fn system_transparency_enabled() -> bool {
     let key_w = wide(PERSONALIZE_KEY);
     let val_w = wide("EnableTransparency");

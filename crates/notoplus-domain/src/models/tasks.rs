@@ -200,6 +200,25 @@ const fn default_interval() -> u32 {
     1
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentRecord {
+    pub id: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub mime_type: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_file_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_provider: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskRecord {
@@ -234,6 +253,8 @@ pub struct TaskRecord {
     pub duration: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reminders: Option<Vec<ReminderRecord>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Vec<AttachmentRecord>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

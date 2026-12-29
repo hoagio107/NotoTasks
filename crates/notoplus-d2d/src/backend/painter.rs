@@ -8,16 +8,16 @@ use notoplus_platform::to_wide_null;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN,
-    D2D1_GRADIENT_STOP,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_CAP_STYLE_ROUND, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Bitmap, ID2D1Factory, ID2D1Factory1, ID2D1RenderTarget,
-    ID2D1SolidColorBrush, ID2D1StrokeStyle,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
+    D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LAYER_OPTIONS_NONE,
+    D2D1_LAYER_PARAMETERS, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE, ID2D1Bitmap, ID2D1Factory,
+    ID2D1Factory1, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
@@ -28,6 +28,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
     IDWriteTextFormat, IDWriteTextLayout, IDWriteTypography,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_core::Interface;
 use windows_core::{BOOL, PCWSTR};
 use windows_numerics::Vector2;
 
@@ -85,12 +87,17 @@ fn font_exists(dwrite: &IDWriteFactory, family: &str) -> bool {
     ok.is_ok() && exists.as_bool()
 }
 
+const MAX_CACHED_THUMB_BITMAPS: usize = 64;
+
+type CachedThumbEntry = Option<(ID2D1Bitmap, f32, f32)>;
+
 pub struct DWriteCache {
     dwrite: IDWriteFactory,
     ui_font: &'static str,
     icon_font: &'static str,
     formats: Mutex<HashMap<FormatKey, IDWriteTextFormat>>,
     tnum_typography: Option<IDWriteTypography>,
+    thumb_bitmaps: Mutex<HashMap<(usize, String), CachedThumbEntry>>,
 }
 
 impl DWriteCache {
@@ -135,7 +142,66 @@ impl DWriteCache {
             icon_font,
             formats: Mutex::new(HashMap::new()),
             tnum_typography: tnum,
+            thumb_bitmaps: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn thumb_bitmap_for(
+        &self,
+        rt: &ID2D1RenderTarget,
+        path: &str,
+    ) -> Option<(ID2D1Bitmap, f32, f32)> {
+        let rt_key = rt.as_raw() as usize;
+        let cache_key = (rt_key, path.to_string());
+        if let Some(existing) = self.thumb_bitmaps.lock().get(&cache_key) {
+            return existing.clone();
+        }
+        let decoded = notoplus_platform::read_image_thumbnail_rgba(std::path::Path::new(path), 96)
+            .and_then(|sample| {
+                let mut pbgra = vec![0_u8; sample.rgba.len()];
+                for (src, dst) in sample
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(pbgra.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    let a = u16::from(src[3]);
+                    dst[0] = u8::try_from((u16::from(src[2]) * a + 127) / 255).unwrap_or(src[2]);
+                    dst[1] = u8::try_from((u16::from(src[1]) * a + 127) / 255).unwrap_or(src[1]);
+                    dst[2] = u8::try_from((u16::from(src[0]) * a + 127) / 255).unwrap_or(src[0]);
+                    dst[3] = src[3];
+                }
+                let props = D2D1_BITMAP_PROPERTIES {
+                    pixelFormat: D2D1_PIXEL_FORMAT {
+                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                    },
+                    dpiX: 96.0,
+                    dpiY: 96.0,
+                };
+                let size = D2D_SIZE_U {
+                    width: sample.width,
+                    height: sample.height,
+                };
+                let pitch = sample.width.saturating_mul(4);
+                // SAFETY: `pbgra` has exact size `pitch * height` premultiplied BGRA pixels for `rt`.
+                let bmp = unsafe {
+                    rt.CreateBitmap(size, Some(pbgra.as_ptr().cast()), pitch, &raw const props)
+                }
+                .ok()?;
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "Thumbnail dimensions are <= 96px"
+                )]
+                Some((bmp, sample.width as f32, sample.height as f32))
+            });
+        let mut guard = self.thumb_bitmaps.lock();
+        if guard.len() >= MAX_CACHED_THUMB_BITMAPS {
+            guard.clear();
+        }
+        guard.insert(cache_key, decoded.clone());
+        decoded
     }
 
     fn format_for(&self, key: FormatKey) -> Option<IDWriteTextFormat> {
@@ -789,6 +855,9 @@ fn execute_single_cmd(
             size,
             color,
         } => draw_icon_cmd(rt, brush, cache, *rect, glyph, *size, *color),
+        DrawCmd::ImageFile { rect, radius, path } => {
+            draw_image_file_cmd(factory, rt, cache, *rect, *radius, path);
+        }
         DrawCmd::PushClip { rect, radius } => {
             push_clip_cmd(factory, rt, *rect, *radius, clip_is_layer);
         }
@@ -802,6 +871,62 @@ fn execute_single_cmd(
                     unsafe { rt.PopAxisAlignedClip() };
                 }
             }
+        }
+    }
+}
+
+fn draw_image_file_cmd(
+    factory: &ID2D1Factory1,
+    rt: &ID2D1RenderTarget,
+    cache: &DWriteCache,
+    rect: Rect,
+    radius: f32,
+    path: &str,
+) {
+    let Some((bmp, src_w, src_h)) = cache.thumb_bitmap_for(rt, path) else {
+        return;
+    };
+    let dst_aspect = (rect.w / rect.h.max(1.0)).max(0.01);
+    let src_aspect = (src_w / src_h.max(1.0)).max(0.01);
+    let src = if src_aspect > dst_aspect {
+        let crop_w = src_h * dst_aspect;
+        let x0 = (src_w - crop_w) * 0.5;
+        D2D_RECT_F {
+            left: x0,
+            top: 0.0,
+            right: x0 + crop_w,
+            bottom: src_h,
+        }
+    } else {
+        let crop_h = src_w / dst_aspect;
+        let y0 = (src_h - crop_h) * 0.5;
+        D2D_RECT_F {
+            left: 0.0,
+            top: y0,
+            right: src_w,
+            bottom: y0 + crop_h,
+        }
+    };
+    let dst = d2d_rect(rect);
+    let mut local_clips = Vec::with_capacity(1);
+    push_clip_cmd(factory, rt, rect, radius, &mut local_clips);
+    // SAFETY: Drawing cached center-cropped thumbnail bitmap onto live Direct2D render target.
+    unsafe {
+        rt.DrawBitmap(
+            &bmp,
+            Some(&raw const dst),
+            1.0,
+            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+            Some(&raw const src),
+        );
+    }
+    if let Some(is_layer) = local_clips.pop() {
+        if is_layer {
+            // SAFETY: Popping rounded clip layer pushed immediately above.
+            unsafe { rt.PopLayer() };
+        } else {
+            // SAFETY: Popping axis-aligned clip pushed immediately above.
+            unsafe { rt.PopAxisAlignedClip() };
         }
     }
 }

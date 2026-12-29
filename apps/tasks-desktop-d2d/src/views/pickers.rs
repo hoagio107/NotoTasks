@@ -188,48 +188,46 @@ pub(crate) fn render_schedule_calendar_popover(
     viewport: Rect,
     prefer_above: bool,
 ) {
-    if owner == PickerOwner::Detail && state.detail_picker.picking_time {
-        render_time_picker_popover(ui, state, owner, anchor, viewport, prefer_above);
-        return;
-    }
-    let p = ui.palette;
     let is_vi = state.prefs.locale == LocaleMode::Vi;
-    let (cal_month, sub_view, lunar_on, multi_day, start_d, end_d, time_hm) = match owner {
+    let (cal_month, sub_view, multi_day, start_d, end_d) = match owner {
         PickerOwner::QuickAdd => (
             state.quick_add.cal_month,
             state.quick_add.cal_sub_view,
-            state.quick_add.lunar_on,
             state.quick_add.multi_day,
             state.quick_add.date_val,
             state.quick_add.end_date_val,
-            state.quick_add.time_hm,
         ),
         PickerOwner::Detail => (
             state.detail_picker.cal_month,
             state.detail_picker.cal_sub_view,
-            state.detail_picker.lunar_on,
             state.detail_picker.multi_day,
             state.detail_picker.draft_start,
             state.detail_picker.draft_end,
-            state.detail_picker.draft_time_hm,
         ),
     };
 
-    let pop_h = if lunar_on && sub_view == SidebarCalSubView::Date {
-        448.0
+    let pop_h = if sub_view == SidebarCalSubView::Date {
+        424.0
     } else {
-        400.0
+        372.0
     };
-    let pop = anchor_popover(anchor, 340.0, pop_h, viewport, prefer_above);
+    let pop = anchor_popover(anchor, 324.0, pop_h, viewport, prefer_above);
     draw_popover_surface(ui, pop);
     let mut inner = pop.inset(12.0, 10.0);
 
-    // Quick presets 2-row strip: Today / Tomorrow / Next week + Next month / Clear
-    render_cal_presets_row(ui, owner, inner.cut_top(60.0), is_vi);
+    // 4 TickTick-style icon shortcuts (Today / Tomorrow / Next week / Next month)
+    render_cal_presets_row(ui, owner, inner.cut_top(38.0), start_d, end_d, is_vi);
+    let _ = inner.cut_top(6.0);
+    ui.out.draw.line(
+        Point::new(inner.x, inner.y),
+        Point::new(inner.right(), inner.y),
+        1.0,
+        ui.palette.hairline,
+    );
     let _ = inner.cut_top(6.0);
 
-    // Range & Lunar toggles row
-    render_cal_mode_row(ui, owner, inner.cut_top(26.0), multi_day, lunar_on, is_vi);
+    // Multi-day toggle row (lunar calendar is always enabled by default)
+    render_cal_mode_row(ui, owner, inner.cut_top(28.0), multi_day, is_vi);
     let _ = inner.cut_top(6.0);
 
     // Month/Year navigation bar
@@ -241,7 +239,7 @@ pub(crate) fn render_schedule_calendar_popover(
 
     match sub_view {
         SidebarCalSubView::Date => {
-            render_cal_42_grid(ui, owner, inner, cal_month, start_d, end_d, lunar_on, is_vi);
+            render_cal_42_grid(ui, owner, inner, cal_month, start_d, end_d, is_vi);
         }
         SidebarCalSubView::MonthGrid => {
             render_cal_month_grid(ui, owner, inner, cal_month.month(), is_vi);
@@ -251,25 +249,16 @@ pub(crate) fn render_schedule_calendar_popover(
         }
     }
 
-    // Footer: Time button + Done/Save
+    // Footer: Clear date + Done (no Time button)
     let mut frow = ftr;
-    let time_lbl = time_hm.map_or_else(
-        || if is_vi { "Thêm giờ" } else { "Add time" }.to_string(),
-        |(h, m)| format!("{h:02}:{m:02}"),
-    );
-    let tw = (ui.measure(&time_lbl, 12.5, FontWeight::SemiBold, true) + 46.0).clamp(104.0, 156.0);
     pill_button(
         ui,
-        widget_id(("pcal-time", owner)),
-        frow.cut_left(tw),
-        Some(icons::CLOCK),
-        &time_lbl,
-        if time_hm.is_some() {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Secondary
-        },
-        Action::PickerCalToggleTimeView(owner),
+        widget_id(("pcal-clear", owner)),
+        frow.cut_left(92.0),
+        None,
+        if is_vi { "Xoá ngày" } else { "Clear" },
+        ButtonTone::Ghost,
+        Action::PickerCalPreset(owner, -1),
     );
     let done_r = frow.cut_right(82.0);
     pill_button(
@@ -281,58 +270,56 @@ pub(crate) fn render_schedule_calendar_popover(
         ButtonTone::Primary,
         Action::PickerDateCommit(owner),
     );
-    let _ = p;
 }
 
 fn render_cal_presets_row(
     ui: &mut Ui<'_, Action>,
     owner: PickerOwner,
-    mut area: Rect,
+    area: Rect,
+    start_d: Option<NaiveDate>,
+    end_d: Option<NaiveDate>,
     is_vi: bool,
 ) {
-    let row1: [(&str, i64); 3] = [
-        (if is_vi { "Hôm nay" } else { "Today" }, 0),
-        (if is_vi { "Ngày mai" } else { "Tomorrow" }, 1),
-        (if is_vi { "Tuần sau" } else { "Next week" }, 7),
-    ];
-    let r1 = area.cut_top(28.0);
-    let w1 = (r1.w - 8.0) / 3.0;
-    for (idx, (lbl, off)) in row1.into_iter().enumerate() {
-        let r = Rect::new(r1.x + count_f32(idx) * (w1 + 4.0), r1.y, w1, r1.h);
-        pill_button(
-            ui,
-            widget_id(("pcal-pre", owner, idx)),
-            r,
-            None,
-            lbl,
-            ButtonTone::Secondary,
-            Action::PickerCalPreset(owner, off),
-        );
-    }
-    let _ = area.cut_top(4.0);
-    let r2 = area.cut_top(28.0);
-    let w2 = (r2.w - 4.0) * 0.5;
-    let row2: [(&str, i64, ButtonTone); 2] = [
+    let today = Local::now().date_naive();
+    let presets: [(&str, &str, i64, NaiveDate); 4] = [
         (
+            icons::SUN,
+            if is_vi { "Hôm nay" } else { "Today" },
+            0,
+            today,
+        ),
+        (
+            icons::CALENDAR_DAY,
+            if is_vi { "Ngày mai" } else { "Tomorrow" },
+            1,
+            today + Days::new(1),
+        ),
+        (
+            icons::CALENDAR,
+            if is_vi { "Tuần sau" } else { "Next week" },
+            7,
+            today + Days::new(7),
+        ),
+        (
+            icons::MOON,
             if is_vi { "Tháng sau" } else { "Next month" },
             30,
-            ButtonTone::Secondary,
-        ),
-        (
-            if is_vi { "Xoá ngày" } else { "Clear date" },
-            -1,
-            ButtonTone::Ghost,
+            today + Days::new(30),
         ),
     ];
-    for (idx, (lbl, off, tone)) in row2.into_iter().enumerate() {
-        let r = Rect::new(r2.x + count_f32(idx) * (w2 + 4.0), r2.y, w2, r2.h);
-        pill_button(
+    let col_w = area.w / 4.0;
+    for (idx, (glyph, tip, off, target_day)) in presets.into_iter().enumerate() {
+        let slot = Rect::new(area.x + count_f32(idx) * col_w, area.y, col_w, area.h);
+        let btn_r = slot.center(36.0, 36.0);
+        let active = start_d == Some(target_day) && end_d.is_none();
+        icon_button(
             ui,
-            widget_id(("pcal-pre", owner, idx + 3)),
-            r,
-            None,
-            lbl,
-            tone,
+            widget_id(("pcal-pre", owner, idx)),
+            btn_r,
+            glyph,
+            16.0,
+            active,
+            tip,
             Action::PickerCalPreset(owner, off),
         );
     }
@@ -343,36 +330,41 @@ fn render_cal_mode_row(
     owner: PickerOwner,
     mut row: Rect,
     multi_day: bool,
-    lunar_on: bool,
     is_vi: bool,
 ) {
-    let range_r = row.cut_left(136.0);
-    pill_button(
+    let p = ui.palette;
+    let sw_r = row.cut_right(38.0).center(38.0, 20.0);
+    switch_control(
         ui,
         widget_id(("pcal-multi", owner)),
-        range_r,
-        Some(icons::CALENDAR_DAY),
-        if is_vi { "Nhiều ngày" } else { "Multi-day" },
-        if multi_day {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Ghost
-        },
+        sw_r,
+        multi_day,
         Action::PickerCalToggleMultiDay(owner),
     );
-    let lun_r = row.cut_right(92.0);
-    pill_button(
-        ui,
-        widget_id(("pcal-lunar", owner)),
-        lun_r,
-        Some(icons::MOON),
-        if is_vi { "Âm lịch" } else { "Lunar" },
-        if lunar_on {
-            ButtonTone::Primary
+    let _ = row.cut_right(6.0);
+    let mut lbl_r = row;
+    ui.out.draw.icon(
+        lbl_r.cut_left(18.0),
+        icons::CALENDAR_DAY,
+        13.5,
+        if multi_day { p.accent } else { p.muted },
+    );
+    let _ = lbl_r.cut_left(6.0);
+    ui.out.draw.text(
+        lbl_r,
+        if is_vi {
+            "Công việc nhiều ngày"
         } else {
-            ButtonTone::Ghost
+            "Multi-day"
         },
-        Action::PickerCalToggleLunar(owner),
+        TextStyle::new(12.5, FontWeight::Medium, p.text),
+    );
+    ui.click_spot(
+        widget_id(("pcal-multi-lbl", owner)),
+        row,
+        Action::PickerCalToggleMultiDay(owner),
+        CursorKind::Hand,
+        None,
     );
 }
 
@@ -465,7 +457,6 @@ fn render_cal_42_grid(
     cal_month: NaiveDate,
     start_d: Option<NaiveDate>,
     end_d: Option<NaiveDate>,
-    lunar_on: bool,
     is_vi: bool,
 ) {
     let pal = ui.palette;
@@ -512,7 +503,7 @@ fn render_cal_42_grid(
             idx,
             cell_r,
             day,
-            (in_month, is_endpoint, in_range, day == today, lunar_on),
+            (in_month, is_endpoint, in_range, day == today),
         );
     }
 }
@@ -523,9 +514,9 @@ fn render_cal_day_cell(
     idx: u64,
     cell_r: Rect,
     day: NaiveDate,
-    flags: (bool, bool, bool, bool, bool),
+    flags: (bool, bool, bool, bool),
 ) {
-    let (in_month, is_endpoint, in_range, is_today, lunar_on) = flags;
+    let (in_month, is_endpoint, in_range, is_today) = flags;
     let pal = ui.palette;
     let id = widget_id(("pcal-day", owner, idx));
     if is_endpoint {
@@ -547,46 +538,36 @@ fn render_cal_day_cell(
     } else {
         pal.text
     };
-    if lunar_on {
-        let mut inner = cell_r;
-        let top = inner.cut_top(inner.h * 0.56);
-        ui.out.draw.text(
-            top,
-            format!("{}", day.day()),
-            TextStyle::new(12.0, FontWeight::Medium, num_fg)
-                .align(TextAlign::Center)
-                .tabular(),
-        );
-        let lun = solar_to_lunar(day);
-        let l_str = if lun.day == 1 {
-            format!("{}/{}", lun.day, lun.month)
-        } else {
-            format!("{}", lun.day)
-        };
-        let special = l_str.contains('/') || l_str == "15";
-        let l_fg = if is_endpoint {
-            pal.on_accent.alpha(0.85)
-        } else if special {
-            pal.accent
-        } else {
-            pal.muted.alpha(if in_month { 0.85 } else { 0.35 })
-        };
-        ui.out.draw.text(
-            inner,
-            l_str,
-            TextStyle::new(9.0, FontWeight::Regular, l_fg)
-                .align(TextAlign::Center)
-                .tabular(),
-        );
+    let mut inner = cell_r;
+    let top = inner.cut_top(inner.h * 0.56);
+    ui.out.draw.text(
+        top,
+        format!("{}", day.day()),
+        TextStyle::new(12.0, FontWeight::Medium, num_fg)
+            .align(TextAlign::Center)
+            .tabular(),
+    );
+    let lun = solar_to_lunar(day);
+    let l_str = if lun.day == 1 {
+        format!("{}/{}", lun.day, lun.month)
     } else {
-        ui.out.draw.text(
-            cell_r,
-            format!("{}", day.day()),
-            TextStyle::new(12.5, FontWeight::Medium, num_fg)
-                .align(TextAlign::Center)
-                .tabular(),
-        );
-    }
+        format!("{}", lun.day)
+    };
+    let special = l_str.contains('/') || l_str == "15";
+    let l_fg = if is_endpoint {
+        pal.on_accent.alpha(0.85)
+    } else if special {
+        pal.accent
+    } else {
+        pal.muted.alpha(if in_month { 0.85 } else { 0.35 })
+    };
+    ui.out.draw.text(
+        inner,
+        l_str,
+        TextStyle::new(9.0, FontWeight::Regular, l_fg)
+            .align(TextAlign::Center)
+            .tabular(),
+    );
     ui.click_spot(
         id,
         cell_r,
@@ -699,180 +680,78 @@ pub(crate) fn render_time_picker_popover(
     viewport: Rect,
     prefer_above: bool,
 ) {
-    let p = ui.palette;
     let is_vi = state.prefs.locale == LocaleMode::Vi;
-    let (hm, pick_min) = match owner {
+    let (hm, pick_min, kb_mode, hh_buf, mm_buf, scope_key, hh_target, mm_target) = match owner {
         PickerOwner::QuickAdd => (
             state.quick_add.time_hm,
             state.quick_add.time_picking_minutes,
+            state.quick_add.time_keyboard_mode,
+            &state.quick_add.time_hh_buf,
+            &state.quick_add.time_mm_buf,
+            "qa-time",
+            InputTarget::QuickAddTimeHh,
+            InputTarget::QuickAddTimeMm,
         ),
         PickerOwner::Detail => (
             state.detail_picker.draft_time_hm,
             state.detail_picker.time_picking_minutes,
+            state.detail_picker.time_keyboard_mode,
+            &state.detail_picker.time_hh_buf,
+            &state.detail_picker.time_mm_buf,
+            "det-time",
+            InputTarget::DetailTimeHh,
+            InputTarget::DetailTimeMm,
         ),
     };
     let (h24, min) = hm.unwrap_or((9, 0));
-    let is_pm = h24 >= 12;
-    let h12 = match h24 % 12 {
-        0 => 12,
-        n => n,
-    };
-
-    let pop = anchor_popover(anchor, 300.0, 290.0, viewport, prefer_above);
+    let pop_h = notoplus_d2d::clock_dial::recommended_clock_height(kb_mode, false);
+    let pop = anchor_popover(anchor, 304.0, pop_h, viewport, prefer_above);
     draw_popover_surface(ui, pop);
-    let mut inner = pop.inset(14.0, 12.0);
+    let inner = pop.inset(16.0, 14.0);
 
-    // 64x64 HH : MM + AM/PM top display
-    let mut top = inner.cut_top(68.0);
-    let hh_r = top.cut_left(64.0).center(64.0, 64.0);
-    let colon_r = top.cut_left(18.0);
-    let mm_r = top.cut_left(64.0).center(64.0, 64.0);
-    let _ = top.cut_left(12.0);
-    let ampm = top.cut_left(58.0);
-
-    for (box_r, val, active, to_min, k) in [
-        (hh_r, format!("{h12:02}"), !pick_min, false, "hh"),
-        (mm_r, format!("{min:02}"), pick_min, true, "mm"),
-    ] {
-        ui.out
-            .draw
-            .fill_rect(box_r, 10.0, if active { p.accent_soft } else { p.card });
-        ui.out
-            .draw
-            .stroke_rect(box_r, 10.0, 1.2, if active { p.accent } else { p.hairline });
-        ui.out.draw.text(
-            box_r,
-            val,
-            TextStyle::new(
-                26.0,
-                FontWeight::Bold,
-                if active { p.accent } else { p.text },
-            )
-            .align(TextAlign::Center)
-            .tabular(),
-        );
-        ui.click_spot(
-            widget_id(("pt-mode", owner, k)),
-            box_r,
-            Action::PickerTimeSelectMode(owner, to_min),
-            CursorKind::Hand,
-            None,
-        );
-    }
-    ui.out.draw.text(
-        colon_r,
-        ":",
-        TextStyle::new(24.0, FontWeight::Bold, p.muted).align(TextAlign::Center),
-    );
-    let am_r = Rect::new(ampm.x, ampm.y + 2.0, ampm.w, 30.0);
-    let pm_r = Rect::new(ampm.x, ampm.y + 36.0, ampm.w, 30.0);
-    pill_button(
+    notoplus_d2d::clock_dial::render_radial_clock_picker(
         ui,
-        widget_id(("pt-am", owner)),
-        am_r,
-        None,
-        "AM",
-        if is_pm {
-            ButtonTone::Secondary
-        } else {
-            ButtonTone::Primary
+        inner,
+        notoplus_d2d::clock_dial::ClockDialState {
+            scope_key,
+            hour24: h24,
+            minute: min,
+            picking_minutes: pick_min,
+            keyboard_mode: kb_mode,
+            hh_buf,
+            mm_buf,
         },
-        Action::PickerTimeSetPm(owner, false),
-    );
-    pill_button(
-        ui,
-        widget_id(("pt-pm", owner)),
-        pm_r,
-        None,
-        "PM",
-        if is_pm {
-            ButtonTone::Primary
-        } else {
-            ButtonTone::Secondary
+        notoplus_d2d::clock_dial::ClockDialLabels {
+            title: if is_vi { "Chọn giờ" } else { "Select Time" },
+            hour_hint: if is_vi { "Giờ" } else { "Hour" },
+            minute_hint: if is_vi { "Phút" } else { "Minute" },
+            keyboard_tip: if is_vi {
+                "Nhập bằng bàn phím"
+            } else {
+                "Keyboard input"
+            },
+            dial_tip: if is_vi {
+                "Chọn bằng đồng hồ"
+            } else {
+                "Clock dial"
+            },
+            clear_label: if is_vi { "Xoá giờ" } else { "Clear" },
+            confirm_label: "OK",
         },
-        Action::PickerTimeSetPm(owner, true),
+        notoplus_d2d::clock_dial::ClockDialActions {
+            on_select_hours: Action::PickerTimeSelectMode(owner, false),
+            on_select_minutes: Action::PickerTimeSelectMode(owner, true),
+            on_set_am: Action::PickerTimeSetPm(owner, false),
+            on_set_pm: Action::PickerTimeSetPm(owner, true),
+            on_pick_hour12: move |hh| Action::PickerTimePickHour12(owner, hh),
+            on_pick_minute: move |mm| Action::PickerTimePickMinute(owner, mm),
+            on_focus_hh: Action::FocusInput(hh_target),
+            on_focus_mm: Action::FocusInput(mm_target),
+            on_toggle_keyboard: Action::PickerTimeToggleKeyboard(owner),
+            on_clear: Action::PickerTimeSet(owner, None),
+            on_confirm: Action::PickerTimeConfirm(owner),
+        },
     );
-
-    let _ = inner.cut_top(10.0);
-    let ftr = inner.cut_bottom(32.0);
-    let _ = inner.cut_bottom(8.0);
-    render_time_clock_grid(ui, owner, inner, pick_min, h12, min);
-
-    let mut fr = ftr;
-    pill_button(
-        ui,
-        widget_id(("pt-clear", owner)),
-        fr.cut_left(86.0),
-        None,
-        if is_vi { "Xoá giờ" } else { "Clear" },
-        ButtonTone::Ghost,
-        Action::PickerTimeSet(owner, None),
-    );
-    pill_button(
-        ui,
-        widget_id(("pt-done", owner)),
-        fr.cut_right(82.0),
-        None,
-        if is_vi { "Xong" } else { "Done" },
-        ButtonTone::Primary,
-        Action::PickerTimeSet(owner, Some((h24, min))),
-    );
-}
-
-fn render_time_clock_grid(
-    ui: &mut Ui<'_, Action>,
-    owner: PickerOwner,
-    inner: Rect,
-    pick_min: bool,
-    h12: u32,
-    min: u32,
-) {
-    let pal = ui.palette;
-    let cw = inner.w / 4.0;
-    let ch = (inner.h / 3.0).floor().max(34.0);
-    for idx in 0..12_u32 {
-        let col = usize::try_from(idx % 4).unwrap_or(0);
-        let row = usize::try_from(idx / 4).unwrap_or(0);
-        let cell = Rect::new(
-            inner.x + count_f32(col) * cw + 3.0,
-            inner.y + count_f32(row) * ch + 3.0,
-            cw - 6.0,
-            ch - 6.0,
-        );
-        let (lbl, active, act) = if pick_min {
-            let mm = idx * 5;
-            (
-                format!("{mm:02}"),
-                min == mm,
-                Action::PickerTimePickMinute(owner, mm),
-            )
-        } else {
-            let hh = idx + 1;
-            (
-                format!("{hh}"),
-                h12 == hh,
-                Action::PickerTimePickHour12(owner, hh),
-            )
-        };
-        let id = widget_id(("pt-cell", owner, pick_min, idx));
-        if active {
-            ui.out.draw.fill_rect(cell, 7.0, pal.accent);
-        } else if ui.is_hovered(id) {
-            ui.out.draw.fill_rect(cell, 7.0, pal.glow);
-        }
-        ui.out.draw.text(
-            cell,
-            lbl,
-            TextStyle::new(
-                13.0,
-                FontWeight::SemiBold,
-                if active { pal.on_accent } else { pal.text },
-            )
-            .align(TextAlign::Center)
-            .tabular(),
-        );
-        ui.click_spot(id, cell, act, CursorKind::Hand, None);
-    }
 }
 
 // ============================================================================

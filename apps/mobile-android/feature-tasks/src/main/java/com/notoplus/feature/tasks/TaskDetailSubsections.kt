@@ -7,19 +7,26 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DateRange
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.NightsStay
+import androidx.compose.material.icons.rounded.Today
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,17 +50,16 @@ import com.notoplus.core.rust.AppLocale
 import com.notoplus.core.ui.components.NotoBadge
 import com.notoplus.core.ui.components.NotoChip
 import com.notoplus.core.ui.components.NotoConfirmDialog
+import com.notoplus.core.ui.components.NotoDivider
 import com.notoplus.core.ui.components.NotoInputField
+import com.notoplus.core.ui.components.NotoListItem
 import com.notoplus.core.ui.components.NotoProgressBar
 import com.notoplus.core.ui.components.NotoSecondaryButton
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
-import com.notoplus.core.ui.theme.parseHexColor
-import uniffi.notoplus_mobile_ffi.ProjectDto
-import uniffi.notoplus_mobile_ffi.ProjectSectionDto
 import uniffi.notoplus_mobile_ffi.SubtaskDto
-import uniffi.notoplus_mobile_ffi.TagDto
 import uniffi.notoplus_mobile_ffi.TaskDetailDto
+import java.util.Calendar
 
 @Composable
 internal fun TaskRepeatPickerPanel(
@@ -63,120 +69,66 @@ internal fun TaskRepeatPickerPanel(
     dateFormat: AppDateFormat,
     onSetRepeatJson: (String?) -> Unit,
     onSplit: (() -> Unit)? = null,
+    anchorDateMs: Long? = null,
 ) {
     val c = NotoThemeTokens.colors
     val s = LocalNotoStrings.current
     var customOpen by remember { mutableStateOf(false) }
     val activeKey = remember(repeatConfigJson) { TaskDateHelpers.detectRepeatPresetKey(repeatConfigJson) }
     val interval = remember(repeatConfigJson) { TaskDateHelpers.extractRepeatInterval(repeatConfigJson) }
+    val anchorCal = remember(anchorDateMs) { Calendar.getInstance().apply { timeInMillis = anchorDateMs ?: TaskDateHelpers.localMidnightMs() } }
+    val wdIdx = when (val dow = anchorCal.get(Calendar.DAY_OF_WEEK)) { Calendar.SUNDAY -> 6; else -> dow - Calendar.MONDAY }
+    val wdStr = s.weekdaysShort.getOrElse(wdIdx) { "" }
+    val dayOfMonth = anchorCal.get(Calendar.DAY_OF_MONTH)
+    val monthNum = anchorCal.get(Calendar.MONTH) + 1
     val presets = listOf(
-        TaskDateHelpers.REPEAT_OFF to s.repeatOff,
-        TaskDateHelpers.REPEAT_DAILY to s.repeatDaily,
-        TaskDateHelpers.REPEAT_WEEKDAYS to s.repeatWeekdays,
-        TaskDateHelpers.REPEAT_WEEKLY to s.repeatWeekly,
-        TaskDateHelpers.REPEAT_MONTHLY to s.repeatMonthly,
-        TaskDateHelpers.REPEAT_YEARLY to s.repeatYearly,
-        TaskDateHelpers.REPEAT_LUNAR_MONTHLY to s.repeatLunarMonthly,
-        TaskDateHelpers.REPEAT_LUNAR_YEARLY to s.repeatLunarYearly,
+        Triple(TaskDateHelpers.REPEAT_OFF, s.repeatOff, Icons.Rounded.Block),
+        Triple(TaskDateHelpers.REPEAT_DAILY, s.repeatDaily, Icons.Rounded.Today),
+        Triple(TaskDateHelpers.REPEAT_WEEKLY, "${s.repeatWeekly} ($wdStr)", Icons.Rounded.DateRange),
+        Triple(TaskDateHelpers.REPEAT_MONTHLY, "${s.repeatMonthly} ($dayOfMonth)", Icons.Rounded.CalendarMonth),
+        Triple(TaskDateHelpers.REPEAT_YEARLY, "${s.repeatYearly} ($dayOfMonth/$monthNum)", Icons.Rounded.EventRepeat),
+        Triple(TaskDateHelpers.REPEAT_WEEKDAYS, s.repeatWeekdays, Icons.Rounded.WorkOutline),
+        Triple(TaskDateHelpers.REPEAT_LUNAR_MONTHLY, s.repeatLunarMonthly, Icons.Rounded.NightsStay),
+        Triple(TaskDateHelpers.REPEAT_LUNAR_YEARLY, s.repeatLunarYearly, Icons.Rounded.NightsStay),
     )
 
-    DetailPanelBox {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(s.repeatLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            if (repeatSummary.isNotBlank()) NotoBadge(repeatSummary, c.primary)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        if (repeatSummary.isNotBlank()) {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { NotoBadge(repeatSummary, c.primary) }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for ((key, label) in presets) {
-                NotoChip(label, activeKey == key, { onSetRepeatJson(TaskDateHelpers.buildRepeatConfigJson(key, if (key == activeKey) interval else 1)) })
-            }
-            NotoChip(s.repeatCustomLabel, activeKey == TaskDateHelpers.REPEAT_CUSTOM, { customOpen = true })
+        presets.forEachIndexed { idx, (key, label, icon) ->
+            if (idx > 0) NotoDivider()
+            val selected = activeKey == key
+            NotoListItem(
+                title = label,
+                leadingIcon = icon,
+                leadingTint = if (selected) c.primary else c.textMuted,
+                selected = selected,
+                onClick = { onSetRepeatJson(TaskDateHelpers.buildRepeatConfigJson(key, if (selected) interval else 1)) },
+            )
         }
+        NotoDivider()
+        NotoListItem(
+            title = s.repeatCustomLabel,
+            leadingIcon = Icons.Rounded.Tune,
+            leadingTint = if (activeKey == TaskDateHelpers.REPEAT_CUSTOM) c.primary else c.textMuted,
+            selected = activeKey == TaskDateHelpers.REPEAT_CUSTOM,
+            hasChevron = true,
+            onClick = { customOpen = true },
+        )
         if (activeKey != TaskDateHelpers.REPEAT_OFF && activeKey != TaskDateHelpers.REPEAT_WEEKDAYS && activeKey != TaskDateHelpers.REPEAT_CUSTOM) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("${s.repeatIntervalLabel}:", color = c.textMuted, fontSize = 12.sp)
-                for (n in listOf(1, 2, 3, 4, 7)) {
-                    NotoChip("${n}x", interval == n, { TaskDateHelpers.buildRepeatConfigJson(activeKey, n)?.let(onSetRepeatJson) })
-                }
+            NotoDivider(inset = 0.dp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("${s.repeatIntervalLabel}:", color = c.textMuted, fontSize = 13.sp)
+                for (n in listOf(1, 2, 3, 4, 7)) NotoChip("${n}x", interval == n, { TaskDateHelpers.buildRepeatConfigJson(activeKey, n)?.let(onSetRepeatJson) })
             }
         }
         if (onSplit != null && !repeatConfigJson.isNullOrBlank()) {
-            NotoSecondaryButton(text = s.repeatSplitOccurrence, onClick = onSplit, modifier = Modifier.fillMaxWidth())
+            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) { NotoSecondaryButton(s.repeatSplitOccurrence, onSplit, Modifier.fillMaxWidth()) }
         }
     }
     if (customOpen) {
         CustomRepeatSheet(repeatConfigJson, locale, dateFormat, { customOpen = false; onSetRepeatJson(it) }, { customOpen = false })
-    }
-}
-
-@Composable
-internal fun TaskProjectPickerPanel(
-    selectedProjectId: String?,
-    selectedSectionId: String?,
-    projects: List<ProjectDto>,
-    projectSections: List<ProjectSectionDto>,
-    onSelectProject: (String?) -> Unit,
-    onSelectSection: ((String?) -> Unit)? = null,
-) {
-    val c = NotoThemeTokens.colors
-    val s = LocalNotoStrings.current
-    val visibleProjects = remember(projects, selectedProjectId) { projects.filter { !it.isArchived || it.id == selectedProjectId } }
-
-    DetailPanelBox {
-        Text(s.projectLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NotoChip(s.tabInbox, selectedProjectId == null, { onSelectProject(null) })
-            for (proj in visibleProjects) {
-                NotoChip(proj.name, selectedProjectId == proj.id, { onSelectProject(proj.id) }, dotColor = parseHexColor(proj.colorHex, c.primary))
-            }
-        }
-        if (selectedProjectId != null && projectSections.isNotEmpty() && onSelectSection != null) {
-            Text(s.sectionLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                NotoChip(s.sectionUnassigned, selectedSectionId == null, { onSelectSection(null) })
-                for (sec in projectSections) NotoChip(sec.name, selectedSectionId == sec.id, { onSelectSection(sec.id) })
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun TaskTagsPickerPanel(
-    key: Any,
-    selectedTags: List<String>,
-    allTags: List<TagDto>,
-    onChangeTags: (List<String>) -> Unit,
-) {
-    val c = NotoThemeTokens.colors
-    val s = LocalNotoStrings.current
-    var newTag by remember(key) { mutableStateOf("") }
-    val tagColors = remember(allTags, c.primary) { buildTagColorMap(allTags, c.primary) }
-
-    DetailPanelBox {
-        Text(s.tagsLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val q = newTag.trim().removePrefix("#").lowercase()
-            val candidateTags = (selectedTags + allTags.map { it.name })
-                .distinctBy { it.lowercase() }
-                .filter { q.isEmpty() || it.lowercase().contains(q) }
-            for (tag in candidateTags) {
-                val active = selectedTags.any { it.equals(tag, ignoreCase = true) }
-                NotoChip("#$tag", active, {
-                    val next = if (active) selectedTags.filterNot { it.equals(tag, ignoreCase = true) } else selectedTags + tag
-                    onChangeTags(next)
-                }, dotColor = tagColors[tag.lowercase()] ?: c.primary)
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            NotoInputField(newTag, { newTag = it }, s.addTagHint, modifier = Modifier.weight(1f))
-            IconButton(onClick = {
-                val clean = newTag.trim().removePrefix("#")
-                if (clean.isNotEmpty() && selectedTags.none { it.equals(clean, ignoreCase = true) }) {
-                    onChangeTags(selectedTags + clean)
-                    newTag = ""
-                }
-            }) { Icon(Icons.Rounded.Add, contentDescription = s.create, tint = c.primary) }
-        }
     }
 }
 
@@ -264,7 +216,9 @@ internal fun TaskDetailDialogs(
         var editText by remember(sub.id) { mutableStateOf(sub.title) }
         AlertDialog(
             onDismissRequest = onDismissSubtaskDialogs,
-            containerColor = c.surface,
+            containerColor = c.popover,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textMuted,
             title = { Text(s.edit, color = c.textPrimary, fontWeight = FontWeight.SemiBold) },
             text = { NotoInputField(editText, { editText = it }, s.subtasksLabel) },
             confirmButton = {
@@ -285,7 +239,9 @@ internal fun TaskDetailDialogs(
         if (!detail.repeatConfigJson.isNullOrBlank()) {
             AlertDialog(
                 onDismissRequest = onDismissDeleteTask,
-                containerColor = c.surface,
+                containerColor = c.popover,
+                titleContentColor = c.textPrimary,
+                textContentColor = c.textMuted,
                 title = { Text(s.confirmDeleteTitle, color = c.textPrimary, fontWeight = FontWeight.SemiBold) },
                 text = { Text(detail.title, color = c.textMuted, fontSize = 14.sp) },
                 confirmButton = {

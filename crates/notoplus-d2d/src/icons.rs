@@ -99,6 +99,9 @@ pub const ARROW_LEFT: &str = "\u{E72B}";
 pub const BUG: &str = "\u{EBE8}";
 pub const VOLUME: &str = "\u{E767}";
 pub const SLIDERS: &str = "\u{E9E9}";
+pub const KEYBOARD: &str = "\u{E765}";
+pub const ATTACH: &str = "\u{E723}";
+pub const CLOUD_DOWNLOAD: &str = "\u{EBD3}";
 
 /// Maps GPUI project icon IDs (`"folder"`, `"briefcase"`, `"code"`, etc.) to Segoe Fluent glyphs.
 #[must_use]

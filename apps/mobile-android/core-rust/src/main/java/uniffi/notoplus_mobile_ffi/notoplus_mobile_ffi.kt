@@ -929,6 +929,12 @@ internal open class UniffiVTableCallbackInterfaceAndroidSecretBridge(
 
 
 
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -990,6 +996,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_mobileauthengine_update_google_ta
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_subtask(
 ): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_task_attachment(
+): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_apply_account_vault_transition(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_archive_project_with_tasks(
@@ -1025,6 +1033,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_disconnect_clou
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_duplicate_task(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_empty_trash(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_ensure_attachment_local_path(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_eisenhower_matrix(
 ): Short
@@ -1075,6 +1085,8 @@ fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_quick_create_fr
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_record_focus_session(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_reload_from_disk(
+): Short
+fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_remove_task_attachment(
 ): Short
 fun uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_rename_project_section(
 ): Short
@@ -1222,6 +1234,8 @@ fun uniffi_notoplus_mobile_ffi_fn_constructor_tasksmobileengine_new(`vaultDir`: 
 ): Pointer
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_subtask(`ptr`: Pointer,`parentId`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_task_attachment(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,`fileName`: RustBuffer.ByValue,`mimeType`: RustBuffer.ByValue,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_apply_account_vault_transition(`ptr`: Pointer,`mergeLocal`: Byte,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_archive_project_with_tasks(`ptr`: Pointer,`projectId`: RustBuffer.ByValue,`completePending`: Byte,uniffi_out_err: UniffiRustCallStatus, 
@@ -1258,6 +1272,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_duplicate_task(`ptr`:
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_empty_trash(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Int
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_ensure_attachment_local_path(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_eisenhower_matrix(`ptr`: Pointer,`locale`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_get_habit_detail(`ptr`: Pointer,`habitId`: RustBuffer.ByValue,`dateMs`: Long,`heatmapWeeks`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1307,6 +1323,8 @@ fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_quick_create_from_nat
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_record_focus_session(`ptr`: Pointer,`session`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_reload_from_disk(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_remove_task_attachment(`ptr`: Pointer,`taskId`: RustBuffer.ByValue,`attachmentId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_rename_project_section(`ptr`: Pointer,`sectionId`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1561,6 +1579,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_subtask() != 41143.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_add_task_attachment() != 54340.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_apply_account_vault_transition() != 29813.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1613,6 +1634,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_empty_trash() != 12225.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_ensure_attachment_local_path() != 45579.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_get_eisenhower_matrix() != 58022.toShort()) {
@@ -1688,6 +1712,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_reload_from_disk() != 24325.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_remove_task_attachment() != 30301.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_notoplus_mobile_ffi_checksum_method_tasksmobileengine_rename_project_section() != 42008.toShort()) {
@@ -2157,6 +2184,25 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
         val byteBuf = toUtf8(value)
         buf.putInt(byteBuf.limit())
         buf.put(byteBuf)
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
+    override fun read(buf: ByteBuffer): ByteArray {
+        val len = buf.getInt()
+        val byteArr = ByteArray(len)
+        buf.get(byteArr)
+        return byteArr
+    }
+    override fun allocationSize(value: ByteArray): ULong {
+        return 4UL + value.size.toULong()
+    }
+    override fun write(value: ByteArray, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        buf.put(value)
     }
 }
 
@@ -2855,6 +2901,14 @@ public interface TasksMobileEngineInterface {
     fun `addSubtask`(`parentId`: kotlin.String, `title`: kotlin.String): kotlin.String
     
     /**
+     * Stores raw attachment bytes into the active account's isolated vault (`attachments/`) and links it to `task_id`.
+     *
+     * # Errors
+     * Returns `MobileError::Validation` or `MobileError::Storage`.
+     */
+    fun `addTaskAttachment`(`taskId`: kotlin.String, `fileName`: kotlin.String, `mimeType`: kotlin.String?, `bytes`: kotlin.ByteArray): AttachmentDto
+    
+    /**
      * Completes a paused Local -> Cloud transition after user chooses Merge vs Keep Separate.
      *
      * # Errors
@@ -2987,6 +3041,15 @@ public interface TasksMobileEngineInterface {
      */
     fun `emptyTrash`(): kotlin.UInt
     
+    /**
+     * Ensures an attachment file exists locally inside the active vault (downloading lazily from
+     * Google Drive or pCloud on first open/preview) and returns its absolute local file path.
+     *
+     * # Errors
+     * Returns `MobileError::NotFound`, `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+     */
+    fun `ensureAttachmentLocalPath`(`taskId`: kotlin.String, `attachmentId`: kotlin.String): kotlin.String
+    
     fun `getEisenhowerMatrix`(`locale`: kotlin.String): MatrixViewDto
     
     fun `getHabitDetail`(`habitId`: kotlin.String, `dateMs`: kotlin.Long, `heatmapWeeks`: kotlin.Int): HabitDetailDto?
@@ -3098,6 +3161,14 @@ public interface TasksMobileEngineInterface {
      * Returns `MobileError::Storage` if reading or writing auto-spawned updates fails.
      */
     fun `reloadFromDisk`()
+    
+    /**
+     * Unlinks an attachment from `task_id` and removes its local cached file if no other task references it.
+     *
+     * # Errors
+     * Returns `MobileError::NotFound` or `MobileError::Storage`.
+     */
+    fun `removeTaskAttachment`(`taskId`: kotlin.String, `attachmentId`: kotlin.String)
     
     /**
      * Renames an existing project section.
@@ -3380,6 +3451,25 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCallWithError(MobileException) { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_subtask(
         it, FfiConverterString.lower(`parentId`),FfiConverterString.lower(`title`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Stores raw attachment bytes into the active account's isolated vault (`attachments/`) and links it to `task_id`.
+     *
+     * # Errors
+     * Returns `MobileError::Validation` or `MobileError::Storage`.
+     */
+    @Throws(MobileException::class)override fun `addTaskAttachment`(`taskId`: kotlin.String, `fileName`: kotlin.String, `mimeType`: kotlin.String?, `bytes`: kotlin.ByteArray): AttachmentDto {
+            return FfiConverterTypeAttachmentDto.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_add_task_attachment(
+        it, FfiConverterString.lower(`taskId`),FfiConverterString.lower(`fileName`),FfiConverterOptionalString.lower(`mimeType`),FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     )
@@ -3701,6 +3791,26 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCallWithError(MobileException) { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_empty_trash(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Ensures an attachment file exists locally inside the active vault (downloading lazily from
+     * Google Drive or pCloud on first open/preview) and returns its absolute local file path.
+     *
+     * # Errors
+     * Returns `MobileError::NotFound`, `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+     */
+    @Throws(MobileException::class)override fun `ensureAttachmentLocalPath`(`taskId`: kotlin.String, `attachmentId`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_ensure_attachment_local_path(
+        it, FfiConverterString.lower(`taskId`),FfiConverterString.lower(`attachmentId`),_status)
 }
     }
     )
@@ -4068,6 +4178,24 @@ open class TasksMobileEngine: Disposable, AutoCloseable, TasksMobileEngineInterf
     uniffiRustCallWithError(MobileException) { _status ->
     UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_reload_from_disk(
         it, _status)
+}
+    }
+    
+    
+
+    
+    /**
+     * Unlinks an attachment from `task_id` and removes its local cached file if no other task references it.
+     *
+     * # Errors
+     * Returns `MobileError::NotFound` or `MobileError::Storage`.
+     */
+    @Throws(MobileException::class)override fun `removeTaskAttachment`(`taskId`: kotlin.String, `attachmentId`: kotlin.String)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(MobileException) { _status ->
+    UniffiLib.INSTANCE.uniffi_notoplus_mobile_ffi_fn_method_tasksmobileengine_remove_task_attachment(
+        it, FfiConverterString.lower(`taskId`),FfiConverterString.lower(`attachmentId`),_status)
 }
     }
     
@@ -4551,6 +4679,78 @@ public object FfiConverterTypeAccountVaultTransitionDto: FfiConverterRustBuffer<
             FfiConverterUInt.write(value.`localProjectsCount`, buf)
             FfiConverterUInt.write(value.`localHabitsCount`, buf)
             FfiConverterUInt.write(value.`localFocusCount`, buf)
+    }
+}
+
+
+
+data class AttachmentDto (
+    var `id`: kotlin.String, 
+    var `name`: kotlin.String, 
+    var `mimeType`: kotlin.String, 
+    var `sizeBytes`: kotlin.ULong, 
+    var `sizeLabel`: kotlin.String, 
+    var `kind`: kotlin.String, 
+    var `badgeLabel`: kotlin.String, 
+    var `accentRgb`: kotlin.UInt, 
+    var `isVisualMedia`: kotlin.Boolean, 
+    var `localPath`: kotlin.String?, 
+    var `isCloudSynced`: kotlin.Boolean, 
+    var `createdAtMs`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeAttachmentDto: FfiConverterRustBuffer<AttachmentDto> {
+    override fun read(buf: ByteBuffer): AttachmentDto {
+        return AttachmentDto(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: AttachmentDto) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`mimeType`) +
+            FfiConverterULong.allocationSize(value.`sizeBytes`) +
+            FfiConverterString.allocationSize(value.`sizeLabel`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`badgeLabel`) +
+            FfiConverterUInt.allocationSize(value.`accentRgb`) +
+            FfiConverterBoolean.allocationSize(value.`isVisualMedia`) +
+            FfiConverterOptionalString.allocationSize(value.`localPath`) +
+            FfiConverterBoolean.allocationSize(value.`isCloudSynced`) +
+            FfiConverterLong.allocationSize(value.`createdAtMs`)
+    )
+
+    override fun write(value: AttachmentDto, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`mimeType`, buf)
+            FfiConverterULong.write(value.`sizeBytes`, buf)
+            FfiConverterString.write(value.`sizeLabel`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`badgeLabel`, buf)
+            FfiConverterUInt.write(value.`accentRgb`, buf)
+            FfiConverterBoolean.write(value.`isVisualMedia`, buf)
+            FfiConverterOptionalString.write(value.`localPath`, buf)
+            FfiConverterBoolean.write(value.`isCloudSynced`, buf)
+            FfiConverterLong.write(value.`createdAtMs`, buf)
     }
 }
 
@@ -6170,6 +6370,7 @@ data class TaskDetailDto (
     var `repeatSummary`: kotlin.String, 
     var `reminders`: List<ReminderDto>, 
     var `subtasks`: List<SubtaskDto>, 
+    var `attachments`: List<AttachmentDto>, 
     var `createdAtMs`: kotlin.Long, 
     var `updatedAtMs`: kotlin.Long
 ) {
@@ -6200,6 +6401,7 @@ public object FfiConverterTypeTaskDetailDto: FfiConverterRustBuffer<TaskDetailDt
             FfiConverterString.read(buf),
             FfiConverterSequenceTypeReminderDto.read(buf),
             FfiConverterSequenceTypeSubtaskDto.read(buf),
+            FfiConverterSequenceTypeAttachmentDto.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterLong.read(buf),
         )
@@ -6223,6 +6425,7 @@ public object FfiConverterTypeTaskDetailDto: FfiConverterRustBuffer<TaskDetailDt
             FfiConverterString.allocationSize(value.`repeatSummary`) +
             FfiConverterSequenceTypeReminderDto.allocationSize(value.`reminders`) +
             FfiConverterSequenceTypeSubtaskDto.allocationSize(value.`subtasks`) +
+            FfiConverterSequenceTypeAttachmentDto.allocationSize(value.`attachments`) +
             FfiConverterLong.allocationSize(value.`createdAtMs`) +
             FfiConverterLong.allocationSize(value.`updatedAtMs`)
     )
@@ -6245,6 +6448,7 @@ public object FfiConverterTypeTaskDetailDto: FfiConverterRustBuffer<TaskDetailDt
             FfiConverterString.write(value.`repeatSummary`, buf)
             FfiConverterSequenceTypeReminderDto.write(value.`reminders`, buf)
             FfiConverterSequenceTypeSubtaskDto.write(value.`subtasks`, buf)
+            FfiConverterSequenceTypeAttachmentDto.write(value.`attachments`, buf)
             FfiConverterLong.write(value.`createdAtMs`, buf)
             FfiConverterLong.write(value.`updatedAtMs`, buf)
     }
@@ -6347,6 +6551,7 @@ data class TaskRowDto (
     var `hasRepeat`: kotlin.Boolean, 
     var `hasReminder`: kotlin.Boolean, 
     var `hasAlarm`: kotlin.Boolean, 
+    var `attachments`: List<AttachmentDto>, 
     var `sortTimeMs`: kotlin.Long, 
     var `sortOrder`: kotlin.Double
 ) {
@@ -6382,6 +6587,7 @@ public object FfiConverterTypeTaskRowDto: FfiConverterRustBuffer<TaskRowDto> {
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterBoolean.read(buf),
+            FfiConverterSequenceTypeAttachmentDto.read(buf),
             FfiConverterLong.read(buf),
             FfiConverterDouble.read(buf),
         )
@@ -6410,6 +6616,7 @@ public object FfiConverterTypeTaskRowDto: FfiConverterRustBuffer<TaskRowDto> {
             FfiConverterBoolean.allocationSize(value.`hasRepeat`) +
             FfiConverterBoolean.allocationSize(value.`hasReminder`) +
             FfiConverterBoolean.allocationSize(value.`hasAlarm`) +
+            FfiConverterSequenceTypeAttachmentDto.allocationSize(value.`attachments`) +
             FfiConverterLong.allocationSize(value.`sortTimeMs`) +
             FfiConverterDouble.allocationSize(value.`sortOrder`)
     )
@@ -6437,6 +6644,7 @@ public object FfiConverterTypeTaskRowDto: FfiConverterRustBuffer<TaskRowDto> {
             FfiConverterBoolean.write(value.`hasRepeat`, buf)
             FfiConverterBoolean.write(value.`hasReminder`, buf)
             FfiConverterBoolean.write(value.`hasAlarm`, buf)
+            FfiConverterSequenceTypeAttachmentDto.write(value.`attachments`, buf)
             FfiConverterLong.write(value.`sortTimeMs`, buf)
             FfiConverterDouble.write(value.`sortOrder`, buf)
     }
@@ -7771,6 +7979,34 @@ public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.Str
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterString.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeAttachmentDto: FfiConverterRustBuffer<List<AttachmentDto>> {
+    override fun read(buf: ByteBuffer): List<AttachmentDto> {
+        val len = buf.getInt()
+        return List<AttachmentDto>(len) {
+            FfiConverterTypeAttachmentDto.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<AttachmentDto>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeAttachmentDto.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<AttachmentDto>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeAttachmentDto.write(it, buf)
         }
     }
 }

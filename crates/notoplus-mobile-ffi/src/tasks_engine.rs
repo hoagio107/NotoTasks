@@ -2,10 +2,11 @@ use crate::auth_engine::MobileAuthEngine;
 use crate::dto_auth::{AccountVaultTransitionDto, MobileCloudProvider};
 use crate::dto_habits::{HabitDetailDto, HabitRowDto, HabitUpsertInputDto};
 use crate::dto_tasks::{
-    FilteredTasksViewDto, FocusSessionDto, MatrixViewDto, MobileMatrixQuadrant, MobileStatsRange,
-    MobileTaskViewMode, ParsedNaturalTaskDto, ProjectDto, ProjectSectionDto, RecurringOverviewDto,
-    ScheduledAlarmDto, TagDto, TaskCreateInputDto, TaskDetailDto, TaskFilterQueryDto, TaskRowDto,
-    TaskUpdatePatchDto, TasksStatisticsDto, TasksSyncReportDto, WeekDayCellDto, WidgetDashboardDto,
+    AttachmentDto, FilteredTasksViewDto, FocusSessionDto, MatrixViewDto, MobileMatrixQuadrant,
+    MobileStatsRange, MobileTaskViewMode, ParsedNaturalTaskDto, ProjectDto, ProjectSectionDto,
+    RecurringOverviewDto, ScheduledAlarmDto, TagDto, TaskCreateInputDto, TaskDetailDto,
+    TaskFilterQueryDto, TaskRowDto, TaskUpdatePatchDto, TasksStatisticsDto, TasksSyncReportDto,
+    WeekDayCellDto, WidgetDashboardDto,
 };
 use crate::error::{MobileError, MobileResult};
 use crate::habits_helpers::{build_habit_detail_dto, habit_row_to_dto, habit_upsert_from_dto};
@@ -35,25 +36,28 @@ use notoplus_domain::tasks_analytics::{
     partition_recurring_tasks,
 };
 use notoplus_domain::tasks_ops::{
-    NewTaskInput, add_subtask_in_snapshot, apply_matrix_drop_in_snapshot,
-    create_project_in_snapshot, create_section_in_snapshot, create_tag_in_snapshot,
-    create_task_in_snapshot, delete_project_in_snapshot, delete_section_in_snapshot,
-    delete_tag_in_snapshot, duplicate_task_in_snapshot, empty_trash_in_snapshot,
-    move_task_to_section_in_snapshot, purge_task_permanently_in_snapshot,
-    rename_section_in_snapshot, rename_subtask_in_snapshot, rename_tag_in_snapshot,
-    reorder_projects_in_snapshot, reorder_tasks_by_ids, reschedule_task_to_date,
-    restore_task_from_trash_in_snapshot, sections_for_project, soft_delete_task_in_snapshot,
-    toggle_archive_project_in_snapshot, update_project_in_snapshot, update_tag_color_in_snapshot,
-    update_task_in_snapshot,
+    NewTaskInput, add_attachment_to_task_in_snapshot, add_subtask_in_snapshot,
+    apply_matrix_drop_in_snapshot, create_project_in_snapshot, create_section_in_snapshot,
+    create_tag_in_snapshot, create_task_in_snapshot, delete_project_in_snapshot,
+    delete_section_in_snapshot, delete_tag_in_snapshot, duplicate_task_in_snapshot,
+    empty_trash_in_snapshot, move_task_to_section_in_snapshot, purge_task_permanently_in_snapshot,
+    remove_attachment_from_task_in_snapshot, rename_section_in_snapshot,
+    rename_subtask_in_snapshot, rename_tag_in_snapshot, reorder_projects_in_snapshot,
+    reorder_tasks_by_ids, reschedule_task_to_date, restore_task_from_trash_in_snapshot,
+    sections_for_project, soft_delete_task_in_snapshot, toggle_archive_project_in_snapshot,
+    update_project_in_snapshot, update_tag_color_in_snapshot, update_task_in_snapshot,
 };
 use notoplus_storage::{
     PendingOnboardingMarker, VaultProfileKey, clear_pending_onboarding_marker,
-    ensure_vault_structure, inspect_vault_data, load_pending_onboarding_marker,
-    load_tasks_snapshot, merge_local_vault_into_target, save_pending_onboarding_marker,
-    save_tasks_snapshot, vault_dir_for_profile, wipe_cloud_profile_vault_cache,
+    delete_attachment_file, ensure_vault_structure, existing_local_attachment_path,
+    inspect_vault_data, load_pending_onboarding_marker, load_tasks_snapshot,
+    merge_local_vault_into_target, save_pending_onboarding_marker, save_tasks_snapshot,
+    store_attachment_bytes, vault_dir_for_profile, wipe_cloud_profile_vault_cache,
 };
 use notoplus_sync::{
-    DirtyTracker, ManualSyncEndpoints, ManualSyncParams, PCloudClient, SyncSingleFlight,
+    AccessTokenSource, AuthTokenSourceAdapter, DirtyTracker, DriveClient, DriveEndpoints,
+    ManualSyncEndpoints, ManualSyncParams, PCloudClient, SyncSingleFlight,
+    ensure_attachment_downloaded_drive, ensure_attachment_downloaded_pcloud,
     reconcile_tasks_sync_data, run_manual_sync_async, sync_tasks_via_pcloud_and_gtasks,
 };
 use parking_lot::{Mutex, RwLock};
@@ -379,8 +383,9 @@ impl TasksMobileEngine {
     #[must_use]
     pub fn query_tasks(&self, query: TaskFilterQueryDto) -> FilteredTasksViewDto {
         let now = now_epoch_ms();
+        let vault_dir = self.auth.current_vault_dir();
         let snap = self.snapshot.read();
-        query_tasks_in_snapshot(&snap, query, now)
+        query_tasks_in_snapshot(&snap, query, now, &vault_dir)
     }
 
     #[must_use]
@@ -389,8 +394,9 @@ impl TasksMobileEngine {
         reason = "UniFFI exported methods accept owned String values"
     )]
     pub fn get_task_detail(&self, task_id: String, locale: String) -> Option<TaskDetailDto> {
+        let vault_dir = self.auth.current_vault_dir();
         let snap = self.snapshot.read();
-        build_task_detail_dto(&snap, &task_id, parse_locale(&locale))
+        build_task_detail_dto(&snap, &task_id, parse_locale(&locale), &vault_dir)
     }
 
     /// Creates a new task and returns its UUID.
@@ -571,8 +577,9 @@ impl TasksMobileEngine {
         reason = "UniFFI exported methods accept owned String values"
     )]
     pub fn list_trashed_tasks(&self, locale: String) -> Vec<TaskRowDto> {
+        let vault_dir = self.auth.current_vault_dir();
         let snap = self.snapshot.read();
-        build_trashed_task_rows(&snap, parse_locale(&locale))
+        build_trashed_task_rows(&snap, parse_locale(&locale), &vault_dir)
     }
 
     /// Reorders tasks according to the provided ordered ID list.
@@ -879,8 +886,9 @@ impl TasksMobileEngine {
     pub fn get_eisenhower_matrix(&self, locale: String) -> MatrixViewDto {
         let today = Local::now().date_naive();
         let now = now_epoch_ms();
+        let vault_dir = self.auth.current_vault_dir();
         let snap = self.snapshot.read();
-        build_matrix_view_dto(&snap, today, now, parse_locale(&locale))
+        build_matrix_view_dto(&snap, today, now, parse_locale(&locale), &vault_dir)
     }
 
     /// Reclassifies a task into an Eisenhower Matrix quadrant (updating priority & schedule).
@@ -1029,18 +1037,23 @@ impl TasksMobileEngine {
         let loc = parse_locale(&locale);
         let today = Local::now().date_naive();
         let now = now_epoch_ms();
+        let vault_dir = self.auth.current_vault_dir();
         let (active, ended) = {
             let snap = self.snapshot.read();
             let ov = partition_recurring_tasks(&snap);
             let active = ov
                 .active
                 .iter()
-                .filter_map(|t| build_recurring_series_item_dto(&snap, t, today, now, loc))
+                .filter_map(|t| {
+                    build_recurring_series_item_dto(&snap, t, today, now, loc, &vault_dir)
+                })
                 .collect();
             let ended = ov
                 .ended
                 .iter()
-                .filter_map(|t| build_recurring_series_item_dto(&snap, t, today, now, loc))
+                .filter_map(|t| {
+                    build_recurring_series_item_dto(&snap, t, today, now, loc, &vault_dir)
+                })
                 .collect();
             drop(snap);
             (active, ended)
@@ -1129,6 +1142,7 @@ impl TasksMobileEngine {
                 tags: parsed.tags,
                 repeat_config: parsed.repeat_config,
                 reminders: (!parsed.reminders.is_empty()).then_some(parsed.reminders),
+                attachments: None,
             };
             create_task_in_snapshot(snap, input, now).map_err(Into::into)
         })
@@ -1184,6 +1198,7 @@ impl TasksMobileEngine {
             now
         });
         let strings = strings_for(parse_locale(&locale));
+        let vault_dir = self.auth.current_vault_dir();
         let (today_count, inbox_count, overdue_count, items) = {
             let snap = self.snapshot.read();
             let view = filter_tasks_for_view(
@@ -1203,7 +1218,11 @@ impl TasksMobileEngine {
                 .iter()
                 .take(30)
                 .map(|r| {
-                    TaskRowDto::from_projected(r, by_id.get(r.source_task_id.as_str()).copied())
+                    TaskRowDto::from_projected(
+                        r,
+                        by_id.get(r.source_task_id.as_str()).copied(),
+                        &vault_dir,
+                    )
                 })
                 .collect();
             drop(snap);
@@ -1578,5 +1597,137 @@ impl TasksMobileEngine {
                 .insert(session_id, now);
             Ok(())
         })
+    }
+
+    /// Stores raw attachment bytes into the active account's isolated vault (`attachments/`) and links it to `task_id`.
+    ///
+    /// # Errors
+    /// Returns `MobileError::Validation` or `MobileError::Storage`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "UniFFI exported methods accept owned String/Vec values"
+    )]
+    pub fn add_task_attachment(
+        &self,
+        task_id: String,
+        file_name: String,
+        mime_type: Option<String>,
+        bytes: Vec<u8>,
+    ) -> MobileResult<AttachmentDto> {
+        let vault_dir = self.auth.current_vault_dir();
+        let now = now_epoch_ms();
+        let (record, _) =
+            store_attachment_bytes(&vault_dir, &file_name, mime_type.as_deref(), &bytes, now)?;
+        let dto = AttachmentDto::from_record(&record, &vault_dir);
+        let attach_res = self.mutate_and_save(|snap, ts| {
+            add_attachment_to_task_in_snapshot(snap, &task_id, record.clone(), ts)
+                .map_err(Into::into)
+        });
+        if let Err(err) = attach_res {
+            let _ = delete_attachment_file(&vault_dir, &record);
+            return Err(err);
+        }
+        Ok(dto)
+    }
+
+    /// Unlinks an attachment from `task_id` and removes its local cached file if no other task references it.
+    ///
+    /// # Errors
+    /// Returns `MobileError::NotFound` or `MobileError::Storage`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "UniFFI exported methods accept owned String values"
+    )]
+    pub fn remove_task_attachment(
+        &self,
+        task_id: String,
+        attachment_id: String,
+    ) -> MobileResult<()> {
+        let vault_dir = self.auth.current_vault_dir();
+        let removed_and_still_used = self.mutate_and_save(|snap, now| {
+            let removed =
+                remove_attachment_from_task_in_snapshot(snap, &task_id, &attachment_id, now)?;
+            let still_used = removed.as_ref().is_some_and(|rem| {
+                snap.tasks.iter().any(|t| {
+                    t.attachments
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|a| a.id == rem.id))
+                })
+            });
+            Ok((removed, still_used))
+        })?;
+        if let (Some(rem), false) = removed_and_still_used {
+            let _ = delete_attachment_file(&vault_dir, &rem);
+        }
+        Ok(())
+    }
+
+    /// Ensures an attachment file exists locally inside the active vault (downloading lazily from
+    /// Google Drive or pCloud on first open/preview) and returns its absolute local file path.
+    ///
+    /// # Errors
+    /// Returns `MobileError::NotFound`, `MobileError::Auth`, `MobileError::Sync`, or `MobileError::Storage`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "UniFFI exported methods accept owned String values"
+    )]
+    pub fn ensure_attachment_local_path(
+        &self,
+        task_id: String,
+        attachment_id: String,
+    ) -> MobileResult<String> {
+        let vault_dir = self.auth.current_vault_dir();
+        let att = {
+            let snap = self.snapshot.read();
+            snap.tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .and_then(|t| t.attachments.as_ref())
+                .and_then(|list| list.iter().find(|a| a.id == attachment_id))
+                .cloned()
+                .ok_or_else(|| MobileError::NotFound {
+                    detail: format!("Attachment {attachment_id} not found on task {task_id}"),
+                })?
+        };
+        if let Some(existing) = existing_local_attachment_path(&vault_dir, &att) {
+            return Ok(existing.to_string_lossy().into_owned());
+        }
+        let rt = shared_mobile_runtime()?;
+        let provider_tag =
+            att.cloud_provider
+                .as_deref()
+                .unwrap_or_else(|| match self.auth.get_cloud_provider() {
+                    MobileCloudProvider::GoogleDrive => "gdrive",
+                    MobileCloudProvider::PCloud => "pcloud",
+                });
+        let downloaded = if provider_tag == "gdrive" {
+            let (auth_manager, client_cfg) =
+                self.auth
+                    .google_drive_sync_context()
+                    .ok_or_else(|| MobileError::Auth {
+                        detail: "Google account not connected to download attachment".to_string(),
+                    })?;
+            let token_adapter = Arc::new(AuthTokenSourceAdapter::new(
+                auth_manager,
+                client_cfg,
+                ManualSyncEndpoints::default().oauth,
+            )?);
+            let token_dyn: Arc<dyn AccessTokenSource> = token_adapter;
+            let drive = DriveClient::new(DriveEndpoints::default(), token_dyn)?;
+            rt.block_on(ensure_attachment_downloaded_drive(&vault_dir, &att, &drive))?
+        } else {
+            let meta = self.auth.pcloud_meta().ok_or_else(|| MobileError::Auth {
+                detail: "pCloud account not connected to download attachment".to_string(),
+            })?;
+            let bearer = self
+                .auth
+                .load_pcloud_token()?
+                .ok_or_else(|| MobileError::Auth {
+                    detail: "pCloud token missing in Android Keystore".to_string(),
+                })?;
+            let pc = PCloudClient::new(&meta.api_hostname, bearer)?;
+            rt.block_on(ensure_attachment_downloaded_pcloud(&vault_dir, &att, &pc))?
+        };
+        Ok(downloaded.to_string_lossy().into_owned())
     }
 }

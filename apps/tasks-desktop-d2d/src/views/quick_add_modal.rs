@@ -16,6 +16,7 @@ use crate::views::pickers::{
 use crate::views::rail::FERN_RAIL_WIDTH;
 use crate::views::tasks_list::priority_ring_color;
 use chrono::Local;
+use notoplus_d2d::attachment_badge::draw_attachment_thumb_or_badge;
 use notoplus_d2d::color::Color;
 use notoplus_d2d::draw::{FontWeight, TextAlign, TextStyle};
 use notoplus_d2d::geom::{Point, Rect};
@@ -111,6 +112,34 @@ pub(crate) fn render_floating_quick_add_fab(
     );
 }
 
+fn measure_quick_add_subtasks_metrics(
+    qr: &crate::state::QuickAddRichState,
+) -> (bool, bool, f32, f32) {
+    let has_sub_list = !qr.subtasks.is_empty();
+    let show_sub_input = qr.show_subtasks_area || !qr.subtask_input.text().trim().is_empty();
+    let sub_list_raw_h: f32 = qr
+        .subtasks
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| {
+            26.0 + count_f32(s.children.len()) * 24.0
+                + if qr.adding_child_for == Some(idx) {
+                    28.0
+                } else {
+                    0.0
+                }
+        })
+        .sum();
+    let sub_list_h = sub_list_raw_h.min(144.0);
+    let sub_h = sub_list_h
+        + if show_sub_input {
+            if has_sub_list { 32.0 } else { 30.0 }
+        } else {
+            0.0
+        };
+    (has_sub_list, show_sub_input, sub_list_raw_h, sub_h)
+}
+
 /// Floating 640px Rich Quick Add Popover directly above FAB with NO dark scrim.
 pub(crate) fn render_rich_quick_add_modal(
     ui: &mut Ui<'_, Action>,
@@ -144,22 +173,14 @@ pub(crate) fn render_rich_quick_add_modal(
     let nlp_chips = collect_nlp_chips(state);
     let desc_lines = qr.desc.text().split('\n').count().clamp(1, 4);
     let desc_h = borderless_multiline_height(desc_lines, 13.0).clamp(26.0, 86.0);
-    let sub_rows = qr
-        .subtasks
-        .iter()
-        .map(|s| 1 + s.children.len())
-        .sum::<usize>()
-        + usize::from(qr.adding_child_for.is_some());
-    let sub_h = if qr.show_subtasks_area {
-        (count_f32(sub_rows) * 28.0 + 44.0).min(184.0)
-    } else {
-        0.0
-    };
+    let (has_sub_list, show_sub_input, sub_list_raw_h, sub_h) =
+        measure_quick_add_subtasks_metrics(qr);
     let hint_h = if hints.is_empty() { 0.0 } else { 28.0 };
     let nlp_h = if nlp_chips.is_empty() { 0.0 } else { 28.0 };
+    let att_h = if qr.attachments.is_empty() { 0.0 } else { 32.0 };
     let prop_rows_h = estimate_prop_bar_height(ui, state, card_w - 32.0);
-    let card_h =
-        (122.0 + desc_h + prop_rows_h + sub_h + hint_h + nlp_h).min((viewport.h - 96.0).max(200.0));
+    let card_h = (122.0 + desc_h + prop_rows_h + sub_h + att_h + hint_h + nlp_h)
+        .min((viewport.h - 96.0).max(200.0));
     let card = Rect::new(
         (viewport.right() - right_px - card_w).max(16.0),
         (viewport.bottom() - 84.0 - card_h).max(viewport.y + 12.0),
@@ -209,8 +230,20 @@ pub(crate) fn render_rich_quick_add_modal(
     );
     let _ = inner.cut_top(6.0);
 
-    if qr.show_subtasks_area {
-        render_quick_add_subtasks_area(ui, state, inner.cut_top(sub_h));
+    if sub_h > 0.0 {
+        render_quick_add_subtasks_area(
+            ui,
+            state,
+            inner.cut_top(sub_h),
+            has_sub_list,
+            show_sub_input,
+            sub_list_raw_h,
+        );
+        let _ = inner.cut_top(6.0);
+    }
+
+    if att_h > 0.0 {
+        render_quick_add_attachments_strip(ui, state, inner.cut_top(26.0));
         let _ = inner.cut_top(6.0);
     }
 
@@ -232,6 +265,42 @@ pub(crate) fn render_rich_quick_add_modal(
     if let Some(sub) = qr.active_sub_popover {
         let anchor = active_anchor.unwrap_or_else(|| Rect::new(card.x + 16.0, card.y, 36.0, 34.0));
         render_quick_add_sub_popover(ui, state, sub, anchor, viewport);
+    }
+}
+
+fn render_quick_add_attachments_strip(ui: &mut Ui<'_, Action>, state: &AppState, rect: Rect) {
+    let p = ui.palette;
+    let mut cx = rect.x;
+    for (idx, att) in state.quick_add.attachments.iter().enumerate() {
+        let name_w = ui
+            .measure(&att.name, 11.5, FontWeight::Medium, false)
+            .min(118.0);
+        let chip_w = (22.0 + 6.0 + name_w + 20.0).min(rect.right() - cx);
+        if chip_w < 56.0 {
+            break;
+        }
+        let chip_r = Rect::new(cx, rect.y, chip_w, 26.0);
+        ui.out.draw.fill_rect(chip_r, 7.0, p.card);
+        ui.out.draw.stroke_rect(chip_r, 7.0, 1.0, p.hairline);
+        let mut ci = chip_r.inset(4.0, 3.0);
+        let thumb_r = ci.cut_left(20.0).center(20.0, 20.0);
+        draw_attachment_thumb_or_badge(&mut ui.out.draw, thumb_r, att, &state.vault_dir, &p);
+        let _ = ci.cut_left(5.0);
+        let rm_r = ci.cut_right(16.0);
+        ui.out.draw.icon(rm_r, icons::CLOSE, 8.5, p.muted);
+        ui.click_spot(
+            widget_id(("qa-att-rm", idx)),
+            rm_r,
+            Action::QuickAddRemoveAttachment(att.id.clone()),
+            CursorKind::Hand,
+            None,
+        );
+        ui.out.draw.text(
+            ci,
+            &att.name,
+            TextStyle::new(11.5, FontWeight::Medium, p.text),
+        );
+        cx += chip_w + 6.0;
     }
 }
 
@@ -386,49 +455,57 @@ fn collect_nlp_chips(state: &AppState) -> Vec<(String, Color)> {
     out
 }
 
-fn render_quick_add_subtasks_area(ui: &mut Ui<'_, Action>, state: &AppState, mut rect: Rect) {
+fn render_quick_add_subtasks_area(
+    ui: &mut Ui<'_, Action>,
+    state: &AppState,
+    mut rect: Rect,
+    has_sub_list: bool,
+    show_sub_input: bool,
+    sub_list_raw_h: f32,
+) {
     let p = ui.palette;
     let copy = copy_for(state.prefs.locale);
     let is_vi = state.prefs.locale == LocaleMode::Vi;
     let qr = &state.quick_add;
 
-    let mut add_sr = rect.cut_bottom(30.0);
-    let _ = rect.cut_bottom(6.0);
-    let plus_r = add_sr.cut_right(32.0);
-    let _ = add_sr.cut_right(6.0);
-    text_input_styled(
-        ui,
-        widget_id(("input", InputTarget::QuickAddSubtask)),
-        add_sr,
-        &qr.subtask_input,
-        copy.subtask_placeholder,
-        13.0,
-        FontWeight::Regular,
-        false,
-        Action::FocusInput(InputTarget::QuickAddSubtask),
-    );
-    pill_button(
-        ui,
-        widget_id("qa-sub-add"),
-        plus_r,
-        Some(icons::ADD),
-        "",
-        ButtonTone::Secondary,
-        Action::QuickAddAddSubtask,
-    );
+    if show_sub_input {
+        let mut add_sr = rect.cut_bottom(30.0);
+        if has_sub_list {
+            let _ = rect.cut_bottom(2.0);
+        }
+        let plus_r = add_sr.cut_right(32.0);
+        let _ = add_sr.cut_right(6.0);
+        text_input_styled(
+            ui,
+            widget_id(("input", InputTarget::QuickAddSubtask)),
+            add_sr,
+            &qr.subtask_input,
+            copy.subtask_placeholder,
+            13.0,
+            FontWeight::Regular,
+            false,
+            Action::FocusInput(InputTarget::QuickAddSubtask),
+        );
+        pill_button(
+            ui,
+            widget_id("qa-sub-add"),
+            plus_r,
+            Some(icons::ADD),
+            "",
+            ButtonTone::Secondary,
+            Action::QuickAddAddSubtask,
+        );
+    }
 
-    let total_rows = qr
-        .subtasks
-        .iter()
-        .map(|s| 1 + s.children.len())
-        .sum::<usize>()
-        + usize::from(qr.adding_child_for.is_some());
-    let est_h = count_f32(total_rows) * 28.0 + 4.0;
-    let sy = ui.register_scroll(widget_id("qa-sub-scroll"), rect, est_h);
+    if !has_sub_list {
+        return;
+    }
+
+    let sy = ui.register_scroll(widget_id("qa-sub-scroll"), rect, sub_list_raw_h);
     ui.push_clip(rect, 4.0);
     let mut y = rect.y - sy;
     for (idx, sub) in qr.subtasks.iter().enumerate() {
-        let mut sr = Rect::new(rect.x, y, rect.w, 26.0);
+        let mut sr = Rect::new(rect.x, y, rect.w, 24.0);
         checkbox_square(
             ui,
             widget_id(("qa-sub-chk", idx)),
@@ -467,7 +544,7 @@ fn render_quick_add_subtasks_area(ui: &mut Ui<'_, Action>, state: &AppState, mut
             &sub.title,
             TextStyle::new(12.5, FontWeight::Regular, p.text).strike(sub.completed),
         );
-        y += 28.0;
+        y += 26.0;
         y = render_quick_add_nested_children(ui, qr, sub, idx, rect, y, is_vi);
     }
     ui.pop_clip();
@@ -484,7 +561,7 @@ fn render_quick_add_nested_children(
 ) -> f32 {
     let pal = ui.palette;
     for (cidx, (ctitle, cdone)) in sub.children.iter().enumerate() {
-        let mut cr = Rect::new(rect.x + 22.0, y, (rect.w - 22.0).max(40.0), 24.0);
+        let mut cr = Rect::new(rect.x + 22.0, y, (rect.w - 22.0).max(40.0), 22.0);
         checkbox_square(
             ui,
             widget_id(("qa-nsub-chk", idx, cidx)),
@@ -507,7 +584,7 @@ fn render_quick_add_nested_children(
             ctitle,
             TextStyle::new(12.0, FontWeight::Regular, pal.dim).strike(*cdone),
         );
-        y += 26.0;
+        y += 24.0;
     }
     if qr.adding_child_for == Some(idx) {
         let mut nr = Rect::new(rect.x + 22.0, y, (rect.w - 22.0).max(60.0), 26.0);
@@ -537,7 +614,7 @@ fn render_quick_add_nested_children(
             ButtonTone::Secondary,
             Action::QuickAddAddNestedSub(idx),
         );
-        y += 30.0;
+        y += 28.0;
     }
     y
 }
@@ -697,7 +774,22 @@ fn push_secondary_prop_specs(state: &AppState, specs: &mut Vec<PropBtnSpec<'_>>)
         clear_action: None,
         sub_kind: None,
     });
-    // Slot 9: NLP Smart Parsing toggle (1:1 GPUI `rqa-btn-nlp` — NO extra Alarm toggle!)
+    specs.push(PropBtnSpec {
+        key: "attach",
+        glyph: icons::ATTACH,
+        active_lbl: (!qr.attachments.is_empty()).then(|| qr.attachments.len().to_string()),
+        accent_square: false,
+        is_open: false,
+        tip: if is_vi {
+            "Đính kèm tệp"
+        } else {
+            "Add attachment"
+        },
+        action: Action::QuickAddPickAttachments,
+        clear_action: None,
+        sub_kind: None,
+    });
+    // Slot 10: NLP Smart Parsing toggle
     specs.push(PropBtnSpec {
         key: "nlp",
         glyph: icons::BOLT,

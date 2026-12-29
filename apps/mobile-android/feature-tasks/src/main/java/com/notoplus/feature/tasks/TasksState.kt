@@ -8,6 +8,7 @@ import com.notoplus.core.rust.AppDateFormat
 import com.notoplus.core.rust.AppLocale
 import com.notoplus.core.rust.AppThemeMode
 import com.notoplus.core.rust.NotoCoreRuntime
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import com.notoplus.feature.alarm.PomodoroEngine
 import com.notoplus.feature.widget.WidgetStatePrefs
@@ -133,6 +134,7 @@ data class TasksUiState(
     val syncStatusMessage: String? = null,
     val isSyncError: Boolean = false,
     val snackbarMessage: String? = null,
+    val snackbarTone: NotoToastTone = NotoToastTone.INFO,
 )
 
 internal data class TasksLoadedPayload(

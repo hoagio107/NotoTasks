@@ -152,6 +152,11 @@ pub enum DrawCmd {
         size: f32,
         color: Color,
     },
+    ImageFile {
+        rect: Rect,
+        radius: f32,
+        path: String,
+    },
     PushClip {
         rect: Rect,
         radius: f32,
@@ -325,6 +330,17 @@ impl DrawList {
                 glyph: glyph.to_string(),
                 size,
                 color,
+            });
+        }
+    }
+
+    pub fn image_file(&mut self, rect: Rect, radius: f32, path: impl Into<String>) {
+        let path = path.into();
+        if !rect.is_empty() && !path.is_empty() {
+            self.cmds.push(DrawCmd::ImageFile {
+                rect,
+                radius: radius.max(0.0),
+                path,
             });
         }
     }

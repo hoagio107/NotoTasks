@@ -9,6 +9,7 @@ import com.notoplus.core.rust.AppDateFormat
 import com.notoplus.core.rust.AppLocale
 import com.notoplus.core.rust.AppThemeMode
 import com.notoplus.core.rust.NotoCoreRuntime
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import com.notoplus.feature.widget.QuickNotifManager
 import com.notoplus.feature.widget.WidgetStatePrefs
@@ -51,7 +52,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<TasksUiState> = _state.asStateFlow()
 
     private val queryDelegate = TasksQueryDelegate(appCtx, viewModelScope, _state)
-    private val mutations = TasksMutationDelegate(appCtx, viewModelScope, _state, queryDelegate)
+    internal val mutations = TasksMutationDelegate(appCtx, viewModelScope, _state, queryDelegate)
     val habits = TasksHabitsDelegate(appCtx, viewModelScope, _state, queryDelegate)
     private val syncDelegate = TasksSyncDelegate(
         appCtx = appCtx,
@@ -233,7 +234,8 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
             quickAddPreview = null,
         )
     }
-    fun showToast(message: String) = _state.update { it.copy(snackbarMessage = message) }
+    fun showToast(message: String, tone: NotoToastTone = NotoToastTone.INFO) =
+        _state.update { it.copy(snackbarMessage = message, snackbarTone = tone) }
     fun previewQuickAddNlp(rawText: String) = queryDelegate.previewQuickAddNlp(rawText)
     fun openTaskDetail(taskId: String) = queryDelegate.openTaskDetail(taskId)
     fun closeTaskDetail() = _state.update { it.copy(editingTask = null, editingProjectSections = emptyList()) }
@@ -250,7 +252,11 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     fun clearSelection() = _state.update { it.copy(isSelectionMode = false, selectedIds = emptySet()) }
 
     fun submitQuickAddNatural(rawText: String, fallbackDateMs: Long?) = mutations.submitQuickAddNatural(rawText, fallbackDateMs)
-    fun createTask(input: TaskCreateInputDto, draftSubtasks: List<String> = emptyList()) = mutations.createTask(input, draftSubtasks)
+    fun createTask(
+        input: TaskCreateInputDto,
+        draftSubtasks: List<String> = emptyList(),
+        draftAttachments: List<DraftAttachment> = emptyList(),
+    ) = mutations.createTask(input, draftSubtasks, draftAttachments)
     fun toggleTask(taskId: String) = mutations.toggleTask(taskId)
     fun updateTask(taskId: String, patch: TaskUpdatePatchDto, closeAfter: Boolean = false) = mutations.updateTask(taskId, patch, closeAfter)
     fun toggleCancelTask(taskId: String, pendingTitle: String? = null, pendingDesc: String? = null) =

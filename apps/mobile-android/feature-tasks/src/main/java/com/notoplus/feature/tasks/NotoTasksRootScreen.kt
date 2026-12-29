@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +19,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notoplus.core.ui.components.NotoQuickActionDock
+import com.notoplus.core.ui.components.NotoSnackbarHost
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.core.ui.components.NotoTopSearchDrawer
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoTheme
@@ -85,7 +86,13 @@ fun NotoTasksRootScreen(
         Box(Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = c.background,
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+                snackbarHost = {
+                    NotoSnackbarHost(
+                        hostState = snackbarHostState,
+                        tone = state.snackbarTone,
+                        modifier = Modifier.padding(bottom = if (showDock) 72.dp else 0.dp),
+                    )
+                },
                 bottomBar = {
                     NotoTasksBottomBar(
                         activeTab = state.activeTab,
@@ -153,16 +160,50 @@ fun NotoTasksRootScreen(
                 onQueryChange = { vm.updateSearch(it) },
                 onDismiss = { searchDrawerOpen = false },
             )
-        }
+            if (state.quickAddOpen) {
+                QuickAddSheet(
+                    state = state,
+                    onTextChanged = { vm.previewQuickAddNlp(it) },
+                    onSubmitNatural = { text, fallback -> vm.submitQuickAddNatural(text, fallback) },
+                    onSubmitStructured = { input, subtasks, attachments -> vm.createTask(input, subtasks, attachments) },
+                    onToastError = { vm.showToast(it, NotoToastTone.ERROR) },
+                    onOpenReliability = {
+                        vm.setQuickAddOpen(false)
+                        vm.openReliabilitySettings()
+                    },
+                    onDismiss = { vm.setQuickAddOpen(false) },
+                )
+            }
 
-        if (state.quickAddOpen) {
-            QuickAddSheet(
-                state = state,
-                onTextChanged = { vm.previewQuickAddNlp(it) },
-                onSubmitNatural = { text, fallback -> vm.submitQuickAddNatural(text, fallback) },
-                onSubmitStructured = { input, subtasks -> vm.createTask(input, subtasks) },
-                onDismiss = { vm.setQuickAddOpen(false) },
-            )
+            state.editingTask?.let { detail ->
+                TaskDetailSheet(
+                    detail = detail,
+                    projects = state.projects,
+                    projectSections = state.editingProjectSections,
+                    allTags = state.tags,
+                    locale = state.locale,
+                    dateFormat = state.dateFormat,
+                    onSavePatch = { patch, closeAfter -> vm.updateTask(detail.id, patch, closeAfter) },
+                    onToggleDone = { vm.toggleTask(detail.id) },
+                    onToggleCancel = { t, d -> vm.toggleCancelTask(detail.id, t, d) },
+                    onSplitRecurring = { t, d -> vm.splitRecurring(detail.id, t, d) },
+                    onDuplicate = { t, d -> vm.saveAndDuplicateTask(detail.id, t, d) },
+                    onDelete = { deleteSeries -> vm.deleteTask(detail.id, deleteSeries) },
+                    onAddSubtask = { vm.addSubtask(detail.id, it) },
+                    onRenameSubtask = { subId, titleText -> vm.renameSubtask(subId, detail.id, titleText) },
+                    onToggleSubtask = { vm.toggleTask(it) },
+                    onDeleteSubtask = { vm.deleteSubtask(it, detail.id) },
+                    onAddAttachment = { vm.mutations.addTaskAttachment(detail.id, it) },
+                    onOpenAttachment = { vm.mutations.openTaskAttachment(detail.id, it) },
+                    onRemoveAttachment = { vm.mutations.removeTaskAttachment(detail.id, it) },
+                    onToastError = { vm.showToast(it, NotoToastTone.ERROR) },
+                    onOpenReliability = {
+                        vm.closeTaskDetail()
+                        vm.openReliabilitySettings()
+                    },
+                    onDismiss = { vm.closeTaskDetail() },
+                )
+            }
         }
 
         if (state.habitEditorOpen) {
@@ -188,28 +229,6 @@ fun NotoTasksRootScreen(
                 onToggleArchive = { vm.habits.toggleArchive(detail.row.id) },
                 onDelete = { vm.habits.deleteHabit(detail.row.id) },
                 onDismiss = { vm.habits.closeDetail() },
-            )
-        }
-
-        state.editingTask?.let { detail ->
-            TaskDetailSheet(
-                detail = detail,
-                projects = state.projects,
-                projectSections = state.editingProjectSections,
-                allTags = state.tags,
-                locale = state.locale,
-                dateFormat = state.dateFormat,
-                onSavePatch = { patch, closeAfter -> vm.updateTask(detail.id, patch, closeAfter) },
-                onToggleDone = { vm.toggleTask(detail.id) },
-                onToggleCancel = { t, d -> vm.toggleCancelTask(detail.id, t, d) },
-                onSplitRecurring = { t, d -> vm.splitRecurring(detail.id, t, d) },
-                onDuplicate = { t, d -> vm.saveAndDuplicateTask(detail.id, t, d) },
-                onDelete = { deleteSeries -> vm.deleteTask(detail.id, deleteSeries) },
-                onAddSubtask = { vm.addSubtask(detail.id, it) },
-                onRenameSubtask = { subId, titleText -> vm.renameSubtask(subId, detail.id, titleText) },
-                onToggleSubtask = { vm.toggleTask(it) },
-                onDeleteSubtask = { vm.deleteSubtask(it, detail.id) },
-                onDismiss = { vm.closeTaskDetail() },
             )
         }
 

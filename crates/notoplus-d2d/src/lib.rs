@@ -1,5 +1,7 @@
 //! Clean-room MIT Direct2D + `DirectComposition` + DirectWrite frosted-glass UI engine.
 
+pub mod attachment_badge;
+pub mod clock_dial;
 pub mod color;
 pub mod draw;
 pub mod error;

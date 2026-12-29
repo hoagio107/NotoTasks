@@ -1,3 +1,4 @@
+use crate::attachments_sync::upload_pending_pcloud_attachments;
 use crate::drive_client::{DRIVE_DATA_FILE_NAME, LEGACY_DATA_FILE_NAME};
 use crate::error::{SyncError, SyncResult};
 use crate::google_tasks_client::GoogleTasksApi;
@@ -6,7 +7,8 @@ use crate::google_tasks_sync::{
     save_google_tasks_sync_config, sync_google_tasks_two_way,
 };
 use crate::manual_sync::{
-    merge_gtasks_config_preserving_user_prefs, should_persist_gtasks_config_on_noop,
+    count_changed_tasks, merge_gtasks_config_preserving_user_prefs,
+    should_persist_gtasks_config_on_noop,
 };
 use crate::pcloud_client::{PCloudClient, PCloudEntry};
 use crate::reconciler::reconcile_tasks_sync_data;
@@ -15,40 +17,15 @@ use crate::state::{
     tasks_file_stamp,
 };
 use chrono::Utc;
-use notoplus_domain::models::{TaskRecord, TasksFileSnapshot};
+use notoplus_domain::models::TasksFileSnapshot;
 use notoplus_storage::{
     DEFAULT_MAX_TASK_BACKUPS, create_rotating_tasks_backup, ensure_vault_structure,
     load_tasks_snapshot, save_tasks_snapshot,
 };
-use std::collections::HashMap;
 use std::path::Path;
 
 const PCLOUD_TASKS_FOLDER: &str = "tasks";
 const MAX_REVISION_RETRIES: u8 = 2;
-
-fn count_changed_tasks(before: &[TaskRecord], after: &[TaskRecord]) -> usize {
-    let before_map: HashMap<&str, String> = before
-        .iter()
-        .map(|t| (t.id.as_str(), serde_json::to_string(t).unwrap_or_default()))
-        .collect();
-    let after_map: HashMap<&str, String> = after
-        .iter()
-        .map(|t| (t.id.as_str(), serde_json::to_string(t).unwrap_or_default()))
-        .collect();
-
-    let mut diff = 0_usize;
-    for (id, sig) in &after_map {
-        if before_map.get(id) != Some(sig) {
-            diff += 1;
-        }
-    }
-    for id in before_map.keys() {
-        if !after_map.contains_key(id) {
-            diff += 1;
-        }
-    }
-    diff
-}
 
 async fn resolve_pcloud_folder_and_entries(
     vault_dir: &Path,
@@ -179,8 +156,10 @@ async fn sync_pcloud_snapshot_with_cas(
         let latest_disk = load_tasks_snapshot(tasks_path)?;
         let final_rec = reconcile_tasks_sync_data(&latest_disk, Some(&first_rec.merged), now);
         let mut final_snap = final_rec.merged;
+        let uploaded_attachments =
+            upload_pending_pcloud_attachments(vault_dir, &mut final_snap, pc, folder_id).await?;
 
-        let needs_push = should_push || final_rec.should_push_remote;
+        let needs_push = should_push || final_rec.should_push_remote || uploaded_attachments > 0;
         let mut report = SyncReport {
             pulled_tasks: if first_rec.should_save_local {
                 count_changed_tasks(&initial_local.tasks, &first_rec.merged.tasks)
@@ -217,7 +196,7 @@ async fn sync_pcloud_snapshot_with_cas(
             }
         }
 
-        if final_rec.should_save_local || !tasks_path.is_file() {
+        if final_rec.should_save_local || uploaded_attachments > 0 || !tasks_path.is_file() {
             final_snap.updated_at = now.max(final_snap.updated_at);
             if tasks_path.is_file()
                 && let Err(err) = create_rotating_tasks_backup(vault_dir, DEFAULT_MAX_TASK_BACKUPS)

@@ -1,68 +1,68 @@
 package com.notoplus.feature.tasks
 
 import android.content.Intent
-import androidx.compose.foundation.background
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.RotateLeft
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.EventAvailable
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notoplus.core.rust.AppLocale
 import com.notoplus.core.ui.components.NotoActionIconBtn
-import com.notoplus.core.ui.components.NotoBadge
 import com.notoplus.core.ui.components.NotoDivider
-import com.notoplus.core.ui.components.NotoFooterSquareIconBtn
-import com.notoplus.core.ui.components.NotoInputField
-import com.notoplus.core.ui.components.NotoModalActionFooter
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
+import com.notoplus.feature.alarm.AlarmReliabilityHelper
 import com.notoplus.feature.widget.QuickVoiceActivity
 import uniffi.notoplus_mobile_ffi.MobilePriority
 import uniffi.notoplus_mobile_ffi.ReminderDto
 import uniffi.notoplus_mobile_ffi.TaskCreateInputDto
 import uniffi.notoplus_mobile_ffi.formatRepeatSummaryFromJson
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickAddSheet(
     state: TasksUiState,
     onTextChanged: (String) -> Unit,
     onSubmitNatural: (String, Long?) -> Unit,
-    onSubmitStructured: (TaskCreateInputDto, List<String>) -> Unit,
+    onSubmitStructured: (TaskCreateInputDto, List<String>, List<DraftAttachment>) -> Unit,
+    onToastError: (String) -> Unit = {},
+    onOpenReliability: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -87,28 +87,37 @@ fun QuickAddSheet(
     var reminders by remember { mutableStateOf<List<ReminderDto>>(emptyList()) }
     var tags by remember { mutableStateOf<List<String>>(emptyList()) }
     var draftSubtasks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var draftAttachments by remember { mutableStateOf<List<DraftAttachment>>(emptyList()) }
     var newDraftSubtask by remember { mutableStateOf("") }
+    var showSubtasksInline by remember { mutableStateOf(false) }
+    var subtaskFocusTrigger by remember { mutableIntStateOf(0) }
     var repeatConfigJson by remember { mutableStateOf<String?>(null) }
     var projectId by remember { mutableStateOf(state.selectedProjectId) }
-    var activeSection by remember { mutableStateOf<TaskFormSection?>(null) }
+    var activeModal by remember { mutableStateOf<TaskFormSection?>(null) }
+    val pickAttachment = rememberAttachmentPicker({ draftAttachments = draftAttachments + it }, onToastError)
 
     val selectedProj = remember(state.projects, projectId) { state.projects.firstOrNull { it.id == projectId } }
     val repeatSummary = remember(repeatConfigJson, state.locale) {
         val loc = if (state.locale == AppLocale.EN) "en" else "vi"
         repeatConfigJson?.let { formatRepeatSummaryFromJson(it, loc) }.orEmpty()
     }
+    val needsReliability = remember(reminders.size) {
+        reminders.isNotEmpty() && AlarmReliabilityHelper.needsReliabilityAttention(context)
+    }
     val hasExplicitFields = description.isNotBlank() || hasTime || durationMinutes != null ||
         priority != MobilePriority.NONE || reminders.isNotEmpty() || tags.isNotEmpty() || draftSubtasks.isNotEmpty() ||
-        repeatConfigJson != null || projectId != null || scheduledDateMs != defaultDateMs || dueDateMs != scheduledDateMs
+        draftAttachments.isNotEmpty() || repeatConfigJson != null || projectId != null ||
+        scheduledDateMs != defaultDateMs || dueDateMs != scheduledDateMs
     val hasResettable = title.isNotBlank() || hasExplicitFields
 
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
+    BackHandler { if (activeModal != null) activeModal = null else onDismiss() }
 
     fun resetForm() {
         title = ""; description = ""; scheduledDateMs = null; dueDateMs = null; hasTime = false
         durationMinutes = null; priority = MobilePriority.NONE; reminders = emptyList()
-        tags = emptyList(); draftSubtasks = emptyList(); newDraftSubtask = ""; repeatConfigJson = null
-        projectId = null; activeSection = null; onTextChanged("")
+        tags = emptyList(); draftSubtasks = emptyList(); draftAttachments = emptyList(); newDraftSubtask = ""; showSubtasksInline = false; repeatConfigJson = null
+        projectId = null; activeModal = null; onTextChanged("")
     }
 
     fun submitCurrent() {
@@ -126,7 +135,7 @@ fun QuickAddSheet(
         val allSubs = if (pendingSub != null) draftSubtasks + pendingSub else draftSubtasks
         onSubmitStructured(
             TaskCreateInputDto(
-                title = preview?.title?.takeIf { it.isNotBlank() && !hasExplicitFields } ?: trimmed,
+                title = trimmed,
                 description = description.trim().ifBlank { null },
                 scheduledDateMs = if (reminders.isNotEmpty() && effSched == null) TaskDateHelpers.localMidnightMs() else effSched,
                 dueDateMs = if (reminders.isNotEmpty() && effDue == null) TaskDateHelpers.localMidnightMs() else effDue,
@@ -140,156 +149,163 @@ fun QuickAddSheet(
                 reminders = reminders.ifEmpty { preview?.reminders ?: emptyList() },
             ),
             allSubs,
+            draftAttachments,
         )
     }
 
-    fun toggleSection(sec: TaskFormSection) {
-        activeSection = if (activeSection == sec) null else sec
-    }
+    val draft = QuickAddDraftState(
+        scheduledDateMs, dueDateMs, hasTime, durationMinutes, priority,
+        reminders, tags, draftSubtasks, newDraftSubtask, repeatConfigJson, repeatSummary, projectId,
+    )
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = c.popover, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(s.quickAddTitle, color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                NotoActionIconBtn(Icons.Rounded.Mic, s.voiceInputLabel, tone = c.primary, containerColor = c.primarySoft, onClick = {
-                    onDismiss(); context.startActivity(Intent(context, QuickVoiceActivity::class.java))
-                })
-            }
-
-            BasicTextField(
-                value = title,
-                onValueChange = { title = it; onTextChanged(it) },
-                textStyle = TextStyle(color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
-                cursorBrush = SolidColor(c.primary),
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { submitCurrent() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
-                decorationBox = { inner ->
-                    if (title.isEmpty()) Text(s.titlePlaceholder, color = c.textMuted, fontSize = 18.sp)
-                    inner()
-                },
-            )
-
-            BasicTextField(
-                value = description,
-                onValueChange = { description = it },
-                textStyle = TextStyle(color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp),
-                cursorBrush = SolidColor(c.primary),
-                maxLines = 4,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(c.muted.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                decorationBox = { inner ->
-                    if (description.isEmpty()) Text(s.descriptionPlaceholder, color = c.textMuted, fontSize = 14.sp)
-                    inner()
-                },
-            )
-
-            state.quickAddPreview?.takeIf { !hasExplicitFields }?.let { preview ->
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    preview.scheduledDateMs?.let { ms ->
-                        val lbl = if (preview.hasTime) "${TaskDateHelpers.formatDate(ms, state.dateFormat)} ${TaskDateHelpers.formatTimeHm(ms)}" else TaskDateHelpers.formatDate(ms, state.dateFormat)
-                        NotoBadge(lbl, c.info)
+    Box(modifier = Modifier.fillMaxSize()) {
+        Surface(color = c.background, modifier = Modifier.fillMaxSize()) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    NotoActionIconBtn(Icons.AutoMirrored.Rounded.ArrowBack, s.close, onClick = onDismiss, tone = c.textPrimary)
+                    Icon(Icons.Rounded.EventAvailable, contentDescription = null, tint = c.primary, modifier = Modifier.size(20.dp))
+                    Text(s.quickAddTitle, color = c.textPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (hasResettable) {
+                        NotoActionIconBtn(Icons.AutoMirrored.Rounded.RotateLeft, s.resetDraftLabel, tone = c.destructive, onClick = { resetForm() })
                     }
-                    if (preview.isAlarm) NotoBadge(s.alarmBadge, c.warning)
-                    if (preview.priority != MobilePriority.NONE) NotoBadge(TaskDateHelpers.priorityLabel(preview.priority, s), priorityToneColor(preview.priority, c))
-                    preview.projectName?.let { NotoBadge("@$it", c.success) }
-                    if (preview.repeatSummary.isNotBlank()) NotoBadge(preview.repeatSummary, c.primary)
+                    NotoActionIconBtn(Icons.Rounded.Mic, s.voiceInputLabel, tone = c.primary, containerColor = c.primarySoft, onClick = {
+                        onDismiss(); context.startActivity(Intent(context, QuickVoiceActivity::class.java))
+                    })
                 }
-            }
 
-            TaskFormActionBar(
-                summary = TaskFormSummary(
-                    scheduledDateMs = scheduledDateMs,
-                    dueDateMs = dueDateMs,
-                    hasTime = hasTime,
-                    durationMinutes = durationMinutes,
-                    priority = priority,
-                    reminders = reminders,
-                    tags = tags,
-                    repeatSummary = repeatSummary,
-                    subtasksCount = draftSubtasks.size,
-                    projectName = selectedProj?.name,
-                    projectColorHex = selectedProj?.colorHex,
-                ),
-                activeSection = activeSection,
-                dateFormat = state.dateFormat,
-                onSelectSection = { toggleSection(it) },
-                clear = TaskFormClearHandlers(
-                    onClearDate = { scheduledDateMs = null; dueDateMs = null; hasTime = false },
-                    onClearTime = { hasTime = false; scheduledDateMs = scheduledDateMs?.let { TaskDateHelpers.localMidnightMs(it) }; dueDateMs = dueDateMs?.let { TaskDateHelpers.localMidnightMs(it) } },
-                    onClearDuration = { durationMinutes = null },
-                    onClearPriority = { priority = MobilePriority.NONE },
-                    onClearReminders = { reminders = emptyList() },
-                    onClearTags = { tags = emptyList() },
-                    onClearRepeat = { repeatConfigJson = null },
-                    onClearProject = { projectId = null },
-                ),
-            )
-
-            when (activeSection) {
-                TaskFormSection.DATE -> TaskDatePickerPanel(scheduledDateMs, dueDateMs, hasTime, state.dateFormat) { sMs, dMs ->
-                    scheduledDateMs = sMs; dueDateMs = dMs; if (sMs == null) hasTime = false
-                }
-                TaskFormSection.TIME -> TaskTimePickerPanel(scheduledDateMs, hasTime) { timed, isSet ->
-                    scheduledDateMs = timed; dueDateMs = timed; hasTime = isSet
-                }
-                TaskFormSection.DURATION -> TaskDurationPickerPanel(durationMinutes) { durationMinutes = it }
-                TaskFormSection.PRIORITY -> TaskPriorityPickerPanel(priority) { priority = it }
-                TaskFormSection.REMINDERS -> TaskRemindersPickerPanel("qa", reminders, hasTime) { reminders = it }
-                TaskFormSection.TAGS -> TaskTagsPickerPanel("qa", tags, state.tags) { tags = it }
-                TaskFormSection.REPEAT -> TaskRepeatPickerPanel(repeatConfigJson, repeatSummary, state.locale, state.dateFormat, { json ->
-                    repeatConfigJson = json
-                    if (json != null && scheduledDateMs == null) {
-                        val today = TaskDateHelpers.localMidnightMs()
-                        scheduledDateMs = today; dueDateMs = today
-                    }
-                })
-                TaskFormSection.PROJECT -> TaskProjectPickerPanel(projectId, null, state.projects, emptyList(), { projectId = it })
-                TaskFormSection.SUBTASKS -> DetailPanelBox {
-                    Text("${s.subtasksLabel} (${draftSubtasks.size})", color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    for ((idx, sub) in draftSubtasks.withIndex()) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("• $sub", color = c.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            NotoActionIconBtn(Icons.Rounded.Close, s.delete, tone = c.textMuted, onClick = {
-                                draftSubtasks = draftSubtasks.filterIndexed { i, _ -> i != idx }
-                            })
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        NotoInputField(newDraftSubtask, { newDraftSubtask = it }, s.addDraftSubtaskHint, modifier = Modifier.weight(1f))
-                        NotoActionIconBtn(Icons.Rounded.Add, s.create, tone = c.primary, containerColor = c.primarySoft, onClick = {
-                            val clean = newDraftSubtask.trim()
-                            if (clean.isNotEmpty()) { draftSubtasks = draftSubtasks + clean; newDraftSubtask = "" }
-                        })
-                    }
-                }
-                null -> Unit
-            }
-
-            NotoDivider(inset = 0.dp)
-            NotoModalActionFooter(
-                cancelDesc = s.cancel,
-                confirmDesc = s.quickAddSave,
-                confirmEnabled = title.isNotBlank(),
-                onCancel = onDismiss,
-                onConfirm = { submitCurrent() },
-                leftContent = {
-                    NotoFooterSquareIconBtn(
-                        icon = Icons.AutoMirrored.Rounded.RotateLeft,
-                        contentDescription = s.resetDraftLabel,
-                        tint = c.destructive,
-                        containerColor = c.destructive.copy(alpha = 0.12f),
-                        enabled = hasResettable,
-                        onClick = { resetForm() },
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).imePadding().navigationBarsPadding(),
+                ) {
+                    QuickAddHeroInputs(
+                        title = title,
+                        description = description,
+                        preview = state.quickAddPreview,
+                        showPreview = !hasExplicitFields,
+                        dateFormat = state.dateFormat,
+                        focusRequester = focusRequester,
+                        onTitleChange = { title = it; onTextChanged(it) },
+                        onDescriptionChange = { description = it },
+                        onSubmit = { submitCurrent() },
                     )
-                },
+
+                    NotoDivider(inset = 0.dp)
+
+                    QuickAddOptionRows(
+                        draft = draft,
+                        selectedProj = selectedProj,
+                        allTags = state.tags,
+                        dateFormat = state.dateFormat,
+                        needsReliability = needsReliability,
+                        actions = QuickAddRowActions(
+                            onOpenSection = { sec ->
+                                if (sec == TaskFormSection.SUBTASKS) {
+                                    showSubtasksInline = true
+                                    subtaskFocusTrigger += 1
+                                } else {
+                                    activeModal = sec
+                                }
+                            },
+                            onClearDate = { scheduledDateMs = null; dueDateMs = null; hasTime = false },
+                            onClearTime = {
+                                hasTime = false
+                                scheduledDateMs = scheduledDateMs?.let { TaskDateHelpers.localMidnightMs(it) }
+                                dueDateMs = dueDateMs?.let { TaskDateHelpers.localMidnightMs(it) }
+                            },
+                            onClearDuration = { durationMinutes = null },
+                            onClearRepeat = { repeatConfigJson = null },
+                            onClearReminders = { reminders = emptyList() },
+                            onRemoveReminder = { id -> reminders = reminders.filterNot { it.id == id } },
+                            onClearProject = { projectId = null },
+                            onClearPriority = { priority = MobilePriority.NONE },
+                            onClearTags = { tags = emptyList() },
+                            onRemoveTag = { tag -> tags = tags.filterNot { it.equals(tag, ignoreCase = true) } },
+                            onClearSubtasks = { draftSubtasks = emptyList(); newDraftSubtask = ""; showSubtasksInline = false },
+                            onOpenReliability = onOpenReliability,
+                        ),
+                    )
+                    InlineDraftSubtasksSection(
+                        subtasks = draftSubtasks,
+                        draftInput = newDraftSubtask,
+                        showInput = showSubtasksInline,
+                        focusTrigger = subtaskFocusTrigger,
+                        onDraftInputChange = { newDraftSubtask = it },
+                        onAddSubtask = { clean -> draftSubtasks = draftSubtasks + clean; newDraftSubtask = "" },
+                        onRemoveSubtask = { idx -> draftSubtasks = draftSubtasks.filterIndexed { i, _ -> i != idx } },
+                        onBlurEmpty = { showSubtasksInline = false },
+                    )
+                    NotoDivider(inset = 0.dp)
+                    InlineDraftAttachmentsSection(
+                        drafts = draftAttachments,
+                        onPickAttachment = pickAttachment,
+                        onRemoveDraft = { id -> draftAttachments = draftAttachments.filterNot { it.id == id } },
+                    )
+                    Spacer(Modifier.height(92.dp))
+                }
+            }
+        }
+
+        val canSave = title.isNotBlank()
+        Surface(
+            onClick = { if (canSave) submitCurrent() },
+            enabled = canSave,
+            shape = RoundedCornerShape(16.dp),
+            color = c.primary,
+            shadowElevation = if (canSave) 6.dp else 0.dp,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(end = 18.dp, bottom = 18.dp)
+                .size(56.dp)
+                .alpha(if (canSave) 1f else 0.45f),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Check, contentDescription = s.quickAddSave, tint = c.onPrimary, modifier = Modifier.size(24.dp))
+            }
+        }
+
+        activeModal?.let { sec ->
+            QuickAddOptionModal(
+                section = sec,
+                draft = draft,
+                projects = state.projects,
+                allTags = state.tags,
+                locale = state.locale,
+                dateFormat = state.dateFormat,
+                callbacks = QuickAddModalCallbacks(
+                    onSetDates = { sMs, dMs -> scheduledDateMs = sMs; dueDateMs = dMs; if (sMs == null) hasTime = false },
+                    onSetTime = { timed, isSet -> scheduledDateMs = timed; dueDateMs = timed; hasTime = isSet },
+                    onSetDuration = { durationMinutes = it },
+                    onSetPriority = { priority = it },
+                    onSetReminders = { reminders = it },
+                    onSetTags = { tags = it },
+                    onSetRepeat = { json ->
+                        repeatConfigJson = json
+                        if (json != null && scheduledDateMs == null) {
+                            val today = TaskDateHelpers.localMidnightMs()
+                            scheduledDateMs = today; dueDateMs = today
+                        }
+                    },
+                    onSetProject = { projectId = it },
+                    onClearActive = {
+                        when (sec) {
+                            TaskFormSection.DATE -> { scheduledDateMs = null; dueDateMs = null; hasTime = false }
+                            TaskFormSection.TIME -> { hasTime = false; scheduledDateMs = scheduledDateMs?.let { TaskDateHelpers.localMidnightMs(it) }; dueDateMs = dueDateMs?.let { TaskDateHelpers.localMidnightMs(it) } }
+                            TaskFormSection.DURATION -> durationMinutes = null
+                            TaskFormSection.REPEAT -> repeatConfigJson = null
+                            TaskFormSection.REMINDERS -> reminders = emptyList()
+                            TaskFormSection.PROJECT -> projectId = null
+                            TaskFormSection.PRIORITY -> priority = MobilePriority.NONE
+                            TaskFormSection.TAGS -> tags = emptyList()
+                            TaskFormSection.SUBTASKS -> { draftSubtasks = emptyList(); newDraftSubtask = "" }
+                        }
+                    },
+                ),
+                onDismiss = { activeModal = null },
             )
         }
     }

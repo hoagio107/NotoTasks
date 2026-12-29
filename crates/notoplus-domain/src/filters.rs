@@ -1,8 +1,8 @@
 use crate::i18n::WidgetStrings;
 use crate::lunar::format_lunar_badge;
 use crate::models::{
-    Priority, ProjectRecord, TaskRecord, TaskSortOption, TaskViewPrefs, TasksFileSnapshot,
-    WidgetViewMode,
+    AttachmentRecord, Priority, ProjectRecord, TaskRecord, TaskSortOption, TaskViewPrefs,
+    TasksFileSnapshot, WidgetViewMode,
 };
 use crate::recurrence::{
     get_occurrences_between, has_explicit_time, local_hh_mm, local_ms_to_naive_date,
@@ -68,6 +68,7 @@ pub struct ProjectedTaskRow {
     pub has_repeat: bool,
     pub has_reminder: bool,
     pub has_alarm: bool,
+    pub attachments: Vec<AttachmentRecord>,
     pub sort_time_ms: i64,
     pub sort_order: f64,
     pub created_at: i64,
@@ -425,6 +426,7 @@ fn to_projected_row(
             .reminders
             .as_ref()
             .is_some_and(|r| r.iter().any(|rem| rem.is_alarm.unwrap_or(false))),
+        attachments: task.attachments.clone().unwrap_or_default(),
         sort_time_ms,
         sort_order: task.order.unwrap_or(f64::INFINITY),
         created_at: task.created_at,

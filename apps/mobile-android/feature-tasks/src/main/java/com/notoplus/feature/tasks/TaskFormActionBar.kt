@@ -11,13 +11,13 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Checklist
@@ -45,10 +45,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.notoplus.core.rust.AppDateFormat
-import com.notoplus.core.ui.components.NotoActionIconBtn
 import com.notoplus.core.ui.components.NotoChip
+import com.notoplus.core.ui.components.NotoDivider
 import com.notoplus.core.ui.components.NotoFormIconBtn
 import com.notoplus.core.ui.components.NotoInputField
+import com.notoplus.core.ui.components.NotoPrimaryButton
 import com.notoplus.core.ui.components.NotoRemovableChip
 import com.notoplus.core.ui.i18n.LocalNotoStrings
 import com.notoplus.core.ui.theme.NotoThemeTokens
@@ -230,31 +231,52 @@ internal fun TaskDurationPickerPanel(
     val s = LocalNotoStrings.current
     var customInput by remember { mutableStateOf("") }
     var unitIdx by remember { mutableIntStateOf(0) }
-    val units = listOf(s.reminderUnitMinute to 1L, s.reminderUnitHour to 60L, s.reminderUnitDay to 1440L)
+    val units = listOf("m" to 1L, "h" to 60L, "d" to 1440L, "w" to 10080L)
+    val row1 = listOf<Pair<Long?, String>>(15L to "15m", 30L to "30m", 45L to "45m", 60L to "1h")
+    val row2 = listOf<Pair<Long?, String>>(90L to "1h 30m", 120L to "2h", 180L to "3h", null to s.pickerDurationNone)
 
     DetailPanelBox {
-        Text(s.durationLabel, color = c.textMuted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (mins in listOf(15L, 30L, 45L, 60L, 90L, 120L, 240L)) {
-                NotoChip(TaskDateHelpers.formatDurationHuman(mins), durationMinutes == mins, {
-                    onSelect(if (durationMinutes == mins) null else mins)
-                })
+        for (presetRow in listOf(row1, row2)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((mins, lbl) in presetRow) {
+                    val active = durationMinutes == mins
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (active) c.primary else c.surface)
+                            .border(1.dp, if (active) c.primary else c.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .clickable { onSelect(mins) }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(lbl, color = if (active) c.onPrimary else c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
             }
         }
+        NotoDivider(inset = 0.dp)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             NotoInputField(
                 value = customInput,
                 onValueChange = { customInput = it.filter { ch -> ch.isDigit() }.take(4) },
-                placeholder = s.durationLabel,
+                placeholder = s.repeatCustomLabel,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 modifier = Modifier.weight(1f),
             )
-            NotoChip(units[unitIdx].first, true, { unitIdx = (unitIdx + 1) % units.size })
-            NotoActionIconBtn(Icons.Rounded.Add, s.create, tone = c.primary, containerColor = c.primarySoft, onClick = {
-                val n = customInput.toLongOrNull()?.takeIf { it > 0L } ?: return@NotoActionIconBtn
+            units.forEachIndexed { idx, (uLbl, _) ->
+                NotoChip(uLbl, unitIdx == idx, { unitIdx = idx })
+            }
+        }
+        NotoPrimaryButton(
+            text = s.pickerCustomSetAction,
+            enabled = (customInput.toLongOrNull() ?: 0L) > 0L,
+            onClick = {
+                val n = customInput.toLongOrNull()?.takeIf { it > 0L } ?: return@NotoPrimaryButton
                 onSelect(n * units[unitIdx].second)
                 customInput = ""
-            })
-        }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

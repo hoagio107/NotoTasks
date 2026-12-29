@@ -76,7 +76,7 @@ internal fun HabitDetailSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surface,
+        containerColor = c.popover,
     ) {
         Column(
             modifier = Modifier

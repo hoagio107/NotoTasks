@@ -3,6 +3,7 @@ package com.notoplus.feature.tasks
 import android.content.Context
 import android.util.Log
 import com.notoplus.core.rust.NotoCoreRuntime
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,7 +139,7 @@ class TasksHabitsDelegate internal constructor(
                         true
                     }.onFailure { err ->
                         Log.e(TAG, "Habit mutation failed", err)
-                        state.update { it.copy(snackbarMessage = err.message ?: "Habit error") }
+                        state.update { it.copy(snackbarMessage = err.message ?: "Habit error", snackbarTone = NotoToastTone.ERROR) }
                     }.getOrDefault(false)
                 }
                 if (ok) {

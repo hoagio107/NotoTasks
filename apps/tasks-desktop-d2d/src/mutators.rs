@@ -584,7 +584,6 @@ fn prepopulate_quick_add_context(state: &mut AppState) {
     let anchor = state.quick_add.date_val.unwrap_or(today);
     state.quick_add.cal_month =
         NaiveDate::from_ymd_opt(anchor.year(), anchor.month(), 1).unwrap_or(today);
-    state.quick_add.lunar_on = state.prefs.task_view_prefs.show_lunar_calendar;
 }
 
 fn apply_quick_add_actions(state: &mut AppState, action: &Action) -> (bool, bool) {
@@ -663,8 +662,11 @@ fn replace_trailing_trigger(cur: &str, replacement: &str) -> String {
 fn apply_quick_add_subtask_and_submit(state: &mut AppState, action: &Action) -> (bool, bool) {
     match action {
         Action::QuickAddToggleSubtasksArea => {
-            state.quick_add.show_subtasks_area = !state.quick_add.show_subtasks_area;
-            if state.quick_add.show_subtasks_area {
+            let has_text = !state.quick_add.subtask_input.text().trim().is_empty();
+            if state.quick_add.show_subtasks_area && !has_text {
+                state.quick_add.show_subtasks_area = false;
+            } else {
+                state.quick_add.show_subtasks_area = true;
                 state.active_input = Some(InputTarget::QuickAddSubtask);
                 state.ui_state.focused_id = Some(notoplus_d2d::ui::widget_id((
                     "input",
@@ -704,6 +706,10 @@ fn apply_quick_add_subtask_and_submit(state: &mut AppState, action: &Action) -> 
             state.quick_add.adding_child_for = Some(*idx);
             state.quick_add.nested_sub_input.clear();
             state.active_input = Some(InputTarget::QuickAddNestedSub);
+            state.ui_state.focused_id = Some(notoplus_d2d::ui::widget_id((
+                "input",
+                InputTarget::QuickAddNestedSub,
+            )));
             (false, false)
         }
         Action::QuickAddAddNestedSub(idx) => {
@@ -847,6 +853,7 @@ fn submit_quick_add(state: &mut AppState) -> bool {
         .repeat_config
         .clone()
         .or_else(|| parsed.as_ref().and_then(|p| p.repeat_config.clone()));
+    let draft_atts = std::mem::take(&mut state.quick_add.attachments);
     let input = NewTaskInput {
         title,
         description: (!desc.is_empty()).then_some(desc),
@@ -859,6 +866,7 @@ fn submit_quick_add(state: &mut AppState) -> bool {
         tags,
         repeat_config,
         reminders: (!rems.is_empty()).then_some(rems),
+        attachments: (!draft_atts.is_empty()).then_some(draft_atts),
         ..Default::default()
     };
     if let Ok(new_id) = create_task_in_snapshot(&mut state.snapshot, input, now_ms) {

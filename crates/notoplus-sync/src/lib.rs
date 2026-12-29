@@ -1,3 +1,4 @@
+pub mod attachments_sync;
 pub mod drive_client;
 pub mod error;
 pub mod google_tasks_client;
@@ -14,6 +15,11 @@ pub mod updater;
 #[cfg(test)]
 mod unit_tests;
 
+pub use attachments_sync::{
+    DRIVE_ATTACHMENTS_FOLDER_NAME, PCLOUD_ATTACHMENTS_SUBFOLDER, PROVIDER_TAG_GDRIVE,
+    PROVIDER_TAG_PCLOUD, ensure_attachment_downloaded_drive, ensure_attachment_downloaded_pcloud,
+    upload_pending_drive_attachments, upload_pending_pcloud_attachments,
+};
 pub use drive_client::{
     AccessTokenSource, AuthTokenSourceAdapter, DRIVE_DATA_FILE_NAME, DRIVE_VAULT_MANIFEST_NAME,
     DriveClient, DriveEndpoints, DriveFileMeta, DriveVaultManifest, DriveVaultNoteManifestEntry,

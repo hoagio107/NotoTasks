@@ -1,5 +1,5 @@
 use crate::dto_tasks::{
-    FilteredTasksViewDto, MatrixViewDto, MobileTaskViewMode, RecurringChildDto,
+    AttachmentDto, FilteredTasksViewDto, MatrixViewDto, MobileTaskViewMode, RecurringChildDto,
     RecurringSeriesItemDto, ScheduledAlarmDto, SubtaskDto, TaskCreateInputDto, TaskDetailDto,
     TaskFilterQueryDto, TaskRowDto, TaskUpdatePatchDto,
 };
@@ -25,6 +25,7 @@ use notoplus_domain::tasks_ops::{
     parse_task_description_display, trashed_root_tasks,
 };
 use std::collections::HashMap;
+use std::path::Path;
 
 const DEFAULT_SNOOZE_MINS: i32 = 10;
 
@@ -66,6 +67,7 @@ pub(crate) fn build_new_task_input(dto: TaskCreateInputDto) -> MobileResult<NewT
         tags: dto.tags,
         repeat_config,
         reminders,
+        attachments: None,
     })
 }
 
@@ -126,6 +128,7 @@ pub(crate) fn build_task_patch(dto: TaskUpdatePatchDto) -> MobileResult<TaskPatc
         tags: dto.tags,
         repeat_config,
         reminders,
+        attachments: None,
     })
 }
 
@@ -134,6 +137,7 @@ pub(crate) fn build_task_detail_dto(
     snapshot: &TasksFileSnapshot,
     task_id: &str,
     locale: LocaleMode,
+    vault_dir: &Path,
 ) -> Option<TaskDetailDto> {
     let task = snapshot.tasks.iter().find(|t| t.id == task_id)?;
     let mut subtasks: Vec<SubtaskDto> = snapshot
@@ -153,7 +157,12 @@ pub(crate) fn build_task_detail_dto(
         .repeat_config
         .as_ref()
         .map_or_default(|cfg| format_repeat_summary(cfg, locale));
-    Some(TaskDetailDto::from_record(task, subtasks, repeat_summary))
+    Some(TaskDetailDto::from_record(
+        task,
+        subtasks,
+        repeat_summary,
+        vault_dir,
+    ))
 }
 
 #[must_use]
@@ -161,6 +170,7 @@ pub(crate) fn query_tasks_in_snapshot(
     snap: &TasksFileSnapshot,
     query: TaskFilterQueryDto,
     now: i64,
+    vault_dir: &Path,
 ) -> FilteredTasksViewDto {
     let locale = parse_locale(&query.locale);
     let strings = strings_for(locale);
@@ -234,7 +244,9 @@ pub(crate) fn query_tasks_in_snapshot(
                     && row.sort_time_ms < i64::MAX
                     && local_ms_to_naive_date(row.sort_time_ms) >= today)
         })
-        .map(|r| TaskRowDto::from_projected(r, by_id.get(r.source_task_id.as_str()).copied()))
+        .map(|r| {
+            TaskRowDto::from_projected(r, by_id.get(r.source_task_id.as_str()).copied(), vault_dir)
+        })
         .collect();
     let completed = completed_rows
         .iter()
@@ -244,7 +256,9 @@ pub(crate) fn query_tasks_in_snapshot(
                     && row.sort_time_ms < i64::MAX
                     && local_ms_to_naive_date(row.sort_time_ms) >= today)
         })
-        .map(|r| TaskRowDto::from_projected(r, by_id.get(r.source_task_id.as_str()).copied()))
+        .map(|r| {
+            TaskRowDto::from_projected(r, by_id.get(r.source_task_id.as_str()).copied(), vault_dir)
+        })
         .collect();
     let trash_count = i32::try_from(trashed_root_tasks(snap).len()).unwrap_or(i32::MAX);
     FilteredTasksViewDto {
@@ -264,8 +278,9 @@ pub(crate) fn build_recurring_series_item_dto(
     today: NaiveDate,
     now_ms: i64,
     locale: LocaleMode,
+    vault_dir: &Path,
 ) -> Option<RecurringSeriesItemDto> {
-    let head = build_task_detail_dto(snap, &head_task.id, locale)?;
+    let head = build_task_detail_dto(snap, &head_task.id, locale, vault_dir)?;
     let series = collect_recurring_series_snapshot(snap, head_task, today, 3);
     let mut children =
         Vec::with_capacity(series.upcoming_dates.len() + series.concrete_occurrences.len());
@@ -314,6 +329,7 @@ pub(crate) fn build_recurring_series_item_dto(
 pub(crate) fn build_trashed_task_rows(
     snap: &TasksFileSnapshot,
     locale: LocaleMode,
+    vault_dir: &Path,
 ) -> Vec<TaskRowDto> {
     let strings = strings_for(locale);
     let projects_by_id: HashMap<&str, &ProjectRecord> =
@@ -373,6 +389,11 @@ pub(crate) fn build_trashed_task_rows(
                 has_repeat: t.repeat_config.is_some(),
                 has_reminder: t.reminders.as_ref().is_some_and(|r| !r.is_empty()),
                 has_alarm,
+                attachments: t.attachments.as_ref().map_or_else(Vec::new, |list| {
+                    list.iter()
+                        .map(|att| AttachmentDto::from_record(att, vault_dir))
+                        .collect()
+                }),
                 sort_time_ms: t.deleted_at.unwrap_or(t.updated_at),
                 sort_order: t.order.unwrap_or(0.0),
             }
@@ -386,6 +407,7 @@ pub(crate) fn build_matrix_view_dto(
     today: NaiveDate,
     now_ms: i64,
     locale: LocaleMode,
+    vault_dir: &Path,
 ) -> MatrixViewDto {
     let strings = strings_for(locale);
     let projected = project_all_root_tasks(snap, true, today, now_ms, strings);
@@ -401,7 +423,7 @@ pub(crate) fn build_matrix_view_dto(
         let Some(&src) = by_id.get(row.source_task_id.as_str()) else {
             continue;
         };
-        let dto = TaskRowDto::from_projected(row, Some(src));
+        let dto = TaskRowDto::from_projected(row, Some(src), vault_dir);
         match classify_matrix_quadrant(src, today) {
             MatrixQuadrant::UrgentImportant => q1.push(dto),
             MatrixQuadrant::NotUrgentImportant => q2.push(dto),

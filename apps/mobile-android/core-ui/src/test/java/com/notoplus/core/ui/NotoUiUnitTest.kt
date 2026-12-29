@@ -2,6 +2,7 @@ package com.notoplus.core.ui
 
 import androidx.compose.ui.graphics.Color
 import com.notoplus.core.rust.AppLocale
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.core.ui.i18n.NotoStrings
 import com.notoplus.core.ui.theme.NotoPaletteSwatches
 import com.notoplus.core.ui.theme.parseHexColor
@@ -86,5 +87,35 @@ class NotoUiUnitTest {
             assertTrue("Expected non-blank EN string", e.isNotBlank())
             assertNotEquals("Expected VI/EN localization for '$e'", v, e)
         }
+    }
+
+    @Test
+    fun fullScreenFormStringsAndToastTonesAreComplete() {
+        val vi = NotoStrings.forLocale(AppLocale.VI)
+        val en = NotoStrings.forLocale(AppLocale.EN)
+        val pairs = listOf(
+            vi.formAddTimeChip to en.formAddTimeChip,
+            vi.formSelectProject to en.formSelectProject,
+            vi.formSetPriority to en.formSetPriority,
+            vi.formAddTags to en.formAddTags,
+            vi.formAddSubtasks to en.formAddSubtasks,
+            vi.formDurationOptional to en.formDurationOptional,
+            vi.formDoneAction to en.formDoneAction,
+            vi.formReminderBatteryWarning to en.formReminderBatteryWarning,
+            vi.pickerSearchProjectsHint to en.pickerSearchProjectsHint,
+            vi.pickerSearchOrCreateTagHint to en.pickerSearchOrCreateTagHint,
+            vi.pickerNotificationMode to en.pickerNotificationMode,
+            vi.pickerAlarmMode to en.pickerAlarmMode,
+            vi.pickerReminder5m to en.pickerReminder5m,
+            vi.pickerCustomSetAction to en.pickerCustomSetAction,
+            vi.pickerDurationNone to en.pickerDurationNone,
+            vi.pickerClearDate to en.pickerClearDate,
+        )
+        for ((v, e) in pairs) {
+            assertTrue("Expected non-blank VI string", v.isNotBlank())
+            assertTrue("Expected non-blank EN string", e.isNotBlank())
+            assertNotEquals("Expected VI/EN localization for '$e'", v, e)
+        }
+        assertEquals(4, NotoToastTone.entries.size)
     }
 }

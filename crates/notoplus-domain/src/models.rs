@@ -17,7 +17,7 @@ pub use habits::{
     parse_habit_hhmm,
 };
 pub use tasks::{
-    Priority, ProjectRecord, ProjectSectionRecord, ReminderMode, ReminderRecord, RepeatConfig,
-    RepeatPositionRow, RepeatUnit, RepeatYearEachRow, TagRecord, TaskRecord, TasksFileSnapshot,
-    TombstonesRecord,
+    AttachmentRecord, Priority, ProjectRecord, ProjectSectionRecord, ReminderMode, ReminderRecord,
+    RepeatConfig, RepeatPositionRow, RepeatUnit, RepeatYearEachRow, TagRecord, TaskRecord,
+    TasksFileSnapshot, TombstonesRecord,
 };

@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -74,7 +73,7 @@ fun NotoFormIconBtn(
     }
 }
 
-/** V1 `ModalActionFooter` — optional left icon button + compact `48dp` rounded-square `X` and `Check`. */
+/** Full-width horizontal action footer with equal-width Cancel (`NotoSecondaryButton`) and Confirm (`NotoPrimaryButton`). */
 @Composable
 fun NotoModalActionFooter(
     cancelDesc: String,
@@ -85,41 +84,25 @@ fun NotoModalActionFooter(
     modifier: Modifier = Modifier,
     leftContent: (@Composable () -> Unit)? = null,
 ) {
-    val c = NotoThemeTokens.colors
-    val shape = RoundedCornerShape(12.dp)
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (leftContent != null) Arrangement.SpaceBetween else Arrangement.End,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (leftContent != null) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                leftContent()
-            }
+            leftContent()
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(shape)
-                    .background(c.surfaceSecondary)
-                    .clickable(onClick = onCancel),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Close, contentDescription = cancelDesc, tint = c.textPrimary, modifier = Modifier.size(21.dp))
-            }
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .alpha(if (confirmEnabled) 1f else 0.45f)
-                    .clip(shape)
-                    .background(c.primary)
-                    .let { if (confirmEnabled) it.clickable(onClick = onConfirm) else it },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Check, contentDescription = confirmDesc, tint = c.onPrimary, modifier = Modifier.size(22.dp))
-            }
-        }
+        NotoSecondaryButton(
+            text = cancelDesc,
+            onClick = onCancel,
+            modifier = Modifier.weight(1f),
+        )
+        NotoPrimaryButton(
+            text = confirmDesc,
+            onClick = onConfirm,
+            enabled = confirmEnabled,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

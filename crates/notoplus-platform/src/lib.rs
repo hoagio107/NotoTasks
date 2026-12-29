@@ -10,6 +10,8 @@ mod win32;
 #[cfg(target_os = "windows")]
 mod win32_audio;
 #[cfg(target_os = "windows")]
+mod win32_clipboard;
+#[cfg(target_os = "windows")]
 mod win32_creds;
 #[cfg(target_os = "windows")]
 mod win32_daemon;
@@ -17,7 +19,9 @@ mod win32_daemon;
 mod win32_wallpaper;
 
 pub use credentials::{CredentialStore, OsCredentialStore};
-pub use dialogs::{pick_attachment_file, pick_export_save_file, pick_vault_folder};
+pub use dialogs::{
+    pick_attachment_file, pick_attachment_files, pick_export_save_file, pick_vault_folder,
+};
 pub use error::{PlatformError, PlatformResult};
 pub use notifications::{
     TaskToastPayload, ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
@@ -38,6 +42,39 @@ pub struct WallpaperSample {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardImagePng {
+    pub file_name: String,
+    pub png_bytes: Vec<u8>,
+}
+
+/// Reads an image currently on the OS clipboard (e.g. `Win+Shift+S`, `PrintScreen`, or browser Copy Image)
+/// and returns PNG-encoded bytes ready to store as a task attachment.
+#[must_use]
+pub fn read_clipboard_image_png() -> Option<ClipboardImagePng> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_clipboard::read_clipboard_image_png()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Reads regular file paths copied onto the OS clipboard (`CF_HDROP`, e.g. `Ctrl+C` in File Explorer).
+#[must_use]
+pub fn read_clipboard_file_paths() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_clipboard::read_clipboard_file_paths()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
 }
 
 /// Encodes `value` as NUL-terminated UTF-16 using the workspace's single canonical helper.
@@ -664,6 +701,45 @@ pub fn spawn_hidden_powershell_script(script_path: &Path) -> PlatformResult<()> 
         Err(PlatformError::Operation {
             operation: "spawn_hidden_powershell_script",
             detail: "Hidden PowerShell launcher is only supported on Windows".to_string(),
+        })
+    }
+}
+
+/// Decodes and downscales a local raster image file to `<= max_dim` pixels in RGBA format.
+#[must_use]
+pub fn read_image_thumbnail_rgba(path: &Path, max_dim: u32) -> Option<WallpaperSample> {
+    #[cfg(target_os = "windows")]
+    {
+        win32_wallpaper::decode_image_file_rgba(path, max_dim)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (path, max_dim);
+        None
+    }
+}
+
+/// Validates that `path` is an existing local file and opens it with the user's default OS handler.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if the file does not exist or the OS shell rejects it.
+pub fn open_local_file_in_os(path: &Path) -> PlatformResult<()> {
+    if !path.is_file() {
+        return Err(PlatformError::Operation {
+            operation: "open_local_file_in_os",
+            detail: format!("Local attachment file not found: {}", path.display()),
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        win32_creds::shell_open_path(path)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = path;
+        Err(PlatformError::Operation {
+            operation: "open_local_file_in_os",
+            detail: "Opening local files via OS shell is only implemented on Windows".to_string(),
         })
     }
 }

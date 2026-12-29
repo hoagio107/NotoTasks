@@ -3,8 +3,8 @@ use chrono::{Datelike, Days, Local, NaiveDate, NaiveTime, TimeZone, Weekday};
 use notoplus_domain::filters::{active_projects, find_tag_color_hex};
 use notoplus_domain::i18n::{desktop_strings_for, strings_for};
 use notoplus_domain::models::{
-    LocaleMode, Priority, ProjectRecord, ReminderMode, ReminderRecord, RepeatConfig, RepeatUnit,
-    TasksFileSnapshot, WidgetViewMode,
+    AttachmentRecord, LocaleMode, Priority, ProjectRecord, ReminderMode, ReminderRecord,
+    RepeatConfig, RepeatUnit, TasksFileSnapshot, WidgetViewMode,
 };
 use notoplus_domain::nlp_parser::{KnownProjectRef, ParsedNaturalTask, parse_natural_task_command};
 use notoplus_domain::recurrence::{
@@ -117,9 +117,9 @@ pub(crate) struct QuickAddDraft {
     pub(crate) multi_day: bool,
     pub(crate) cal_anchor_month: NaiveDate,
     pub(crate) cal_sub_view: i32, // 0=Date, 1=MonthGrid, 2=YearGrid
-    pub(crate) show_lunar: bool,
     pub(crate) time_hhmm: Option<(u32, u32)>,
     pub(crate) time_selecting_minutes: bool,
+    pub(crate) time_keyboard_mode: bool,
     pub(crate) duration_mins: Option<i64>,
     pub(crate) duration_unit: QaDurationUnit,
     pub(crate) duration_custom_input: String,
@@ -138,6 +138,7 @@ pub(crate) struct QuickAddDraft {
     pub(crate) show_subtasks_area: bool,
     pub(crate) subtasks: Vec<QaSubtaskDraft>,
     pub(crate) new_subtask_title: String,
+    pub(crate) attachments: Vec<AttachmentRecord>,
     pub(crate) nlp_enabled: bool,
 }
 
@@ -154,9 +155,9 @@ impl Default for QuickAddDraft {
             multi_day: false,
             cal_anchor_month: today,
             cal_sub_view: 0,
-            show_lunar: true,
             time_hhmm: None,
             time_selecting_minutes: false,
+            time_keyboard_mode: false,
             duration_mins: None,
             duration_unit: QaDurationUnit::Min,
             duration_custom_input: String::new(),
@@ -175,6 +176,7 @@ impl Default for QuickAddDraft {
             show_subtasks_area: false,
             subtasks: Vec::new(),
             new_subtask_title: String::new(),
+            attachments: Vec::new(),
             nlp_enabled: true,
         }
     }
@@ -230,11 +232,9 @@ impl QuickAddDraft {
 
     pub(crate) fn reset(&mut self, keep_open: bool) {
         let nlp = self.nlp_enabled;
-        let lunar = self.show_lunar;
         *self = Self {
             modal_open: keep_open,
             nlp_enabled: nlp,
-            show_lunar: lunar,
             ..Self::default()
         };
     }
@@ -248,6 +248,7 @@ impl QuickAddDraft {
                 self.cal_anchor_month = self.date_val.unwrap_or_else(|| Local::now().date_naive());
             } else if target == QaSubPopover::Time {
                 self.time_selecting_minutes = false;
+                self.time_keyboard_mode = false;
             }
             self.active_sub = target;
         }
@@ -319,6 +320,7 @@ impl QuickAddDraft {
         self.time_hhmm = Some((next_h, m));
     }
 
+    #[cfg(test)]
     pub(crate) fn pick_time_grid_value(&mut self, val: u32) {
         let (h24, m) = self.time_hhmm.unwrap_or((9, 0));
         if self.time_selecting_minutes {
@@ -337,14 +339,17 @@ impl QuickAddDraft {
         }
     }
 
-    pub(crate) fn time_display_parts(&self) -> (String, String, bool) {
+    pub(crate) fn pick_time_hour12(&mut self, h12: u32) {
         let (h24, m) = self.time_hhmm.unwrap_or((9, 0));
-        let is_pm = h24 >= 12;
-        let h12 = match h24 % 12 {
-            0 => 12,
-            v => v,
-        };
-        (format!("{h12:02}"), format!("{m:02}"), is_pm)
+        let next_h = notoplus_d2d::clock_dial::h12_to_24(h12.clamp(1, 12), h24 >= 12);
+        self.time_hhmm = Some((next_h, m));
+        self.time_selecting_minutes = true;
+    }
+
+    pub(crate) fn pick_time_minute(&mut self, min: u32) {
+        let (h24, _) = self.time_hhmm.unwrap_or((9, 0));
+        self.time_hhmm = Some((h24, min.min(59)));
+        self.time_selecting_minutes = true;
     }
 
     pub(crate) fn apply_custom_duration(&mut self) {
@@ -676,11 +681,7 @@ impl QuickAddDraft {
                 QaCalendarCell {
                     date_key: to_local_date_key(d),
                     solar_day: i32::try_from(d.day()).unwrap_or(1),
-                    lunar_label: if self.show_lunar {
-                        cell.lunar_label
-                    } else {
-                        String::new()
-                    },
+                    lunar_label: cell.lunar_label,
                     is_current_month: d.month() == anchor_month,
                     is_today: d == today,
                     is_selected,
@@ -890,6 +891,7 @@ impl QuickAddDraft {
             tags,
             repeat_config,
             reminders,
+            attachments: (!self.attachments.is_empty()).then(|| self.attachments.clone()),
         };
         let Ok(task_id) = create_task_in_snapshot(&mut state.snapshot, input, now_ms) else {
             return false;

@@ -1,3 +1,4 @@
+pub mod attachments;
 pub mod error;
 pub mod manifest;
 pub mod persistence;
@@ -7,6 +8,12 @@ pub mod watcher;
 #[cfg(test)]
 mod unit_tests;
 
+pub use attachments::{
+    ATTACHMENTS_DIR_NAME, attachments_dir_for_tasks_path, attachments_dir_for_vault,
+    copy_vault_attachments, delete_attachment_file, existing_local_attachment_path,
+    gc_unreferenced_attachments, resolve_attachment_path, sha256_hex, store_attachment_bytes,
+    store_attachment_from_path, write_downloaded_attachment,
+};
 pub use error::{StorageError, StorageResult};
 pub use manifest::{
     ResolvedWorkspace, WorkspaceManifestInput, default_local_data_root,

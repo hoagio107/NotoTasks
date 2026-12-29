@@ -1,7 +1,8 @@
+use notoplus_domain::attachments::{attachment_badge_spec, format_file_size};
 use notoplus_domain::filters::{ProjectedTaskRow, WeekDayCell};
 use notoplus_domain::models::{
-    Priority, ProjectRecord, ProjectSectionRecord, ReminderMode, ReminderRecord, TaskRecord,
-    TaskSortOption, WidgetViewMode,
+    AttachmentRecord, Priority, ProjectRecord, ProjectSectionRecord, ReminderMode, ReminderRecord,
+    TaskRecord, TaskSortOption, WidgetViewMode,
 };
 use notoplus_domain::nlp_parser::ParsedNaturalTask;
 use notoplus_domain::tasks_analytics::{
@@ -9,6 +10,8 @@ use notoplus_domain::tasks_analytics::{
     TaskStatisticsSummary,
 };
 use notoplus_domain::tasks_ops::{MatrixQuadrant, parse_task_description_display};
+use notoplus_storage::existing_local_attachment_path;
+use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum MobilePriority {
@@ -171,6 +174,48 @@ impl ReminderDto {
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
+pub struct AttachmentDto {
+    pub id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub size_label: String,
+    pub kind: String,
+    pub badge_label: String,
+    pub accent_rgb: u32,
+    pub is_visual_media: bool,
+    pub local_path: Option<String>,
+    pub is_cloud_synced: bool,
+    pub created_at_ms: i64,
+}
+
+impl AttachmentDto {
+    #[must_use]
+    pub fn from_record(att: &AttachmentRecord, vault_dir: &Path) -> Self {
+        let spec = attachment_badge_spec(&att.name, &att.mime_type);
+        let local_path = existing_local_attachment_path(vault_dir, att)
+            .map(|p| p.to_string_lossy().into_owned());
+        Self {
+            id: att.id.clone(),
+            name: att.name.clone(),
+            mime_type: att.mime_type.clone(),
+            size_bytes: att.size_bytes,
+            size_label: format_file_size(att.size_bytes),
+            kind: spec.kind.as_str().to_string(),
+            badge_label: spec.short_label,
+            accent_rgb: spec.accent_rgb,
+            is_visual_media: spec.kind.is_visual_media(),
+            local_path,
+            is_cloud_synced: att
+                .cloud_file_id
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
+            created_at_ms: att.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct SubtaskDto {
     pub id: String,
     pub parent_id: String,
@@ -207,16 +252,26 @@ pub struct TaskRowDto {
     pub has_repeat: bool,
     pub has_reminder: bool,
     pub has_alarm: bool,
+    pub attachments: Vec<AttachmentDto>,
     pub sort_time_ms: i64,
     pub sort_order: f64,
 }
 
 impl TaskRowDto {
     #[must_use]
-    pub fn from_projected(row: &ProjectedTaskRow, source: Option<&TaskRecord>) -> Self {
+    pub fn from_projected(
+        row: &ProjectedTaskRow,
+        source: Option<&TaskRecord>,
+        vault_dir: &Path,
+    ) -> Self {
         let has_alarm = source
             .and_then(|t| t.reminders.as_ref())
             .is_some_and(|rems| rems.iter().any(|r| r.is_alarm.unwrap_or(false)));
+        let attachments = row
+            .attachments
+            .iter()
+            .map(|att| AttachmentDto::from_record(att, vault_dir))
+            .collect();
         Self {
             id: row.id.clone(),
             source_task_id: row.source_task_id.clone(),
@@ -240,6 +295,7 @@ impl TaskRowDto {
             has_repeat: row.has_repeat,
             has_reminder: row.has_reminder,
             has_alarm,
+            attachments,
             sort_time_ms: row.sort_time_ms,
             sort_order: row.sort_order,
         }
@@ -265,6 +321,7 @@ pub struct TaskDetailDto {
     pub repeat_summary: String,
     pub reminders: Vec<ReminderDto>,
     pub subtasks: Vec<SubtaskDto>,
+    pub attachments: Vec<AttachmentDto>,
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
 }
@@ -275,6 +332,7 @@ impl TaskDetailDto {
         task: &TaskRecord,
         subtasks: Vec<SubtaskDto>,
         repeat_summary: String,
+        vault_dir: &Path,
     ) -> Self {
         let repeat_config_json = task
             .repeat_config
@@ -282,6 +340,11 @@ impl TaskDetailDto {
             .and_then(|cfg| serde_json::to_string(cfg).ok());
         let reminders = task.reminders.as_ref().map_or_else(Vec::new, |list| {
             list.iter().map(ReminderDto::from).collect()
+        });
+        let attachments = task.attachments.as_ref().map_or_else(Vec::new, |list| {
+            list.iter()
+                .map(|att| AttachmentDto::from_record(att, vault_dir))
+                .collect()
         });
         Self {
             id: task.id.clone(),
@@ -304,6 +367,7 @@ impl TaskDetailDto {
             repeat_summary,
             reminders,
             subtasks,
+            attachments,
             created_at_ms: task.created_at,
             updated_at_ms: task.updated_at,
         }

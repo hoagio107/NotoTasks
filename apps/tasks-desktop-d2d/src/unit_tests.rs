@@ -1958,3 +1958,241 @@ fn detail_desc_underline_gap_matches_title_and_subtask_inputs()
     }
     Ok(())
 }
+
+#[test]
+fn desktop_time_picker_popover_renders_radial_clock_and_supports_keyboard_entry() {
+    use crate::modal_state::PickerOwner;
+    use crate::state::QuickAddSubPopover;
+    use notoplus_d2d::draw::DrawCmd;
+
+    let mut state = AppState::new_demo(false, LocaleMode::Vi);
+    state.quick_add.modal_open = true;
+    state.quick_add.time_hm = Some((13, 0)); // 01:00 PM
+    state.quick_add.active_sub_popover = Some(QuickAddSubPopover::Time);
+
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+
+    // Radial dial must emit 12 clickable hour slots + clock circle + hand line
+    let hour_slots = frame
+        .spots
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.action,
+                Some(Action::PickerTimePickHour12(PickerOwner::QuickAdd, 1..=12))
+            )
+        })
+        .count();
+    assert_eq!(hour_slots, 12, "expected 12 clickable hour slots on dial");
+    let has_dial_circles = frame
+        .draw
+        .commands()
+        .iter()
+        .filter(|c| matches!(c, DrawCmd::Circle { .. }))
+        .count()
+        >= 3;
+    assert!(has_dial_circles, "expected dial face + pivot + knob");
+
+    // Picking hour 4 in PM produces 16:00 and auto-advances to minutes
+    let _ = apply_local_action(
+        &mut state,
+        &Action::PickerTimePickHour12(PickerOwner::QuickAdd, 4),
+    );
+    assert_eq!(state.quick_add.time_hm, Some((16, 0)));
+    assert!(state.quick_add.time_picking_minutes);
+
+    // Toggle keyboard mode, type exact 07:23 (PM -> 19:23), confirm
+    let _ = apply_local_action(
+        &mut state,
+        &Action::PickerTimeToggleKeyboard(PickerOwner::QuickAdd),
+    );
+    assert!(state.quick_add.time_keyboard_mode);
+    state.quick_add.time_hh_buf.set_text("07");
+    state.quick_add.time_mm_buf.set_text("23");
+    let _ = apply_local_action(
+        &mut state,
+        &Action::PickerTimeConfirm(PickerOwner::QuickAdd),
+    );
+    assert_eq!(state.quick_add.time_hm, Some((19, 23)));
+    assert!(!state.quick_add.time_keyboard_mode);
+    assert_eq!(state.quick_add.active_sub_popover, None);
+}
+
+#[test]
+fn desktop_schedule_popover_uses_icon_presets_always_lunar_multiday_toggle_and_no_bottom_time_btn()
+{
+    use crate::modal_state::PickerOwner;
+    use crate::state::{DetailPopoverKind, QuickAddSubPopover};
+
+    let mut state = AppState::new_demo(false, LocaleMode::Vi);
+    state.quick_add.modal_open = true;
+    state.quick_add.active_sub_popover = Some(QuickAddSubPopover::Schedule);
+
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+
+    // 4 quick preset icon spots (Today=0, Tomorrow=1, +7d=7, +30d=30) + Clear=-1
+    let preset_spots = frame
+        .spots
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.action,
+                Some(Action::PickerCalPreset(
+                    PickerOwner::QuickAdd,
+                    0 | 1 | 7 | 30
+                ))
+            )
+        })
+        .count();
+    assert_eq!(preset_spots, 4, "expected 4 quick icon presets");
+    assert!(
+        frame
+            .spots
+            .iter()
+            .any(|s| s.action == Some(Action::PickerCalToggleMultiDay(PickerOwner::QuickAdd))),
+        "expected Multi-day toggle"
+    );
+    assert!(
+        !frame
+            .spots
+            .iter()
+            .any(|s| s.id == notoplus_d2d::ui::widget_id(("pcal-time", PickerOwner::QuickAdd))),
+        "bottom Time button must be removed from Date Picker popover"
+    );
+
+    // Detail drawer exposes dedicated Time button directly opening radial clock
+    state.quick_add.modal_open = false;
+    let tid = state.snapshot.tasks[0].id.clone();
+    let _ = apply_local_action(&mut state, &Action::SelectTask(tid));
+    let _ = apply_local_action(
+        &mut state,
+        &Action::ToggleDetailPopover(DetailPopoverKind::Time),
+    );
+    assert_eq!(state.detail_popover, Some(DetailPopoverKind::Time));
+    let _ = apply_local_action(
+        &mut state,
+        &Action::PickerTimePickHour12(PickerOwner::Detail, 2),
+    );
+    let (dirty, _) =
+        apply_local_action(&mut state, &Action::PickerTimeConfirm(PickerOwner::Detail));
+    assert!(dirty, "confirming Detail Time popover must save task");
+    assert_eq!(state.detail_popover, None);
+}
+
+#[test]
+fn quick_add_subtask_spacing_is_tight_and_empty_inputs_auto_cancel_on_click_away()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::dismiss_empty_subtask_inputs;
+    use crate::modal_state::QuickAddSubtaskDraft;
+    use crate::state::InputTarget;
+    use notoplus_d2d::ui::widget_id;
+
+    let mut state = AppState::new_demo(false, LocaleMode::Vi);
+    state.quick_add.modal_open = true;
+    state.quick_add.show_subtasks_area = true;
+    state.quick_add.subtasks = vec![
+        QuickAddSubtaskDraft {
+            title: "f".to_string(),
+            completed: false,
+            children: Vec::new(),
+        },
+        QuickAddSubtaskDraft {
+            title: "ff".to_string(),
+            completed: false,
+            children: Vec::new(),
+        },
+    ];
+
+    // 1. Tight spacing between second subtask row ("ff") and "Thêm việc con..." input
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 1280.0, 800.0);
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+
+    let last_chk = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id(("qa-sub-chk", 1_usize)))
+        .ok_or("second subtask checkbox must render")?;
+    let sub_input = frame
+        .spots
+        .iter()
+        .find(|s| s.id == widget_id(("input", InputTarget::QuickAddSubtask)))
+        .ok_or("subtask input must render")?;
+    let gap = sub_input.rect.y - last_chk.rect.bottom();
+    assert!(
+        (0.0..=8.0).contains(&gap),
+        "gap between last subtask and input was {gap:.2}px (expected 0..=8px)"
+    );
+
+    // 2. Clicking outside while subtask input is EMPTY cancels the input row, keeping existing subtasks
+    dismiss_empty_subtask_inputs(
+        &mut state,
+        Some(&Action::FocusInput(InputTarget::QuickAddTitle)),
+    );
+    assert!(
+        !state.quick_add.show_subtasks_area,
+        "empty subtask input must cancel when clicking away"
+    );
+    assert_eq!(state.quick_add.subtasks.len(), 2);
+
+    // Created subtasks still render even when input row is hidden
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame2 = ui.finish();
+    state.ui_state = ui_state;
+    assert!(
+        frame2
+            .spots
+            .iter()
+            .any(|s| s.id == widget_id(("qa-sub-chk", 1_usize))),
+        "existing subtasks must remain visible after empty input cancels"
+    );
+    assert!(
+        !frame2
+            .spots
+            .iter()
+            .any(|s| s.id == widget_id(("input", InputTarget::QuickAddSubtask))),
+        "cancelled empty subtask input must not render"
+    );
+
+    // 3. Clicking outside while subtask input HAS TEXT keeps the input row open
+    state.quick_add.show_subtasks_area = true;
+    state.quick_add.subtask_input.set_text("Đang gõ dở");
+    dismiss_empty_subtask_inputs(
+        &mut state,
+        Some(&Action::FocusInput(InputTarget::QuickAddTitle)),
+    );
+    assert!(
+        state.quick_add.show_subtasks_area,
+        "non-empty subtask input must stay open when clicking away"
+    );
+
+    // 4. Nested child subtask input: empty cancels on click-away, non-empty stays open
+    state.quick_add.adding_child_for = Some(0);
+    state.quick_add.nested_sub_input.clear();
+    dismiss_empty_subtask_inputs(&mut state, None);
+    assert_eq!(state.quick_add.adding_child_for, None);
+
+    state.quick_add.adding_child_for = Some(0);
+    state.quick_add.nested_sub_input.set_text("Việc cháu");
+    dismiss_empty_subtask_inputs(&mut state, None);
+    assert_eq!(state.quick_add.adding_child_for, Some(0));
+    Ok(())
+}

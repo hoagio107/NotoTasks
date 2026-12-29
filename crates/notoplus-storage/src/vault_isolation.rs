@@ -480,6 +480,9 @@ pub fn merge_local_vault_into_target(
     }
     dst.updated_at = dst.updated_at.max(src.updated_at).max(now_ms);
     sanitize_and_deduplicate_tasks(&mut dst);
+    if let Err(err) = crate::attachments::copy_vault_attachments(source_local, target_vault) {
+        log::warn!("Failed copying local vault attachments during merge: {err}");
+    }
     save_tasks_snapshot(&dst_path, &dst)?;
     Ok(dst)
 }

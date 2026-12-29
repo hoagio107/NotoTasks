@@ -47,6 +47,25 @@ impl SyncEntity for TaskRecord {
     }
 
     fn merge_with_loser(&mut self, loser: &Self) {
+        // Preserve cloud attachment upload IDs from the losing side when the winning task has the
+        // same attachment IDs without cloud links yet (e.g. device A uploaded while device B edited title).
+        if let (Some(win_atts), Some(lose_atts)) =
+            (self.attachments.as_mut(), loser.attachments.as_ref())
+        {
+            for att in win_atts.iter_mut() {
+                if att.cloud_file_id.is_none()
+                    && let Some(other) = lose_atts
+                        .iter()
+                        .find(|o| o.id == att.id && o.cloud_file_id.is_some())
+                {
+                    att.cloud_file_id.clone_from(&other.cloud_file_id);
+                    if att.cloud_provider.is_none() {
+                        att.cloud_provider.clone_from(&other.cloud_provider);
+                    }
+                }
+            }
+        }
+
         let self_linked = self
             .google_task_id
             .as_deref()

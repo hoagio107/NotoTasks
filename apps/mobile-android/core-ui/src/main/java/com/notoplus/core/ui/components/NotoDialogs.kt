@@ -1,5 +1,6 @@
 package com.notoplus.core.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,8 +13,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -66,32 +75,48 @@ fun NotoBanner(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val c = NotoThemeTokens.colors
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(toneColor.copy(alpha = 0.12f))
-            .border(1.dp, toneColor.copy(alpha = 0.35f), shape)
+            .background(c.surface)
+            .border(1.dp, c.border.copy(alpha = 0.65f), shape)
             .let { if (onAction != null && actionLabel == null) it.clickable(onClick = onAction) else it }
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = toneColor, modifier = Modifier.size(18.dp))
+            NotoIconBadge(icon = icon, tint = toneColor, size = 34.dp, iconSize = 18.dp)
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(width = 4.dp, height = 24.dp)
+                    .clip(CircleShape)
+                    .background(toneColor),
+            )
         }
-        Text(text, color = toneColor, fontSize = 12.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(
+            text = text,
+            color = c.textPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f),
+        )
         if (!actionLabel.isNullOrBlank() && onAction != null) {
             Text(
                 text = actionLabel,
                 color = toneColor,
                 fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(toneColor.copy(alpha = 0.14f))
                     .clickable(onClick = onAction)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
             )
         }
     }
@@ -108,7 +133,7 @@ fun NotoEmptyState(
 ) {
     val c = NotoThemeTokens.colors
     Column(
-        modifier = modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 32.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 28.dp, bottom = 96.dp, start = 32.dp, end = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -167,4 +192,66 @@ fun NotoConfirmDialog(
             }
         },
     )
+}
+
+enum class NotoToastTone {
+    INFO,
+    SUCCESS,
+    WARNING,
+    ERROR,
+}
+
+/**
+ * Centralized themed Toast / Snackbar host adhering strictly to `NotoThemeTokens.colors`
+ * (`popover` surface, specular hairline border, semantic tone icon) instead of Material 3's
+ * un-themed default `inverseSurface`.
+ */
+@Composable
+fun NotoSnackbarHost(
+    hostState: SnackbarHostState,
+    tone: NotoToastTone = NotoToastTone.INFO,
+    modifier: Modifier = Modifier,
+) {
+    val c = NotoThemeTokens.colors
+    val (accent, icon) = when (tone) {
+        NotoToastTone.INFO -> c.primary to Icons.Rounded.Info
+        NotoToastTone.SUCCESS -> c.success to Icons.Rounded.CheckCircle
+        NotoToastTone.WARNING -> c.warning to Icons.Rounded.WarningAmber
+        NotoToastTone.ERROR -> c.destructive to Icons.Rounded.ErrorOutline
+    }
+    val borderColor = c.border
+
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+    ) { data ->
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = c.popover,
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                NotoIconBadge(icon = icon, tint = accent, size = 30.dp, iconSize = 17.dp)
+                Text(
+                    text = data.visuals.message,
+                    color = c.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = 18.sp,
+                    modifier = Modifier.weight(1f),
+                )
+                data.visuals.actionLabel?.let { actionLabel ->
+                    TextButton(onClick = { data.performAction() }) {
+                        Text(actionLabel, color = c.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
 }

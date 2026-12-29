@@ -34,9 +34,10 @@ use crate::workers::{
     handle_window_focus_sync, load_production_state, maybe_auto_check_updates_on_startup,
     persist_prefs_hlc, persist_snapshot_bg, poll_auto_sync_tick, prepare_cloud_account_transition,
     reconcile_external_prefs, resolve_data_dir, spawn_cloud_sync,
-    spawn_download_and_install_update, spawn_google_sign_in, spawn_pcloud_redirect_connect,
-    spawn_pcloud_sign_in, spawn_refresh_google_lists, spawn_update_check, start_workspace_watcher,
-    switch_local_vault_folder, switch_vault_after_sign_out,
+    spawn_download_and_install_update, spawn_download_and_open_attachment, spawn_google_sign_in,
+    spawn_pcloud_redirect_connect, spawn_pcloud_sign_in, spawn_refresh_google_lists,
+    spawn_update_check, start_workspace_watcher, switch_local_vault_folder,
+    switch_vault_after_sign_out,
 };
 use chrono::Local;
 use notoplus_auth::AuthSessionManager;
@@ -54,9 +55,14 @@ use notoplus_domain::tasks_ops::{MatrixQuadrant, create_project_in_snapshot};
 use notoplus_platform::{
     SingleInstanceState, acquire_tasks_d2d_single_instance, launch_reminder_daemon,
     launch_widget_app, launch_widget_with_mode, open_external_url, open_folder_in_explorer,
-    pick_vault_folder, set_tasks_startup_enabled, system_animations_enabled, system_prefers_dark,
+    open_local_file_in_os, pick_attachment_files, pick_vault_folder, read_clipboard_file_paths,
+    read_clipboard_image_png, set_tasks_startup_enabled, system_animations_enabled,
+    system_prefers_dark,
 };
-use notoplus_storage::WorkspaceWatcher;
+use notoplus_storage::{
+    WorkspaceWatcher, delete_attachment_file, existing_local_attachment_path,
+    store_attachment_bytes, store_attachment_from_path,
+};
 use notoplus_sync::{
     GoogleTaskTargetType, load_google_tasks_sync_config, save_google_tasks_sync_config,
 };
@@ -731,7 +737,238 @@ impl D2dTasksApp {
                 send_test_notification(&mut self.state);
                 persist_prefs_hlc(&mut self.state);
             }
+            Action::QuickAddPickAttachments => self.handle_quick_add_pick_attachments(),
+            Action::QuickAddRemoveAttachment(att_id) => {
+                if let Some(pos) = self
+                    .state
+                    .quick_add
+                    .attachments
+                    .iter()
+                    .position(|a| a.id == *att_id)
+                {
+                    let rem = self.state.quick_add.attachments.remove(pos);
+                    let _ = delete_attachment_file(&self.state.vault_dir, &rem);
+                }
+            }
+            Action::DetailPickAttachments => self.handle_detail_pick_attachments(),
+            Action::DetailOpenAttachment {
+                task_id,
+                attachment_id,
+            } => self.handle_detail_open_attachment(task_id, attachment_id, handle),
+            Action::DetailRemoveAttachment {
+                task_id,
+                attachment_id,
+            } => self.handle_detail_remove_attachment(task_id, attachment_id),
             _ => {}
+        }
+    }
+
+    fn handle_quick_add_pick_attachments(&mut self) {
+        let is_vi = self.state.prefs.locale == LocaleMode::Vi;
+        let title = if is_vi {
+            "Chọn tệp đính kèm"
+        } else {
+            "Select attachment files"
+        };
+        let Ok(paths) = pick_attachment_files(title, None) else {
+            return;
+        };
+        let now_ms = Local::now().timestamp_millis();
+        for src in paths {
+            match store_attachment_from_path(&self.state.vault_dir, &src, now_ms) {
+                Ok((rec, _)) => self.state.quick_add.attachments.push(rec),
+                Err(err) => self.state.push_toast(err.to_string(), true),
+            }
+        }
+    }
+
+    fn handle_detail_pick_attachments(&mut self) {
+        let Some(task_id) = self.state.detail_draft.as_ref().map(|d| d.task_id.clone()) else {
+            return;
+        };
+        let is_vi = self.state.prefs.locale == LocaleMode::Vi;
+        let title = if is_vi {
+            "Chọn tệp đính kèm"
+        } else {
+            "Select attachment files"
+        };
+        let Ok(paths) = pick_attachment_files(title, None) else {
+            return;
+        };
+        if paths.is_empty() {
+            return;
+        }
+        let now_ms = Local::now().timestamp_millis();
+        let mut added = 0_usize;
+        for src in paths {
+            match store_attachment_from_path(&self.state.vault_dir, &src, now_ms) {
+                Ok((rec, _)) => {
+                    if let Err(err) = notoplus_domain::tasks_ops::add_attachment_to_task_in_snapshot(
+                        &mut self.state.snapshot,
+                        &task_id,
+                        rec.clone(),
+                        now_ms,
+                    ) {
+                        let _ = delete_attachment_file(&self.state.vault_dir, &rec);
+                        self.state.push_toast(err.to_string(), true);
+                    } else {
+                        added += 1;
+                    }
+                }
+                Err(err) => self.state.push_toast(err.to_string(), true),
+            }
+        }
+        if added > 0 {
+            persist_snapshot_bg(&self.state, self.watcher.clone());
+            self.state.push_toast(
+                if is_vi {
+                    format!("Đã đính kèm {added} tệp")
+                } else {
+                    format!("Attached {added} file(s)")
+                },
+                false,
+            );
+        }
+    }
+
+    fn try_paste_clipboard_attachments(&mut self) -> bool {
+        let to_quick_add = self.state.quick_add.modal_open;
+        let detail_task_id = (!to_quick_add)
+            .then(|| self.state.detail_draft.as_ref().map(|d| d.task_id.clone()))
+            .flatten();
+        if !to_quick_add && detail_task_id.is_none() {
+            return false;
+        }
+        let now_ms = Local::now().timestamp_millis();
+        let is_vi = self.state.prefs.locale == LocaleMode::Vi;
+        let (records, is_image) = if let Some(img) = read_clipboard_image_png() {
+            match store_attachment_bytes(
+                &self.state.vault_dir,
+                &img.file_name,
+                Some("image/png"),
+                &img.png_bytes,
+                now_ms,
+            ) {
+                Ok((rec, _)) => (vec![rec], true),
+                Err(err) => {
+                    self.state.push_toast(err.to_string(), true);
+                    return true;
+                }
+            }
+        } else {
+            let paths = read_clipboard_file_paths();
+            if paths.is_empty() {
+                return false;
+            }
+            let mut out = Vec::new();
+            for src in paths {
+                match store_attachment_from_path(&self.state.vault_dir, &src, now_ms) {
+                    Ok((rec, _)) => out.push(rec),
+                    Err(err) => self.state.push_toast(err.to_string(), true),
+                }
+            }
+            (out, false)
+        };
+        if records.is_empty() {
+            return true;
+        }
+        let mut added = 0_usize;
+        if to_quick_add {
+            added = records.len();
+            self.state.quick_add.attachments.extend(records);
+        } else if let Some(task_id) = detail_task_id {
+            for rec in records {
+                if let Err(err) = notoplus_domain::tasks_ops::add_attachment_to_task_in_snapshot(
+                    &mut self.state.snapshot,
+                    &task_id,
+                    rec.clone(),
+                    now_ms,
+                ) {
+                    let _ = delete_attachment_file(&self.state.vault_dir, &rec);
+                    self.state.push_toast(err.to_string(), true);
+                } else {
+                    added += 1;
+                }
+            }
+            if added > 0 {
+                persist_snapshot_bg(&self.state, self.watcher.clone());
+            }
+        }
+        if added > 0 {
+            let msg = match (is_vi, is_image) {
+                (true, true) => "Đã dán ảnh đính kèm".to_string(),
+                (false, true) => "Pasted image attachment".to_string(),
+                (true, false) => format!("Đã dán {added} tệp đính kèm"),
+                (false, false) => format!("Pasted {added} file attachment(s)"),
+            };
+            self.state.push_toast(msg, false);
+        }
+        true
+    }
+
+    fn handle_detail_open_attachment(
+        &mut self,
+        task_id: &str,
+        attachment_id: &str,
+        handle: &WindowHandle,
+    ) {
+        let Some(att) = self
+            .state
+            .snapshot
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.attachments.as_ref())
+            .and_then(|list| list.iter().find(|a| a.id == attachment_id))
+            .cloned()
+        else {
+            return;
+        };
+        if let Some(local) = existing_local_attachment_path(&self.state.vault_dir, &att) {
+            if let Err(err) = open_local_file_in_os(&local) {
+                self.state.push_toast(err.to_string(), true);
+            }
+            return;
+        }
+        let is_vi = self.state.prefs.locale == LocaleMode::Vi;
+        self.state.push_toast(
+            if is_vi {
+                "Đang tải tệp đính kèm từ đám mây..."
+            } else {
+                "Downloading attachment from cloud..."
+            },
+            false,
+        );
+        spawn_download_and_open_attachment(
+            &self.state,
+            &self.auth_manager,
+            att,
+            Arc::clone(&self.queue),
+            handle.clone(),
+        );
+    }
+
+    fn handle_detail_remove_attachment(&mut self, task_id: &str, attachment_id: &str) {
+        let now_ms = Local::now().timestamp_millis();
+        match notoplus_domain::tasks_ops::remove_attachment_from_task_in_snapshot(
+            &mut self.state.snapshot,
+            task_id,
+            attachment_id,
+            now_ms,
+        ) {
+            Ok(Some(rem)) => {
+                let still_used = self.state.snapshot.tasks.iter().any(|t| {
+                    t.attachments
+                        .as_ref()
+                        .is_some_and(|list| list.iter().any(|a| a.id == rem.id))
+                });
+                if !still_used {
+                    let _ = delete_attachment_file(&self.state.vault_dir, &rem);
+                }
+                persist_snapshot_bg(&self.state, self.watcher.clone());
+            }
+            Ok(None) => {}
+            Err(err) => self.state.push_toast(err.to_string(), true),
         }
     }
 
@@ -1196,6 +1433,11 @@ impl D2dTasksApp {
                     self.dispatch_action(Action::Redo, handle);
                     return true;
                 }
+                Key::Char('v') if !editing_text => {
+                    if self.try_paste_clipboard_attachments() {
+                        return true;
+                    }
+                }
                 Key::Enter if editing_text => {
                     if matches!(
                         self.state.active_input,
@@ -1267,6 +1509,13 @@ impl D2dTasksApp {
                 );
                 true
             }
+            Some(InputTarget::QuickAddTimeHh | InputTarget::QuickAddTimeMm) => {
+                self.dispatch_action(
+                    Action::PickerTimeConfirm(crate::modal_state::PickerOwner::QuickAdd),
+                    handle,
+                );
+                true
+            }
             Some(InputTarget::SubtaskAdd) => {
                 self.dispatch_action(Action::AddSubtaskToSelected, handle);
                 true
@@ -1282,6 +1531,13 @@ impl D2dTasksApp {
             Some(InputTarget::DetailCustomDur) => {
                 self.dispatch_action(
                     Action::PickerDurationApplyCustom(crate::modal_state::PickerOwner::Detail),
+                    handle,
+                );
+                true
+            }
+            Some(InputTarget::DetailTimeHh | InputTarget::DetailTimeMm) => {
+                self.dispatch_action(
+                    Action::PickerTimeConfirm(crate::modal_state::PickerOwner::Detail),
                     handle,
                 );
                 true
@@ -1383,6 +1639,9 @@ impl D2dTasksApp {
                     if let Some(clip) = read_clipboard_text() {
                         buf.insert_str(&clip);
                         mutated = true;
+                    } else {
+                        let _ = self.try_paste_clipboard_attachments();
+                        return true;
                     }
                 }
                 Key::Char('z') if mods.shift => {
@@ -1474,6 +1733,8 @@ impl D2dTasksApp {
             return;
         }
         if button == MouseButton::Left {
+            let clicked_act = hit.as_ref().and_then(|h| h.action.as_ref());
+            dismiss_empty_subtask_inputs(&mut self.state, clicked_act);
             if let Some(h) = &hit {
                 if h.is_text_input {
                     self.state.ui_state.focused_id = Some(h.id);
@@ -1857,6 +2118,14 @@ impl D2dTasksApp {
                     }
                 }
             }
+            WorkerEvent::AttachmentDownloaded(res) => match res {
+                Ok(path) => {
+                    if let Err(err) = open_local_file_in_os(&path) {
+                        self.state.push_toast(err.to_string(), true);
+                    }
+                }
+                Err(err) => self.state.push_toast(err, true),
+            },
             tray_ev => self.handle_tray_worker_event(&tray_ev, handle),
         }
     }
@@ -2543,4 +2812,58 @@ fn main() -> anyhow::Result<()> {
     };
     run_window(&cfg, app)?;
     Ok(())
+}
+
+/// Auto-cancels any open Quick Add or Detail subtask input row when the user clicks
+/// elsewhere while its buffer is empty; preserves the input box whenever text is present.
+pub(crate) fn dismiss_empty_subtask_inputs(state: &mut AppState, clicked_action: Option<&Action>) {
+    let keep_qa_sub = matches!(
+        clicked_action,
+        Some(
+            Action::FocusInput(InputTarget::QuickAddSubtask)
+                | Action::QuickAddAddSubtask
+                | Action::QuickAddToggleSubtasksArea
+                | Action::QuickAddToggleSubtask(_)
+                | Action::QuickAddRemoveSubtask(_)
+        )
+    );
+    if state.quick_add.show_subtasks_area
+        && !keep_qa_sub
+        && state.quick_add.subtask_input.text().trim().is_empty()
+    {
+        state.quick_add.show_subtasks_area = false;
+    }
+
+    let keep_qa_nested = matches!(
+        clicked_action,
+        Some(
+            Action::FocusInput(InputTarget::QuickAddNestedSub)
+                | Action::QuickAddAddNestedSub(_)
+                | Action::QuickAddStartNestedSub(_)
+        )
+    );
+    if state.quick_add.adding_child_for.is_some()
+        && !keep_qa_nested
+        && state.quick_add.nested_sub_input.text().trim().is_empty()
+    {
+        state.quick_add.adding_child_for = None;
+    }
+
+    let keep_detail_nested = matches!(
+        clicked_action,
+        Some(
+            Action::FocusInput(InputTarget::DetailNestedSub)
+                | Action::CommitAddNestedSubtask
+                | Action::StartAddNestedSubtask(_)
+        )
+    );
+    if !keep_detail_nested
+        && let Some(draft) = state.detail_draft.as_mut()
+        && draft
+            .adding_child_for
+            .as_ref()
+            .is_some_and(|(_, b)| b.text().trim().is_empty())
+    {
+        draft.adding_child_for = None;
+    }
 }

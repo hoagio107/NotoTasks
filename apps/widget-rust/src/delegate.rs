@@ -97,6 +97,8 @@ impl WidgetApp {
             WidgetInput::QaDesc,
             WidgetInput::QaSubtask,
             WidgetInput::QaDurationCustom,
+            WidgetInput::QaTimeHh,
+            WidgetInput::QaTimeMm,
             WidgetInput::QaTagSearch,
             WidgetInput::QaProjSearch,
             WidgetInput::DetailTitle,
@@ -165,6 +167,25 @@ impl WidgetApp {
         self.ui_state.focused_id = target.map(|t| widget_id(("input", t)));
     }
 
+    fn dismiss_empty_subtask_input(&mut self, clicked: Option<&WidgetAction>) {
+        let keep = matches!(
+            clicked,
+            Some(
+                WidgetAction::FocusInput(WidgetInput::QaSubtask)
+                    | WidgetAction::QaAddSubtask
+                    | WidgetAction::QaToggleSubtasksArea
+                    | WidgetAction::QaToggleSubtask(_)
+                    | WidgetAction::QaRemoveSubtask(_)
+            )
+        );
+        if self.quick_add.show_subtasks_area
+            && !keep
+            && self.buf(WidgetInput::QaSubtask).text().trim().is_empty()
+        {
+            self.quick_add.show_subtasks_area = false;
+        }
+    }
+
     pub(crate) fn is_dark(&self) -> bool {
         self.state.effective_is_dark(self.system_dark)
     }
@@ -178,11 +199,8 @@ impl WidgetApp {
     }
 
     pub(crate) fn uses_wallpaper_backdrop(&self) -> bool {
-        match self.effective_glass_mode() {
-            GlassMode::Wallpaper => true,
-            GlassMode::Live => !self.window_active,
-            GlassMode::Solid => false,
-        }
+        self.effective_glass_mode()
+            .uses_wallpaper_backdrop(self.window_active)
     }
 
     pub(crate) fn palette(&self) -> GlassPalette {
@@ -371,36 +389,18 @@ impl WidgetApp {
         }
 
         let Some(target) = self.focused_input else {
+            if mods.ctrl
+                && matches!(key, Key::Char('v' | 'V'))
+                && (self.quick_add.modal_open || self.overlay == ActiveOverlay::Detail)
+            {
+                apply_action(self, &WidgetAction::PasteClipboardAttachment, handle);
+                return true;
+            }
             return false;
         };
 
         if key == Key::Enter {
-            match target {
-                WidgetInput::QaTitle | WidgetInput::QaDesc => {
-                    apply_action(self, &WidgetAction::QaSubmit, handle);
-                }
-                WidgetInput::QaSubtask => {
-                    apply_action(self, &WidgetAction::QaAddSubtask, handle);
-                }
-                WidgetInput::QaDurationCustom => {
-                    apply_action(self, &WidgetAction::QaApplyCustomDuration, handle);
-                }
-                WidgetInput::QaTagSearch => {
-                    apply_action(self, &WidgetAction::QaCreateTag, handle);
-                }
-                WidgetInput::QaProjSearch => {
-                    apply_action(self, &WidgetAction::QaCreateProject, handle);
-                }
-                WidgetInput::DetailSubtask => {
-                    apply_action(self, &WidgetAction::DetailAddSubtask, handle);
-                }
-                WidgetInput::DetailTitle
-                | WidgetInput::DetailDesc
-                | WidgetInput::DetailDate
-                | WidgetInput::DetailTime => {
-                    apply_action(self, &WidgetAction::DetailSave, handle);
-                }
-            }
+            self.handle_input_enter(target, handle);
             return true;
         }
 
@@ -453,8 +453,13 @@ impl WidgetApp {
                 'v' => {
                     if let Some(txt) = read_clipboard_text() {
                         buf.insert_str(&txt);
+                        true
+                    } else if self.quick_add.modal_open || self.overlay == ActiveOverlay::Detail {
+                        apply_action(self, &WidgetAction::PasteClipboardAttachment, handle);
+                        return true;
+                    } else {
+                        true
                     }
-                    true
                 }
                 'z' if mods.shift => {
                     let _ = buf.redo();
@@ -476,6 +481,23 @@ impl WidgetApp {
             sync_bufs_to_quick_add(self);
         }
         handled
+    }
+
+    fn handle_input_enter(&mut self, target: WidgetInput, handle: &WindowHandle) {
+        let act = match target {
+            WidgetInput::QaTitle | WidgetInput::QaDesc => WidgetAction::QaSubmit,
+            WidgetInput::QaSubtask => WidgetAction::QaAddSubtask,
+            WidgetInput::QaDurationCustom => WidgetAction::QaApplyCustomDuration,
+            WidgetInput::QaTimeHh | WidgetInput::QaTimeMm => WidgetAction::QaTimeConfirm,
+            WidgetInput::QaTagSearch => WidgetAction::QaCreateTag,
+            WidgetInput::QaProjSearch => WidgetAction::QaCreateProject,
+            WidgetInput::DetailSubtask => WidgetAction::DetailAddSubtask,
+            WidgetInput::DetailTitle
+            | WidgetInput::DetailDesc
+            | WidgetInput::DetailDate
+            | WidgetInput::DetailTime => WidgetAction::DetailSave,
+        };
+        apply_action(self, &act, handle);
     }
 
     fn handle_tray_action(&mut self, act: TrayAction, handle: &WindowHandle) {
@@ -554,7 +576,9 @@ impl WidgetApp {
                 modifiers,
             } => {
                 self.ui_state.pointer = pos;
-                if let Some(spot) = self.last_frame.hit_test(pos).cloned() {
+                let hit_spot = self.last_frame.hit_test(pos).cloned();
+                self.dismiss_empty_subtask_input(hit_spot.as_ref().and_then(|s| s.action.as_ref()));
+                if let Some(spot) = hit_spot {
                     let sid = spot.id;
                     self.ui_state.pressed_id = Some(sid);
                     if spot.is_text_input {

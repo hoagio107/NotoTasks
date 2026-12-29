@@ -126,10 +126,10 @@ pub(crate) fn hydrate_detail_picker_for_popover(state: &mut AppState, kind: Deta
     dp.search_buf.clear();
     dp.inline_create_open = false;
     dp.reminder_custom_open = false;
-    dp.picking_time = false;
     dp.time_picking_minutes = false;
+    dp.time_keyboard_mode = false;
     match kind {
-        DetailPopoverKind::Date => {
+        DetailPopoverKind::Date | DetailPopoverKind::Time => {
             let start = task.scheduled_date.map(local_ms_to_naive_date);
             let end = task.due_date.map(local_ms_to_naive_date);
             dp.draft_start = start.or(end);
@@ -142,7 +142,6 @@ pub(crate) fn hydrate_detail_picker_for_popover(state: &mut AppState, kind: Deta
             dp.cal_month =
                 NaiveDate::from_ymd_opt(anchor.year(), anchor.month(), 1).unwrap_or(today);
             dp.cal_sub_view = SidebarCalSubView::Date;
-            dp.lunar_on = state.prefs.task_view_prefs.show_lunar_calendar;
             let time_src = task.scheduled_date.or(task.due_date);
             dp.draft_time_hm = time_src
                 .filter(|&ms| task.has_time.unwrap_or(false) || has_explicit_time(ms))
@@ -309,18 +308,18 @@ pub(crate) fn apply_picker_and_context_actions(
     match action {
         Action::PickerCalPreset(o, off) => Some(apply_cal_preset(state, *o, *off, now_ms)),
         Action::PickerCalToggleMultiDay(o) => Some(apply_cal_toggle_multi(state, *o)),
-        Action::PickerCalToggleLunar(o) => Some(apply_cal_toggle_lunar(state, *o)),
         Action::PickerCalShiftMonth(o, d) => Some(apply_cal_shift_month(state, *o, *d)),
         Action::PickerCalSetSubView(o, sv) => Some(apply_cal_sub_view(state, *o, *sv)),
         Action::PickerCalSelectMonth(o, m) => Some(apply_cal_select_month(state, *o, *m)),
         Action::PickerCalSelectYear(o, y) => Some(apply_cal_select_year(state, *o, *y)),
         Action::PickerCalSelectDay(o, d) => Some(apply_cal_select_day(state, *o, *d)),
-        Action::PickerCalToggleTimeView(o) => Some(apply_cal_toggle_time_view(state, *o)),
-        Action::PickerTimeSet(o, hm) => Some(apply_time_set(state, *o, *hm)),
+        Action::PickerTimeSet(o, hm) => Some(apply_time_set(state, *o, *hm, now_ms)),
         Action::PickerTimeSelectMode(o, mins) => Some(apply_time_select_mode(state, *o, *mins)),
         Action::PickerTimeSetPm(o, pm) => Some(apply_time_set_pm(state, *o, *pm)),
         Action::PickerTimePickHour12(o, h12) => Some(apply_time_pick_hour12(state, *o, *h12)),
         Action::PickerTimePickMinute(o, m) => Some(apply_time_pick_minute(state, *o, *m)),
+        Action::PickerTimeToggleKeyboard(o) => Some(apply_time_toggle_keyboard(state, *o)),
+        Action::PickerTimeConfirm(o) => Some(apply_time_confirm(state, *o, now_ms)),
         Action::PickerDateCommit(o) => Some(apply_date_commit(state, *o, now_ms)),
         Action::PickerDurationPreset(o, mins) => Some(apply_dur_preset(state, *o, *mins, now_ms)),
         Action::PickerDurationSetUnit(o, u) => Some(apply_dur_unit(state, *o, *u)),
@@ -441,14 +440,6 @@ fn apply_cal_toggle_multi(state: &mut AppState, owner: PickerOwner) -> (bool, bo
     (false, false)
 }
 
-fn apply_cal_toggle_lunar(state: &mut AppState, owner: PickerOwner) -> (bool, bool) {
-    match owner {
-        PickerOwner::QuickAdd => state.quick_add.lunar_on = !state.quick_add.lunar_on,
-        PickerOwner::Detail => state.detail_picker.lunar_on = !state.detail_picker.lunar_on,
-    }
-    (false, false)
-}
-
 fn apply_cal_shift_month(state: &mut AppState, owner: PickerOwner, delta: i32) -> (bool, bool) {
     let m = match owner {
         PickerOwner::QuickAdd => &mut state.quick_add.cal_month,
@@ -545,43 +536,94 @@ fn apply_cal_select_day(state: &mut AppState, owner: PickerOwner, day: NaiveDate
     (false, false)
 }
 
-fn apply_cal_toggle_time_view(state: &mut AppState, owner: PickerOwner) -> (bool, bool) {
-    match owner {
-        PickerOwner::QuickAdd => {
-            if state.quick_add.date_val.is_none() {
-                state.quick_add.date_val = Some(Local::now().date_naive());
-            }
-            state.quick_add.active_sub_popover = Some(crate::state::QuickAddSubPopover::Time);
-        }
-        PickerOwner::Detail => {
-            if state.detail_picker.draft_start.is_none() {
-                state.detail_picker.draft_start = Some(Local::now().date_naive());
-            }
-            state.detail_picker.picking_time = !state.detail_picker.picking_time;
-        }
-    }
-    (false, false)
-}
-
 fn apply_time_set(
     state: &mut AppState,
     owner: PickerOwner,
     hm: Option<(u32, u32)>,
+    now_ms: i64,
 ) -> (bool, bool) {
     match owner {
         PickerOwner::QuickAdd => {
             state.quick_add.time_hm = hm;
+            state.quick_add.time_keyboard_mode = false;
             if hm.is_some() && state.quick_add.date_val.is_none() {
                 state.quick_add.date_val = Some(Local::now().date_naive());
             }
             state.quick_add.active_sub_popover = None;
+            (false, false)
         }
         PickerOwner::Detail => {
             state.detail_picker.draft_time_hm = hm;
-            state.detail_picker.picking_time = false;
+            state.detail_picker.time_keyboard_mode = false;
+            if hm.is_some() && state.detail_picker.draft_start.is_none() {
+                state.detail_picker.draft_start = Some(Local::now().date_naive());
+            }
+            apply_date_commit(state, PickerOwner::Detail, now_ms)
         }
     }
+}
+
+fn apply_time_toggle_keyboard(state: &mut AppState, owner: PickerOwner) -> (bool, bool) {
+    let (slot, kb_mode, hh_buf, mm_buf, target_hh) = match owner {
+        PickerOwner::QuickAdd => (
+            &mut state.quick_add.time_hm,
+            &mut state.quick_add.time_keyboard_mode,
+            &mut state.quick_add.time_hh_buf,
+            &mut state.quick_add.time_mm_buf,
+            InputTarget::QuickAddTimeHh,
+        ),
+        PickerOwner::Detail => (
+            &mut state.detail_picker.draft_time_hm,
+            &mut state.detail_picker.time_keyboard_mode,
+            &mut state.detail_picker.time_hh_buf,
+            &mut state.detail_picker.time_mm_buf,
+            InputTarget::DetailTimeHh,
+        ),
+    };
+    if *kb_mode {
+        let (cur_h, _) = slot.unwrap_or((9, 0));
+        let is_pm = cur_h >= 12;
+        if let Some(parsed) =
+            notoplus_d2d::clock_dial::parse_manual_time_inputs(hh_buf.text(), mm_buf.text(), is_pm)
+        {
+            *slot = Some(parsed);
+        }
+        *kb_mode = false;
+        state.active_input = None;
+    } else {
+        let (cur_h, cur_m) = slot.unwrap_or((9, 0));
+        let (h12, _) = notoplus_d2d::clock_dial::h24_to_12(cur_h);
+        hh_buf.set_text(format!("{h12:02}"));
+        mm_buf.set_text(format!("{cur_m:02}"));
+        *kb_mode = true;
+        state.active_input = Some(target_hh);
+    }
     (false, false)
+}
+
+fn apply_time_confirm(state: &mut AppState, owner: PickerOwner, now_ms: i64) -> (bool, bool) {
+    let (cur_hm, kb_mode, hh_txt, mm_txt) = match owner {
+        PickerOwner::QuickAdd => (
+            state.quick_add.time_hm,
+            state.quick_add.time_keyboard_mode,
+            state.quick_add.time_hh_buf.text().to_string(),
+            state.quick_add.time_mm_buf.text().to_string(),
+        ),
+        PickerOwner::Detail => (
+            state.detail_picker.draft_time_hm,
+            state.detail_picker.time_keyboard_mode,
+            state.detail_picker.time_hh_buf.text().to_string(),
+            state.detail_picker.time_mm_buf.text().to_string(),
+        ),
+    };
+    let (h24, min) = cur_hm.unwrap_or((9, 0));
+    let final_hm = if kb_mode {
+        notoplus_d2d::clock_dial::parse_manual_time_inputs(&hh_txt, &mm_txt, h24 >= 12)
+            .unwrap_or((h24, min))
+    } else {
+        (h24, min)
+    };
+    apply_time_set(state, owner, Some(final_hm), now_ms)
 }
 
 fn apply_time_select_mode(state: &mut AppState, owner: PickerOwner, mins: bool) -> (bool, bool) {

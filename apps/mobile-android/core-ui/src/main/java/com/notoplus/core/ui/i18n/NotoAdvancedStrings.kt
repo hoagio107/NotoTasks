@@ -55,6 +55,24 @@ interface NotoAdvancedStrings {
     val updateUnknownSourcesBanner: String
     val updateGrantPermission: String
     val updateSha256Verified: String
+    val formAddTimeChip: String
+    val formSelectProject: String
+    val formSetPriority: String
+    val formAddTags: String
+    val formAddSubtasks: String
+    val formDurationOptional: String
+    val formDoneAction: String
+    val formReminderBatteryWarning: String
+    val pickerSearchProjectsHint: String
+    val pickerSearchOrCreateTagHint: String
+    val pickerNotificationMode: String
+    val pickerAlarmMode: String
+    val pickerReminder5m: String
+    val pickerCustomSetAction: String
+    val pickerDurationNone: String
+    val pickerClearDate: String
+    val pickerKeyboardInputDesc: String
+    val pickerClockDialDesc: String
 }
 
 @Immutable
@@ -110,6 +128,24 @@ private data class NotoAdvancedStringsData(
     override val updateUnknownSourcesBanner: String,
     override val updateGrantPermission: String,
     override val updateSha256Verified: String,
+    override val formAddTimeChip: String,
+    override val formSelectProject: String,
+    override val formSetPriority: String,
+    override val formAddTags: String,
+    override val formAddSubtasks: String,
+    override val formDurationOptional: String,
+    override val formDoneAction: String,
+    override val formReminderBatteryWarning: String,
+    override val pickerSearchProjectsHint: String,
+    override val pickerSearchOrCreateTagHint: String,
+    override val pickerNotificationMode: String,
+    override val pickerAlarmMode: String,
+    override val pickerReminder5m: String,
+    override val pickerCustomSetAction: String,
+    override val pickerDurationNone: String,
+    override val pickerClearDate: String,
+    override val pickerKeyboardInputDesc: String,
+    override val pickerClockDialDesc: String,
 ) : NotoAdvancedStrings
 
 internal fun buildViAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStringsData(
@@ -164,6 +200,24 @@ internal fun buildViAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStrings
     updateUnknownSourcesBanner = "Cần bật quyền \"Cài đặt ứng dụng không xác định\" cho NotoTasks để cài APK cập nhật.",
     updateGrantPermission = "Cấp quyền",
     updateSha256Verified = "Đã xác minh SHA-256 hợp lệ",
+    formAddTimeChip = "+ Giờ",
+    formSelectProject = "Chọn dự án",
+    formSetPriority = "Đặt độ ưu tiên",
+    formAddTags = "Gắn thẻ",
+    formAddSubtasks = "Tạo danh sách việc con",
+    formDurationOptional = "Thời lượng (tuỳ chọn)",
+    formDoneAction = "Xong",
+    formReminderBatteryWarning = "Điện thoại có thể trì hoãn nhắc nhở để tiết kiệm pin. Nhấn để khắc phục.",
+    pickerSearchProjectsHint = "Tìm dự án...",
+    pickerSearchOrCreateTagHint = "Tìm hoặc tạo thẻ...",
+    pickerNotificationMode = "Thông báo",
+    pickerAlarmMode = "Báo thức",
+    pickerReminder5m = "Trước 5 phút",
+    pickerCustomSetAction = "Đặt",
+    pickerDurationNone = "Không",
+    pickerClearDate = "Xoá ngày",
+    pickerKeyboardInputDesc = "Nhập giờ bằng bàn phím",
+    pickerClockDialDesc = "Chọn giờ bằng đồng hồ",
 )
 
 internal fun buildEnAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStringsData(
@@ -218,4 +272,22 @@ internal fun buildEnAdvancedStrings(): NotoAdvancedStrings = NotoAdvancedStrings
     updateUnknownSourcesBanner = "Allow \"Install unknown apps\" for NotoTasks to install APK updates directly.",
     updateGrantPermission = "Allow",
     updateSha256Verified = "SHA-256 verified",
+    formAddTimeChip = "+ Time",
+    formSelectProject = "Select project",
+    formSetPriority = "Set priority",
+    formAddTags = "Add tags",
+    formAddSubtasks = "Add subtasks",
+    formDurationOptional = "Duration (optional)",
+    formDoneAction = "Done",
+    formReminderBatteryWarning = "Your phone may delay reminders to save battery. Tap to fix.",
+    pickerSearchProjectsHint = "Search projects...",
+    pickerSearchOrCreateTagHint = "Search or create tag...",
+    pickerNotificationMode = "Notification",
+    pickerAlarmMode = "Alarm",
+    pickerReminder5m = "5 mins before",
+    pickerCustomSetAction = "Set",
+    pickerDurationNone = "None",
+    pickerClearDate = "Clear date",
+    pickerKeyboardInputDesc = "Keyboard time input",
+    pickerClockDialDesc = "Analog clock dial",
 )

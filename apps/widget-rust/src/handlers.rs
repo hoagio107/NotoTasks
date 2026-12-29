@@ -8,8 +8,21 @@ use notoplus_domain::filters::active_projects;
 use notoplus_domain::models::{
     GLASS_TINT_MAX, GLASS_TINT_MIN, UI_ZOOM_MAX, UI_ZOOM_MIN, WidgetViewMode,
 };
-use notoplus_domain::tasks_ops::parse_task_description_display;
+use notoplus_domain::tasks_ops::{
+    add_attachment_to_task_in_snapshot, parse_task_description_display,
+};
 use notoplus_platform as platform;
+use notoplus_storage::{
+    delete_attachment_file, store_attachment_bytes, store_attachment_from_path,
+};
+use std::path::{Path, PathBuf};
+
+fn widget_vault_dir(app: &WidgetApp) -> PathBuf {
+    app.state.workspace.tasks_path.parent().map_or_else(
+        || app.state.workspace.base_local_data_dir.clone(),
+        Path::to_path_buf,
+    )
+}
 
 pub(crate) fn sync_bufs_to_quick_add(app: &mut WidgetApp) {
     app.quick_add.title = app.buf(WidgetInput::QaTitle).text().to_string();
@@ -317,15 +330,60 @@ fn apply_qa_schedule_and_time(app: &mut WidgetApp, action: &WidgetAction) -> boo
             app.quick_add.cal_anchor_month =
                 shift_naive_month(app.quick_add.cal_anchor_month, *delta);
         }
-        WidgetAction::QaCalToggleLunar => app.quick_add.show_lunar = !app.quick_add.show_lunar,
         WidgetAction::QaSelectDate(d) => app.quick_add.select_calendar_day(*d),
         WidgetAction::QaToggleMultiDay => app.quick_add.toggle_multi_day(),
         WidgetAction::QaClearDate => app.quick_add.clear_date(),
         WidgetAction::QaTimeSelectMinutes(v) => app.quick_add.time_selecting_minutes = *v,
         WidgetAction::QaTimeSetPm(pm) => app.quick_add.set_time_am_pm(*pm),
-        WidgetAction::QaTimePickGrid(val) => app.quick_add.pick_time_grid_value(*val),
+        WidgetAction::QaTimePickHour12(h12) => app.quick_add.pick_time_hour12(*h12),
+        WidgetAction::QaTimePickMinute(min) => app.quick_add.pick_time_minute(*min),
+        WidgetAction::QaTimeToggleKeyboard => {
+            if app.quick_add.time_keyboard_mode {
+                let (cur_h, _) = app.quick_add.time_hhmm.unwrap_or((9, 0));
+                let hh_txt = app.buf(WidgetInput::QaTimeHh).text().to_string();
+                let mm_txt = app.buf(WidgetInput::QaTimeMm).text().to_string();
+                if let Some(parsed) = notoplus_d2d::clock_dial::parse_manual_time_inputs(
+                    &hh_txt,
+                    &mm_txt,
+                    cur_h >= 12,
+                ) {
+                    app.quick_add.time_hhmm = Some(parsed);
+                }
+                app.quick_add.time_keyboard_mode = false;
+                app.focus_input(None);
+            } else {
+                let (cur_h, cur_m) = app.quick_add.time_hhmm.unwrap_or((9, 0));
+                let (h12, _) = notoplus_d2d::clock_dial::h24_to_12(cur_h);
+                app.buf_mut(WidgetInput::QaTimeHh)
+                    .set_text(format!("{h12:02}"));
+                app.buf_mut(WidgetInput::QaTimeMm)
+                    .set_text(format!("{cur_m:02}"));
+                app.quick_add.time_keyboard_mode = true;
+                app.focus_input(Some(WidgetInput::QaTimeHh));
+            }
+        }
+        WidgetAction::QaTimeConfirm => {
+            let (cur_h, cur_m) = app.quick_add.time_hhmm.unwrap_or((9, 0));
+            if app.quick_add.time_keyboard_mode {
+                let hh_txt = app.buf(WidgetInput::QaTimeHh).text().to_string();
+                let mm_txt = app.buf(WidgetInput::QaTimeMm).text().to_string();
+                let parsed = notoplus_d2d::clock_dial::parse_manual_time_inputs(
+                    &hh_txt,
+                    &mm_txt,
+                    cur_h >= 12,
+                )
+                .unwrap_or((cur_h, cur_m));
+                app.quick_add.time_hhmm = Some(parsed);
+            } else if app.quick_add.time_hhmm.is_none() {
+                app.quick_add.time_hhmm = Some((cur_h, cur_m));
+            }
+            app.quick_add.time_keyboard_mode = false;
+            app.quick_add.active_sub = QaSubPopover::None;
+            app.focus_input(Some(WidgetInput::QaTitle));
+        }
         WidgetAction::QaClearTime => {
             app.quick_add.time_hhmm = None;
+            app.quick_add.time_keyboard_mode = false;
             app.quick_add.active_sub = QaSubPopover::None;
         }
         WidgetAction::QaSetDuration(mins) => {
@@ -379,8 +437,11 @@ fn apply_qa_props_and_submit(app: &mut WidgetApp, action: &WidgetAction, now_ms:
         }
         WidgetAction::QaSetRepeatLunar(v) => app.quick_add.repeat_is_lunar = *v,
         WidgetAction::QaToggleSubtasksArea => {
-            app.quick_add.show_subtasks_area = !app.quick_add.show_subtasks_area;
-            if app.quick_add.show_subtasks_area {
+            let has_text = !app.buf(WidgetInput::QaSubtask).text().trim().is_empty();
+            if app.quick_add.show_subtasks_area && !has_text {
+                app.quick_add.show_subtasks_area = false;
+            } else {
+                app.quick_add.show_subtasks_area = true;
                 app.focus_input(Some(WidgetInput::QaSubtask));
             }
         }
@@ -391,6 +452,37 @@ fn apply_qa_props_and_submit(app: &mut WidgetApp, action: &WidgetAction, now_ms:
         }
         WidgetAction::QaToggleSubtask(id) => app.quick_add.toggle_subtask_draft(id),
         WidgetAction::QaRemoveSubtask(id) => app.quick_add.remove_subtask_draft(id),
+        WidgetAction::QaPickAttachments => {
+            let is_vi = app.state.config.locale == notoplus_domain::models::LocaleMode::Vi;
+            let title = if is_vi {
+                "Chọn tệp đính kèm"
+            } else {
+                "Select attachment files"
+            };
+            if let Ok(paths) = platform::pick_attachment_files(title, None) {
+                let vault = widget_vault_dir(app);
+                for src in paths {
+                    match store_attachment_from_path(&vault, &src, now_ms) {
+                        Ok((rec, _)) => app.quick_add.attachments.push(rec),
+                        Err(err) => log::warn!("Widget failed storing attachment: {err}"),
+                    }
+                }
+            }
+        }
+        WidgetAction::QaRemoveAttachment(att_id) => {
+            if let Some(pos) = app
+                .quick_add
+                .attachments
+                .iter()
+                .position(|a| a.id == *att_id)
+            {
+                let rem = app.quick_add.attachments.remove(pos);
+                let _ = delete_attachment_file(&widget_vault_dir(app), &rem);
+            }
+        }
+        WidgetAction::PasteClipboardAttachment => {
+            paste_clipboard_attachments(app, now_ms);
+        }
         WidgetAction::QaToggleNlp => app.quick_add.nlp_enabled = !app.quick_add.nlp_enabled,
         WidgetAction::QaSelectProject(pid) => {
             app.quick_add.project_id.clone_from(pid);
@@ -412,6 +504,10 @@ fn apply_qa_props_and_submit(app: &mut WidgetApp, action: &WidgetAction, now_ms:
             }
         }
         WidgetAction::QaReset => {
+            let vault = widget_vault_dir(app);
+            for att in &app.quick_add.attachments {
+                let _ = delete_attachment_file(&vault, att);
+            }
             app.quick_add.reset(true);
             sync_quick_add_to_bufs(app);
             app.focus_input(Some(WidgetInput::QaTitle));
@@ -427,6 +523,66 @@ fn apply_qa_props_and_submit(app: &mut WidgetApp, action: &WidgetAction, now_ms:
         _ => return false,
     }
     true
+}
+
+fn paste_clipboard_attachments(app: &mut WidgetApp, now_ms: i64) {
+    let to_qa = app.quick_add.modal_open;
+    let detail_tid = (!to_qa && app.overlay == ActiveOverlay::Detail)
+        .then(|| app.state.active_detail_id.clone())
+        .flatten();
+    if !to_qa && detail_tid.is_none() {
+        return;
+    }
+    let vault = widget_vault_dir(app);
+    let records = if let Some(img) = platform::read_clipboard_image_png() {
+        match store_attachment_bytes(
+            &vault,
+            &img.file_name,
+            Some("image/png"),
+            &img.png_bytes,
+            now_ms,
+        ) {
+            Ok((rec, _)) => vec![rec],
+            Err(err) => {
+                log::warn!("Widget failed storing clipboard image: {err}");
+                Vec::new()
+            }
+        }
+    } else {
+        let mut out = Vec::new();
+        for src in platform::read_clipboard_file_paths() {
+            match store_attachment_from_path(&vault, &src, now_ms) {
+                Ok((rec, _)) => out.push(rec),
+                Err(err) => log::warn!("Widget failed storing clipboard file: {err}"),
+            }
+        }
+        out
+    };
+    if records.is_empty() {
+        return;
+    }
+    if to_qa {
+        app.quick_add.attachments.extend(records);
+    } else if let Some(tid) = detail_tid {
+        let mut added = false;
+        for rec in records {
+            if add_attachment_to_task_in_snapshot(
+                &mut app.state.snapshot,
+                &tid,
+                rec.clone(),
+                now_ms,
+            )
+            .is_ok()
+            {
+                added = true;
+            } else {
+                let _ = delete_attachment_file(&vault, &rec);
+            }
+        }
+        if added {
+            app.queue_save_tasks();
+        }
+    }
 }
 
 fn apply_settings_action(app: &mut WidgetApp, action: &WidgetAction, handle: &WindowHandle) {

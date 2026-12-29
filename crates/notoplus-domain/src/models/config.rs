@@ -319,6 +319,17 @@ pub enum GlassMode {
     Solid,
 }
 
+impl GlassMode {
+    #[must_use]
+    pub const fn uses_wallpaper_backdrop(self, window_active: bool) -> bool {
+        match self {
+            Self::Wallpaper => true,
+            Self::Live => !window_active,
+            Self::Solid => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum MotionMode {

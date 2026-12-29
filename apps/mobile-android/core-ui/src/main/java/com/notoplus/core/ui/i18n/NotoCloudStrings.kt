@@ -27,6 +27,13 @@ interface NotoCloudStrings {
     val vaultUnitProjects: String
     val vaultUnitHabits: String
     val vaultUnitFocus: String
+    val attachmentsLabel: String
+    val addAttachmentLabel: String
+    val attachmentTooLargeToast: String
+    val attachmentDownloadingToast: String
+    val attachmentOpenFailedToast: String
+    val attachmentCloudOnlyHint: String
+    val attachmentAddedToast: String
 }
 
 @Immutable
@@ -54,6 +61,13 @@ private data class NotoCloudStringsData(
     override val vaultUnitProjects: String,
     override val vaultUnitHabits: String,
     override val vaultUnitFocus: String,
+    override val attachmentsLabel: String,
+    override val addAttachmentLabel: String,
+    override val attachmentTooLargeToast: String,
+    override val attachmentDownloadingToast: String,
+    override val attachmentOpenFailedToast: String,
+    override val attachmentCloudOnlyHint: String,
+    override val attachmentAddedToast: String,
 ) : NotoCloudStrings
 
 internal fun buildViCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
@@ -80,6 +94,13 @@ internal fun buildViCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
     vaultUnitProjects = "dự án",
     vaultUnitHabits = "thói quen",
     vaultUnitFocus = "phiên tập trung",
+    attachmentsLabel = "Đính kèm",
+    addAttachmentLabel = "Thêm tệp đính kèm",
+    attachmentTooLargeToast = "Tệp vượt quá giới hạn 25 MB",
+    attachmentDownloadingToast = "Đang tải tệp từ đám mây...",
+    attachmentOpenFailedToast = "Không tìm thấy ứng dụng phù hợp để mở tệp này",
+    attachmentCloudOnlyHint = "Chạm để tải",
+    attachmentAddedToast = "Đã đính kèm tệp",
 )
 
 internal fun buildEnCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
@@ -106,4 +127,11 @@ internal fun buildEnCloudStrings(): NotoCloudStrings = NotoCloudStringsData(
     vaultUnitProjects = "projects",
     vaultUnitHabits = "habits",
     vaultUnitFocus = "focus sessions",
+    attachmentsLabel = "Attachments",
+    addAttachmentLabel = "Add attachment",
+    attachmentTooLargeToast = "File exceeds the 25 MB limit",
+    attachmentDownloadingToast = "Downloading attachment from cloud...",
+    attachmentOpenFailedToast = "No app found to open this file",
+    attachmentCloudOnlyHint = "Tap to download",
+    attachmentAddedToast = "Attachment added",
 )

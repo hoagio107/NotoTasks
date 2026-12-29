@@ -85,6 +85,11 @@ object TaskDateHelpers {
     fun formatTimeHm(epochMs: Long): String =
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(epochMs))
 
+    fun formatTime12hAmPm(epochMs: Long): String {
+        val (h24, m) = extractHourMinute(epochMs)
+        return ClockDialMath.format12hAmPm(h24, m)
+    }
+
     fun formatDurationHuman(minutes: Long): String {
         if (minutes <= 0L) return ""
         val days = minutes / 1440L

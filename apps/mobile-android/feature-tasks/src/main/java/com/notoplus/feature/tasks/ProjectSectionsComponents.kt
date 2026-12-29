@@ -141,7 +141,9 @@ internal fun ProjectSectionDialogs(
         var draft by remember(pid) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = onDismissAll,
-            containerColor = c.surface,
+            containerColor = c.popover,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textMuted,
             title = { Text(s.addSectionLabel, color = c.textPrimary, fontWeight = FontWeight.SemiBold) },
             text = { NotoInputField(draft, { draft = it }, s.sectionNameHint) },
             confirmButton = {
@@ -158,7 +160,9 @@ internal fun ProjectSectionDialogs(
         var draft by remember(sec.id) { mutableStateOf(sec.name) }
         AlertDialog(
             onDismissRequest = onDismissAll,
-            containerColor = c.surface,
+            containerColor = c.popover,
+            titleContentColor = c.textPrimary,
+            textContentColor = c.textMuted,
             title = { Text(s.rename, color = c.textPrimary, fontWeight = FontWeight.SemiBold) },
             text = { NotoInputField(draft, { draft = it }, s.sectionNameHint) },
             confirmButton = {

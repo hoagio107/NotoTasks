@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryAlert
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Inbox
@@ -131,6 +132,7 @@ fun TasksListScreen(
                         NotoBanner(
                             text = s.reliabilityBannerText,
                             toneColor = c.warning,
+                            icon = Icons.Rounded.BatteryAlert,
                             actionLabel = s.reliabilityBannerAction,
                             onAction = { vm.openReliabilitySettings() },
                         )

@@ -328,10 +328,15 @@ pub(crate) fn render_tasks_list(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
     ui.push_clip(area, 0.0);
     let mut y = area.y - scroll_y;
 
+    let vault_dir =
+        notoplus_storage::attachments_dir_for_tasks_path(&app.state.workspace.tasks_path)
+            .parent()
+            .map_or_default(std::path::Path::to_path_buf);
+
     for (idx, row) in view.active.iter().enumerate() {
         let row_r = Rect::new(area.x, y, area.w, row_h);
         if row_r.bottom() >= area.y - row_h && row_r.y <= area.bottom() + row_h {
-            render_task_row(ui, row, row_r, idx);
+            render_task_row(ui, row, row_r, idx, &vault_dir);
         }
         y += row_h;
     }
@@ -372,7 +377,7 @@ pub(crate) fn render_tasks_list(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
             for (idx, row) in view.completed.iter().enumerate() {
                 let row_r = Rect::new(area.x, y, area.w, row_h);
                 if row_r.bottom() >= area.y - row_h && row_r.y <= area.bottom() + row_h {
-                    render_task_row(ui, row, row_r, 10_000 + idx);
+                    render_task_row(ui, row, row_r, 10_000 + idx, &vault_dir);
                 }
                 y += row_h;
             }
@@ -382,7 +387,13 @@ pub(crate) fn render_tasks_list(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
     ui.pop_clip();
 }
 
-fn render_task_row(ui: &mut Ui<'_, WidgetAction>, row: &ProjectedTaskRow, r: Rect, idx: usize) {
+fn render_task_row(
+    ui: &mut Ui<'_, WidgetAction>,
+    row: &ProjectedTaskRow,
+    r: Rect,
+    idx: usize,
+    vault_dir: &std::path::Path,
+) {
     let p = ui.palette;
     let card = r.inset(0.0, 2.0);
     let rid = widget_id(("w-task-row", idx, &row.id));
@@ -407,6 +418,20 @@ fn render_task_row(ui: &mut Ui<'_, WidgetAction>, row: &ProjectedTaskRow, r: Rec
         WidgetAction::ToggleTask(toggle_id),
     );
     let _ = inner.cut_left(6.0);
+
+    if !row.attachments.is_empty() && inner.w > 96.0 {
+        let used_w = notoplus_d2d::attachment_badge::draw_task_row_attachments_trail(
+            &mut ui.out.draw,
+            inner.right(),
+            inner.cy(),
+            &row.attachments,
+            vault_dir,
+            &p,
+        );
+        if used_w > 0.0 {
+            let _ = inner.cut_right(used_w + 8.0);
+        }
+    }
 
     // Build compact metadata items.
     let mut meta: Vec<String> = Vec::new();

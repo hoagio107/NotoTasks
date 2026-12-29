@@ -284,6 +284,9 @@ fun TaskRowCard(
                     }
                 }
             }
+            if (row.attachments.isNotEmpty()) {
+                TaskRowAttachmentTrail(attachments = row.attachments)
+            }
         }
         if (showDivider) NotoDivider(inset = 16.dp)
     }

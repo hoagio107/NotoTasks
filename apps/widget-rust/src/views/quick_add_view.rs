@@ -5,7 +5,8 @@ use crate::actions::{WidgetAction, WidgetInput};
 use crate::delegate::WidgetApp;
 use crate::quick_add::{QaDurationUnit, QaPreviewChip, QaSubPopover, QaTokenHint};
 use crate::views::{parse_hex_color, priority_color, render_scrim};
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Days, Local, NaiveDate};
+use notoplus_d2d::attachment_badge::draw_attachment_thumb_or_badge;
 use notoplus_d2d::color::Color;
 use notoplus_d2d::draw::{FontWeight, TextAlign, TextStyle};
 use notoplus_d2d::geom::{Point, Rect};
@@ -60,16 +61,26 @@ pub(crate) fn render_quick_add_overlay(ui: &mut Ui<'_, WidgetAction>, app: &Widg
     let hints = qa.build_token_hints(&app.state.snapshot);
     let chips = qa.build_nlp_chips(&app.state.snapshot, app.state.config.locale);
 
-    let show_subs = qa.show_subtasks_area || !qa.subtasks.is_empty();
-    let sub_h = if show_subs {
-        f32::from(u16::try_from(qa.subtasks.len().min(4)).unwrap_or(0)) * 28.0 + 38.0
+    let has_sub_list = !qa.subtasks.is_empty();
+    let show_sub_input =
+        qa.show_subtasks_area || !app.buf(WidgetInput::QaSubtask).text().trim().is_empty();
+    let sub_h = if has_sub_list || show_sub_input {
+        let list_h = f32::from(u16::try_from(qa.subtasks.len().min(4)).unwrap_or(0)) * 24.0;
+        let input_h = if show_sub_input {
+            if has_sub_list { 30.0 } else { 28.0 }
+        } else {
+            0.0
+        };
+        10.0 + list_h + input_h
     } else {
         0.0
     };
+    let att_h = if qa.attachments.is_empty() { 0.0 } else { 30.0 };
     let card_h = (182.0
         + if hints.is_empty() { 0.0 } else { 28.0 }
         + if chips.is_empty() { 0.0 } else { 26.0 }
-        + sub_h)
+        + sub_h
+        + att_h)
         .min(vp.h - 76.0);
     let card_w = (vp.w - 20.0).max(260.0);
     let card_r =
@@ -112,11 +123,17 @@ pub(crate) fn render_quick_add_overlay(ui: &mut Ui<'_, WidgetAction>, app: &Widg
     let _ = r.cut_top(6.0);
 
     // 3. Collapsible Borderless Subtasks Draft Area (identical to Desktop & Smooth!)
-    if show_subs {
-        render_qa_subtasks_draft(ui, app, strings, &mut r);
+    if has_sub_list || show_sub_input {
+        render_qa_subtasks_draft(ui, app, strings, has_sub_list, show_sub_input, &mut r);
     }
 
-    // 4. Compact Property Icon Toolbar (Schedule, Time, Duration, Priority, Reminder, Tags, Repeat, Subtasks, NLP)
+    // 3b. Draft Attachments Strip (thumbnails / file badges + remove)
+    if !qa.attachments.is_empty() {
+        render_qa_attachments_strip(ui, app, r.cut_top(26.0));
+        let _ = r.cut_top(4.0);
+    }
+
+    // 4. Compact Property Icon Toolbar (Schedule, Time, Duration, Priority, Reminder, Tags, Repeat, Subtasks, Attach, NLP)
     render_qa_toolbar(ui, app, r.cut_top(30.0));
     let _ = r.cut_top(8.0);
     ui.out.draw.line(
@@ -199,6 +216,8 @@ fn render_qa_subtasks_draft(
     ui: &mut Ui<'_, WidgetAction>,
     app: &WidgetApp,
     strings: &notoplus_domain::i18n::WidgetStrings,
+    has_sub_list: bool,
+    show_sub_input: bool,
     r: &mut Rect,
 ) {
     let p = ui.palette;
@@ -210,11 +229,11 @@ fn render_qa_subtasks_draft(
     );
     let _ = r.cut_top(4.0);
     for (idx, sub) in app.quick_add.subtasks.iter().take(4).enumerate() {
-        let mut sr = r.cut_top(28.0);
+        let mut sr = r.cut_top(24.0);
         checkbox_square(
             ui,
             widget_id(("w-qa-sub-chk", idx, &sub.id)),
-            sr.cut_left(22.0).center(20.0, 20.0),
+            sr.cut_left(22.0).center(18.0, 18.0),
             sub.completed,
             p.muted,
             WidgetAction::QaToggleSubtask(sub.id.clone()),
@@ -240,30 +259,77 @@ fn render_qa_subtasks_draft(
             ),
         );
     }
-    let mut add_sub_r = r.cut_top(28.0);
-    icon_button(
-        ui,
-        widget_id("w-qa-sub-add"),
-        add_sub_r.cut_right(26.0),
-        icons::ADD,
-        12.0,
-        false,
-        strings.add_btn,
-        WidgetAction::QaAddSubtask,
-    );
-    let _ = add_sub_r.cut_right(4.0);
-    text_input_styled(
-        ui,
-        widget_id(("input", WidgetInput::QaSubtask)),
-        add_sub_r,
-        app.buf(WidgetInput::QaSubtask),
-        strings.detail_subtask_placeholder,
-        12.5,
-        FontWeight::Regular,
-        false,
-        WidgetAction::FocusInput(WidgetInput::QaSubtask),
-    );
+    if show_sub_input {
+        if has_sub_list {
+            let _ = r.cut_top(2.0);
+        }
+        let mut add_sub_r = r.cut_top(28.0);
+        icon_button(
+            ui,
+            widget_id("w-qa-sub-add"),
+            add_sub_r.cut_right(26.0),
+            icons::ADD,
+            12.0,
+            false,
+            strings.add_btn,
+            WidgetAction::QaAddSubtask,
+        );
+        let _ = add_sub_r.cut_right(4.0);
+        text_input_styled(
+            ui,
+            widget_id(("input", WidgetInput::QaSubtask)),
+            add_sub_r,
+            app.buf(WidgetInput::QaSubtask),
+            strings.detail_subtask_placeholder,
+            12.5,
+            FontWeight::Regular,
+            false,
+            WidgetAction::FocusInput(WidgetInput::QaSubtask),
+        );
+    }
     let _ = r.cut_top(6.0);
+}
+
+fn render_qa_attachments_strip(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, rect: Rect) {
+    let p = ui.palette;
+    let vault_dir = app
+        .state
+        .workspace
+        .tasks_path
+        .parent()
+        .unwrap_or(&app.state.workspace.base_local_data_dir);
+    let mut cx = rect.x;
+    for (idx, att) in app.quick_add.attachments.iter().enumerate() {
+        let name_w = ui
+            .measure(&att.name, 11.0, FontWeight::Medium, false)
+            .min(96.0);
+        let chip_w = (20.0 + 5.0 + name_w + 18.0).min(rect.right() - cx);
+        if chip_w < 50.0 {
+            break;
+        }
+        let chip_r = Rect::new(cx, rect.y, chip_w, 24.0);
+        ui.out.draw.fill_rect(chip_r, 6.0, p.card);
+        ui.out.draw.stroke_rect(chip_r, 6.0, 1.0, p.hairline);
+        let mut ci = chip_r.inset(3.0, 2.0);
+        let thumb_r = ci.cut_left(18.0).center(18.0, 18.0);
+        draw_attachment_thumb_or_badge(&mut ui.out.draw, thumb_r, att, vault_dir, &p);
+        let _ = ci.cut_left(4.0);
+        let rm_r = ci.cut_right(15.0);
+        ui.out.draw.icon(rm_r, icons::CLOSE, 8.0, p.muted);
+        ui.click_spot(
+            widget_id(("w-qa-att-rm", idx)),
+            rm_r,
+            WidgetAction::QaRemoveAttachment(att.id.clone()),
+            CursorKind::Hand,
+            None,
+        );
+        ui.out.draw.text(
+            ci,
+            &att.name,
+            TextStyle::new(11.0, FontWeight::Medium, p.text),
+        );
+        cx += chip_w + 4.0;
+    }
 }
 
 fn render_qa_footer(
@@ -339,15 +405,13 @@ fn render_qa_footer(
     );
 }
 
-fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Rect) {
-    let qa = &app.quick_add;
-    let locale = app.state.config.locale;
-    let is_vi = locale == LocaleMode::Vi;
-    let date_lbl = qa.format_date_label(locale);
-    let time_lbl = qa.format_time_label();
-    let dur_lbl = qa.format_duration_label(locale);
-
-    // Date pill (compact if set, icon-only if empty)
+fn render_qa_date_trigger(
+    ui: &mut Ui<'_, WidgetAction>,
+    qa: &crate::quick_add::QuickAddDraft,
+    date_lbl: &str,
+    is_vi: bool,
+    row: &mut Rect,
+) {
     if date_lbl.is_empty() {
         icon_button(
             ui,
@@ -360,21 +424,32 @@ fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Re
             WidgetAction::QaToggleSub(QaSubPopover::Schedule),
         );
     } else {
-        let dw = (ui.measure(&date_lbl, 13.0, FontWeight::SemiBold, false) + 44.0)
-            .clamp(78.0, (row.w - 224.0).max(88.0));
+        let dw = (ui.measure(date_lbl, 13.0, FontWeight::SemiBold, false) + 44.0)
+            .clamp(74.0, (row.w - 236.0).max(80.0));
         pill_button(
             ui,
             widget_id("w-qa-date"),
             row.cut_left(dw),
             Some(icons::CALENDAR),
-            &date_lbl,
+            date_lbl,
             ButtonTone::Primary,
             WidgetAction::QaToggleSub(QaSubPopover::Schedule),
         );
     }
     let _ = row.cut_left(4.0);
+}
 
-    let btns: [(&str, &str, bool, &str, WidgetAction); 8] = [
+fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Rect) {
+    let qa = &app.quick_add;
+    let locale = app.state.config.locale;
+    let is_vi = locale == LocaleMode::Vi;
+    let date_lbl = qa.format_date_label(locale);
+    let time_lbl = qa.format_time_label();
+    let dur_lbl = qa.format_duration_label(locale);
+
+    render_qa_date_trigger(ui, qa, &date_lbl, is_vi, &mut row);
+
+    let btns: [(&str, &str, bool, &str, WidgetAction); 9] = [
         (
             "time",
             icons::CLOCK,
@@ -433,6 +508,13 @@ fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Re
             WidgetAction::QaToggleSubtasksArea,
         ),
         (
+            "attach",
+            icons::ATTACH,
+            !qa.attachments.is_empty(),
+            if is_vi { "Đính kèm" } else { "Attach" },
+            WidgetAction::QaPickAttachments,
+        ),
+        (
             "nlp",
             icons::BOLT,
             qa.nlp_enabled,
@@ -445,7 +527,7 @@ fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Re
         ),
     ];
 
-    let btn_w = ((row.w - 14.0) / 8.0).clamp(24.0, 28.0);
+    let btn_w = ((row.w - 16.0) / 9.0).clamp(22.0, 28.0);
     for (key, glyph, active, tip, act) in btns {
         if row.w < 22.0 {
             break;
@@ -467,8 +549,10 @@ fn render_qa_toolbar(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut row: Re
 fn render_qa_sub_popover(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, vp: Rect, card_r: Rect) {
     let qa = &app.quick_add;
     let sub_h: f32 = match qa.active_sub {
-        QaSubPopover::Schedule => 296.0,
-        QaSubPopover::Time => 228.0,
+        QaSubPopover::Schedule => 340.0,
+        QaSubPopover::Time => {
+            notoplus_d2d::clock_dial::recommended_clock_height(qa.time_keyboard_mode, true)
+        }
         QaSubPopover::Duration => 218.0,
         QaSubPopover::Priority => 186.0,
         QaSubPopover::Reminder | QaSubPopover::Project => 256.0,
@@ -511,34 +595,106 @@ fn render_qa_sub_popover(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, vp: Rec
     }
 }
 
+fn render_sub_schedule_shortcuts(
+    ui: &mut Ui<'_, WidgetAction>,
+    qa: &crate::quick_add::QuickAddDraft,
+    sc: Rect,
+    is_vi: bool,
+) {
+    let today = Local::now().date_naive();
+    let next_month_first = {
+        let next = crate::quick_add::shift_naive_month(today, 1);
+        NaiveDate::from_ymd_opt(next.year(), next.month(), 1).unwrap_or(next)
+    };
+    let col_w = sc.w / 4.0;
+    let presets: [(&str, &str, i32, NaiveDate); 4] = [
+        (
+            icons::SUN,
+            if is_vi { "Hôm nay" } else { "Today" },
+            0,
+            today,
+        ),
+        (
+            icons::CALENDAR_DAY,
+            if is_vi { "Ngày mai" } else { "Tomorrow" },
+            1,
+            today + Days::new(1),
+        ),
+        (
+            icons::CALENDAR,
+            if is_vi { "Tuần sau" } else { "Next week" },
+            2,
+            today + Days::new(7),
+        ),
+        (
+            icons::MOON,
+            if is_vi { "Tháng sau" } else { "Next month" },
+            3,
+            next_month_first,
+        ),
+    ];
+    for (idx, (glyph, tip, kind, target_day)) in presets.into_iter().enumerate() {
+        let col = f32::from(u16::try_from(idx).unwrap_or(0));
+        let slot = Rect::new(sc.x + col * col_w, sc.y, col_w, sc.h);
+        let active = qa.date_val == Some(target_day) && !qa.multi_day;
+        icon_button(
+            ui,
+            widget_id(("w-qa-sc", kind)),
+            slot.center(32.0, 32.0),
+            glyph,
+            15.0,
+            active,
+            tip,
+            WidgetAction::QaDateShortcut(kind),
+        );
+    }
+}
+
 fn render_sub_schedule(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut r: Rect) {
     let p = ui.palette;
     let qa = &app.quick_add;
     let is_vi = app.state.config.locale == LocaleMode::Vi;
 
-    // Quick shortcuts row
-    let mut sc = r.cut_top(26.0);
-    let bw = (sc.w - 9.0) / 4.0;
-    for (lbl, idx) in [
-        (if is_vi { "Hôm nay" } else { "Today" }, 0),
-        (if is_vi { "Ngày mai" } else { "Tmrw" }, 1),
-        ("+7d", 2),
-        ("+1M", 3),
-    ] {
-        pill_button(
-            ui,
-            widget_id(("w-qa-sc", idx)),
-            sc.cut_left(bw),
-            None,
-            lbl,
-            ButtonTone::Secondary,
-            WidgetAction::QaDateShortcut(idx),
-        );
-        let _ = sc.cut_left(3.0);
-    }
-    let _ = r.cut_top(6.0);
+    render_sub_schedule_shortcuts(ui, qa, r.cut_top(34.0), is_vi);
+    let _ = r.cut_top(4.0);
+    ui.out.draw.line(
+        Point::new(r.x, r.y),
+        Point::new(r.right(), r.y),
+        1.0,
+        p.hairline,
+    );
+    let _ = r.cut_top(4.0);
 
-    // Month nav + Lunar toggle
+    // Multi-day toggle row (lunar calendar is always enabled by default)
+    let mut md_row = r.cut_top(26.0);
+    let sw = md_row.cut_right(38.0).center(38.0, 20.0);
+    switch_control(
+        ui,
+        widget_id("w-qa-multiday"),
+        sw,
+        qa.multi_day,
+        WidgetAction::QaToggleMultiDay,
+    );
+    let _ = md_row.cut_right(6.0);
+    ui.out.draw.text(
+        md_row,
+        if is_vi {
+            "Công việc nhiều ngày"
+        } else {
+            "Multi-day"
+        },
+        TextStyle::new(12.0, FontWeight::Medium, p.text),
+    );
+    ui.click_spot(
+        widget_id("w-qa-multiday-lbl"),
+        md_row,
+        WidgetAction::QaToggleMultiDay,
+        CursorKind::Hand,
+        None,
+    );
+    let _ = r.cut_top(4.0);
+
+    // Month nav (lunar always enabled; no lunar toggle button)
     let mut mh = r.cut_top(24.0);
     icon_button(
         ui,
@@ -560,16 +716,6 @@ fn render_sub_schedule(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut r: Re
         "",
         WidgetAction::QaCalShiftMonth(1),
     );
-    icon_button(
-        ui,
-        widget_id("w-qa-cal-lunar"),
-        mh.cut_right(26.0),
-        icons::MOON,
-        11.0,
-        qa.show_lunar,
-        if is_vi { "Âm lịch" } else { "Lunar" },
-        WidgetAction::QaCalToggleLunar,
-    );
     let m_lbl = format!(
         "{} {}",
         crate::quick_add::month_short_label(qa.cal_anchor_month.month(), app.state.config.locale),
@@ -584,33 +730,30 @@ fn render_sub_schedule(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut r: Re
     );
     let _ = r.cut_top(4.0);
 
-    // 6×7 calendar cells
+    // Reserve footer at bottom: Clear + Done (no Time button)
+    let mut foot = r.cut_bottom(28.0);
+    let _ = r.cut_bottom(4.0);
+
+    // 6×7 solar + lunar calendar cells
     render_sub_schedule_grid(ui, app, r);
 
-    // Bottom bar: Multi-day toggle + Clear date
-    let mut foot = r.cut_bottom(28.0);
     pill_button(
         ui,
         widget_id("w-qa-cal-clear"),
-        foot.cut_right(68.0),
+        foot.cut_left(76.0),
         None,
-        if is_vi { "Xoá" } else { "Clear" },
+        if is_vi { "Xoá ngày" } else { "Clear" },
         ButtonTone::Ghost,
         WidgetAction::QaClearDate,
     );
-    let sw = foot.cut_left(40.0).center(38.0, 20.0);
-    switch_control(
+    pill_button(
         ui,
-        widget_id("w-qa-multiday"),
-        sw,
-        qa.multi_day,
-        WidgetAction::QaToggleMultiDay,
-    );
-    let _ = foot.cut_left(6.0);
-    ui.out.draw.text(
-        foot,
-        if is_vi { "Nhiều ngày" } else { "Multi-day" },
-        TextStyle::new(11.5, FontWeight::Medium, p.muted),
+        widget_id("w-qa-cal-done"),
+        foot.cut_right(68.0),
+        None,
+        if is_vi { "Xong" } else { "Done" },
+        ButtonTone::Primary,
+        WidgetAction::QaCloseSub,
     );
 }
 
@@ -619,7 +762,7 @@ fn render_sub_schedule_grid(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, r: R
     let qa = &app.quick_add;
     let cells = qa.build_calendar_cells(&app.state.snapshot, app.state.config.locale);
     let cw = r.w / 7.0;
-    let ch = ((r.h - 36.0) / 6.0).clamp(24.0, 32.0);
+    let ch = (r.h / 6.0).clamp(24.0, 32.0);
     for (idx, cell) in cells.iter().take(42).enumerate() {
         let col = f32::from(u16::try_from(idx % 7).unwrap_or(0));
         let row = f32::from(u16::try_from(idx / 7).unwrap_or(0));
@@ -638,38 +781,28 @@ fn render_sub_schedule_grid(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, r: R
         } else {
             p.text
         };
-        if qa.show_lunar {
-            ui.out.draw.text(
-                Rect::new(cr.x, cr.y + 1.0, cr.w, 13.0),
-                cell.solar_day.to_string(),
-                TextStyle::new(10.5, FontWeight::SemiBold, fg)
-                    .align(TextAlign::Center)
-                    .tabular(),
-            );
-            ui.out.draw.text(
-                Rect::new(cr.x, cr.y + 13.0, cr.w, 10.0),
-                &cell.lunar_label,
-                TextStyle::new(
-                    8.5,
-                    FontWeight::Regular,
-                    if cell.is_selected {
-                        p.on_accent.alpha(0.85)
-                    } else {
-                        p.dim
-                    },
-                )
+        ui.out.draw.text(
+            Rect::new(cr.x, cr.y + 1.0, cr.w, 13.0),
+            cell.solar_day.to_string(),
+            TextStyle::new(10.5, FontWeight::SemiBold, fg)
                 .align(TextAlign::Center)
                 .tabular(),
-            );
-        } else {
-            ui.out.draw.text(
-                cr,
-                cell.solar_day.to_string(),
-                TextStyle::new(11.0, FontWeight::Medium, fg)
-                    .align(TextAlign::Center)
-                    .tabular(),
-            );
-        }
+        );
+        ui.out.draw.text(
+            Rect::new(cr.x, cr.y + 13.0, cr.w, 10.0),
+            &cell.lunar_label,
+            TextStyle::new(
+                8.5,
+                FontWeight::Regular,
+                if cell.is_selected {
+                    p.on_accent.alpha(0.85)
+                } else {
+                    p.dim
+                },
+            )
+            .align(TextAlign::Center)
+            .tabular(),
+        );
         if let Ok(d) = NaiveDate::parse_from_str(&cell.date_key, "%Y-%m-%d") {
             ui.click_spot(
                 widget_id(("w-qa-cal-d", idx)),
@@ -682,76 +815,53 @@ fn render_sub_schedule_grid(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, r: R
     }
 }
 
-fn render_sub_time(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, mut r: Rect) {
+fn render_sub_time(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, r: Rect) {
     let qa = &app.quick_add;
     let is_vi = app.state.config.locale == LocaleMode::Vi;
-    let (hh, mm, is_pm) = qa.time_display_parts();
+    let (h24, min) = qa.time_hhmm.unwrap_or((9, 0));
 
-    let mut top = r.cut_top(30.0);
-    segmented_control(
+    notoplus_d2d::clock_dial::render_radial_clock_picker(
         ui,
-        widget_id("w-qa-ampm"),
-        top.cut_right(84.0),
-        &[
-            ("AM", WidgetAction::QaTimeSetPm(false)),
-            ("PM", WidgetAction::QaTimeSetPm(true)),
-        ],
-        usize::from(is_pm),
-    );
-    let _ = top.cut_right(6.0);
-    segmented_control(
-        ui,
-        widget_id("w-qa-hm"),
-        top,
-        &[
-            (&hh, WidgetAction::QaTimeSelectMinutes(false)),
-            (&mm, WidgetAction::QaTimeSelectMinutes(true)),
-        ],
-        usize::from(qa.time_selecting_minutes),
-    );
-    let _ = r.cut_top(8.0);
-
-    let vals: [u32; 12] = if qa.time_selecting_minutes {
-        [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]
-    } else {
-        [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
-    };
-    let cw = (r.w - 12.0) / 4.0;
-    let ch = 32.0;
-    for (idx, val) in vals.iter().enumerate() {
-        let c = f32::from(u16::try_from(idx % 4).unwrap_or(0));
-        let rw = f32::from(u16::try_from(idx / 4).unwrap_or(0));
-        let br = Rect::new(r.x + c * (cw + 4.0), r.y + rw * (ch + 4.0), cw, ch);
-        let lbl = format!("{val:02}");
-        pill_button(
-            ui,
-            widget_id(("w-qa-tg", idx)),
-            br,
-            None,
-            &lbl,
-            ButtonTone::Secondary,
-            WidgetAction::QaTimePickGrid(*val),
-        );
-    }
-
-    let mut foot = r.cut_bottom(28.0);
-    pill_button(
-        ui,
-        widget_id("w-qa-time-clr"),
-        foot.cut_right(76.0),
-        None,
-        if is_vi { "Xoá giờ" } else { "Clear" },
-        ButtonTone::Ghost,
-        WidgetAction::QaClearTime,
-    );
-    pill_button(
-        ui,
-        widget_id("w-qa-time-done"),
-        foot.cut_left(76.0),
-        None,
-        if is_vi { "Xong" } else { "Done" },
-        ButtonTone::Primary,
-        WidgetAction::QaCloseSub,
+        r,
+        notoplus_d2d::clock_dial::ClockDialState {
+            scope_key: "w-qa-time",
+            hour24: h24,
+            minute: min,
+            picking_minutes: qa.time_selecting_minutes,
+            keyboard_mode: qa.time_keyboard_mode,
+            hh_buf: app.buf(WidgetInput::QaTimeHh),
+            mm_buf: app.buf(WidgetInput::QaTimeMm),
+        },
+        notoplus_d2d::clock_dial::ClockDialLabels {
+            title: if is_vi { "Chọn giờ" } else { "Select Time" },
+            hour_hint: if is_vi { "Giờ" } else { "Hour" },
+            minute_hint: if is_vi { "Phút" } else { "Minute" },
+            keyboard_tip: if is_vi {
+                "Nhập bằng bàn phím"
+            } else {
+                "Keyboard input"
+            },
+            dial_tip: if is_vi {
+                "Chọn bằng đồng hồ"
+            } else {
+                "Clock dial"
+            },
+            clear_label: if is_vi { "Xoá giờ" } else { "Clear" },
+            confirm_label: "OK",
+        },
+        notoplus_d2d::clock_dial::ClockDialActions {
+            on_select_hours: WidgetAction::QaTimeSelectMinutes(false),
+            on_select_minutes: WidgetAction::QaTimeSelectMinutes(true),
+            on_set_am: WidgetAction::QaTimeSetPm(false),
+            on_set_pm: WidgetAction::QaTimeSetPm(true),
+            on_pick_hour12: WidgetAction::QaTimePickHour12,
+            on_pick_minute: WidgetAction::QaTimePickMinute,
+            on_focus_hh: WidgetAction::FocusInput(WidgetInput::QaTimeHh),
+            on_focus_mm: WidgetAction::FocusInput(WidgetInput::QaTimeMm),
+            on_toggle_keyboard: WidgetAction::QaTimeToggleKeyboard,
+            on_clear: WidgetAction::QaClearTime,
+            on_confirm: WidgetAction::QaTimeConfirm,
+        },
     );
 }
 

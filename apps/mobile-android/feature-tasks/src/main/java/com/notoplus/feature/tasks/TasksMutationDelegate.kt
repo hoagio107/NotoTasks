@@ -3,6 +3,7 @@ package com.notoplus.feature.tasks
 import android.content.Context
 import android.util.Log
 import com.notoplus.core.rust.NotoCoreRuntime
+import com.notoplus.core.ui.components.NotoToastTone
 import com.notoplus.core.ui.i18n.NotoStrings
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import com.notoplus.feature.widget.WidgetStatePrefs
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import uniffi.notoplus_mobile_ffi.AttachmentDto
 import uniffi.notoplus_mobile_ffi.MobileMatrixQuadrant
 import uniffi.notoplus_mobile_ffi.MobilePriority
 import uniffi.notoplus_mobile_ffi.TaskCreateInputDto
@@ -34,11 +36,18 @@ internal class TasksMutationDelegate(
         }
     }
 
-    fun createTask(input: TaskCreateInputDto, draftSubtasks: List<String> = emptyList()) = runMutation {
+    fun createTask(
+        input: TaskCreateInputDto,
+        draftSubtasks: List<String> = emptyList(),
+        draftAttachments: List<DraftAttachment> = emptyList(),
+    ) = runMutation {
         val eng = NotoCoreRuntime.tasksEngine(appCtx)
         val createdId = eng.createTask(input)
         for (sub in draftSubtasks) {
             if (sub.isNotBlank()) eng.addSubtask(createdId, sub.trim())
+        }
+        for (att in draftAttachments) {
+            eng.addTaskAttachment(createdId, att.name, att.mimeType, att.bytes)
         }
         state.update {
             it.copy(
@@ -48,6 +57,40 @@ internal class TasksMutationDelegate(
                 quickAddDefaultPriority = MobilePriority.NONE,
                 quickAddPreview = null,
             )
+        }
+    }
+
+    fun addTaskAttachment(taskId: String, draft: DraftAttachment) = runMutation {
+        NotoCoreRuntime.tasksEngine(appCtx)
+            .addTaskAttachment(taskId, draft.name, draft.mimeType, draft.bytes)
+        queryDelegate.refreshEditingIfStillOpen(taskId)
+        val msg = NotoStrings.forLocale(state.value.locale).attachmentAddedToast
+        state.update { it.copy(snackbarMessage = msg, snackbarTone = NotoToastTone.SUCCESS) }
+    }
+
+    fun removeTaskAttachment(taskId: String, attachmentId: String) = runMutation {
+        NotoCoreRuntime.tasksEngine(appCtx).removeTaskAttachment(taskId, attachmentId)
+        queryDelegate.refreshEditingIfStillOpen(taskId)
+    }
+
+    fun openTaskAttachment(taskId: String, att: AttachmentDto) {
+        scope.launch {
+            val s = NotoStrings.forLocale(state.value.locale)
+            if (att.localPath.isNullOrBlank()) {
+                state.update { it.copy(snackbarMessage = s.attachmentDownloadingToast, snackbarTone = NotoToastTone.INFO) }
+            }
+            val res = NotoCoreRuntime.onIo {
+                runCatching { NotoCoreRuntime.tasksEngine(appCtx).ensureAttachmentLocalPath(taskId, att.id) }
+            }
+            res.onSuccess { localPath ->
+                queryDelegate.refreshEditingIfStillOpen(taskId)
+                val opened = TasksAttachmentHelper.openLocalAttachment(appCtx, localPath, att.mimeType)
+                if (!opened) {
+                    state.update { it.copy(snackbarMessage = s.attachmentOpenFailedToast, snackbarTone = NotoToastTone.WARNING) }
+                }
+            }.onFailure { err ->
+                state.update { it.copy(snackbarMessage = "${s.errorPrefix}: ${err.message}", snackbarTone = NotoToastTone.ERROR) }
+            }
         }
     }
 
@@ -99,6 +142,7 @@ internal class TasksMutationDelegate(
             st.copy(
                 editingTask = if (st.editingTask?.id == taskId) null else st.editingTask,
                 snackbarMessage = toast,
+                snackbarTone = NotoToastTone.INFO,
             )
         }
     }
@@ -106,7 +150,7 @@ internal class TasksMutationDelegate(
     fun restoreTrashedTask(taskId: String) = runMutation {
         NotoCoreRuntime.tasksEngine(appCtx).restoreTrashedTask(taskId)
         val toast = NotoStrings.forLocale(state.value.locale).trashRestoredToast
-        state.update { it.copy(snackbarMessage = toast) }
+        state.update { it.copy(snackbarMessage = toast, snackbarTone = NotoToastTone.SUCCESS) }
     }
 
     fun purgeTaskPermanently(taskId: String) = runMutation {
@@ -181,7 +225,7 @@ internal class TasksMutationDelegate(
         val eng = NotoCoreRuntime.tasksEngine(appCtx)
         for (id in ids) eng.softDeleteTask(id, false)
         val toast = NotoStrings.forLocale(state.value.locale).trashMovedToast
-        state.update { it.copy(isSelectionMode = false, selectedIds = emptySet(), snackbarMessage = toast) }
+        state.update { it.copy(isSelectionMode = false, selectedIds = emptySet(), snackbarMessage = toast, snackbarTone = NotoToastTone.INFO) }
     }
 
     fun bulkCompleteSelected() = runMutation {
@@ -223,7 +267,7 @@ internal class TasksMutationDelegate(
                 queryDelegate.refreshAll(syncAlarms = false)
             }.onFailure { err ->
                 Log.e(TAG, "Task mutation failed", err)
-                state.update { it.copy(snackbarMessage = err.message ?: "Operation failed") }
+                state.update { it.copy(snackbarMessage = err.message ?: "Operation failed", snackbarTone = NotoToastTone.ERROR) }
             }
         }
     }

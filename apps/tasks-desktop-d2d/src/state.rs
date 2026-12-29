@@ -15,9 +15,10 @@ use notoplus_d2d::geom::Point;
 use notoplus_d2d::text_edit::TextBuffer;
 use notoplus_d2d::ui::{FrameOutput, UiState};
 use notoplus_domain::models::{
-    CloudSyncProvider, DesktopPrefs, FocusSessionRecord, GlassMode, HabitFrequency, HabitGoalType,
-    HabitRecord, HabitTimeOfDay, LocaleMode, NotificationKind, Priority, ProjectRecord,
-    RepeatConfig, RepeatUnit, StoredNotification, TasksFileSnapshot, ThemeMode,
+    AttachmentRecord, CloudSyncProvider, DesktopPrefs, FocusSessionRecord, GlassMode,
+    HabitFrequency, HabitGoalType, HabitRecord, HabitTimeOfDay, LocaleMode, NotificationKind,
+    Priority, ProjectRecord, RepeatConfig, RepeatUnit, StoredNotification, TasksFileSnapshot,
+    ThemeMode,
 };
 use notoplus_domain::recurrence::naive_date_to_local_midnight_ms;
 use notoplus_domain::tasks_analytics::{StatisticsRange, TagSortOrder};
@@ -124,6 +125,7 @@ pub(crate) enum QuickAddSubPopover {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum DetailPopoverKind {
     Date,
+    Time,
     Duration,
     Reminder,
     Priority,
@@ -151,6 +153,8 @@ pub(crate) enum InputTarget {
     QuickAddCustomDur,
     QuickAddRemCustomVal,
     QuickAddRemCustomTime,
+    QuickAddTimeHh,
+    QuickAddTimeMm,
     DetailTitle,
     DetailDesc,
     SubtaskAdd,
@@ -160,6 +164,8 @@ pub(crate) enum InputTarget {
     DetailCustomDur,
     DetailRemCustomVal,
     DetailRemCustomTime,
+    DetailTimeHh,
+    DetailTimeMm,
     RepeatInterval,
     RepeatStartDate,
     RepeatEndOcc,
@@ -199,9 +205,11 @@ pub(crate) struct QuickAddRichState {
     pub multi_day: bool,
     pub cal_month: NaiveDate,
     pub cal_sub_view: SidebarCalSubView,
-    pub lunar_on: bool,
     pub time_hm: Option<(u32, u32)>,
     pub time_picking_minutes: bool,
+    pub time_keyboard_mode: bool,
+    pub time_hh_buf: TextBuffer,
+    pub time_mm_buf: TextBuffer,
     pub duration_mins: Option<u32>,
     pub dur_custom_buf: TextBuffer,
     pub dur_unit: crate::modal_state::DurationUnit,
@@ -215,6 +223,7 @@ pub(crate) struct QuickAddRichState {
     pub reminder_custom_time: TextBuffer,
     pub repeat_config: Option<RepeatConfig>,
     pub tags: Vec<String>,
+    pub attachments: Vec<AttachmentRecord>,
     pub project_id: Option<String>,
     pub search_buf: TextBuffer,
     pub active_sub_popover: Option<QuickAddSubPopover>,
@@ -238,9 +247,11 @@ impl Default for QuickAddRichState {
             multi_day: false,
             cal_month,
             cal_sub_view: SidebarCalSubView::Date,
-            lunar_on: true,
             time_hm: None,
             time_picking_minutes: false,
+            time_keyboard_mode: false,
+            time_hh_buf: TextBuffer::from_text("09", false),
+            time_mm_buf: TextBuffer::from_text("00", false),
             duration_mins: None,
             dur_custom_buf: TextBuffer::new(false),
             dur_unit: crate::modal_state::DurationUnit::Minutes,
@@ -254,6 +265,7 @@ impl Default for QuickAddRichState {
             reminder_custom_time: TextBuffer::from_text("09:00", false),
             repeat_config: None,
             tags: Vec::new(),
+            attachments: Vec::new(),
             project_id: None,
             search_buf: TextBuffer::new(false),
             active_sub_popover: None,
@@ -535,11 +547,8 @@ impl AppState {
     /// when OS transparency is disabled or the window is unfocused (avoiding DWM's flat gray slab).
     #[must_use]
     pub(crate) fn uses_wallpaper_backdrop(&self) -> bool {
-        match self.effective_glass_mode() {
-            GlassMode::Wallpaper => true,
-            GlassMode::Live => !self.window_active,
-            GlassMode::Solid => false,
-        }
+        self.effective_glass_mode()
+            .uses_wallpaper_backdrop(self.window_active)
     }
 
     pub(crate) fn refresh_wallpaper_accent(&mut self) {
@@ -636,6 +645,8 @@ impl AppState {
             InputTarget::QuickAddCustomDur => Some(&mut self.quick_add.dur_custom_buf),
             InputTarget::QuickAddRemCustomVal => Some(&mut self.quick_add.reminder_custom_val),
             InputTarget::QuickAddRemCustomTime => Some(&mut self.quick_add.reminder_custom_time),
+            InputTarget::QuickAddTimeHh => Some(&mut self.quick_add.time_hh_buf),
+            InputTarget::QuickAddTimeMm => Some(&mut self.quick_add.time_mm_buf),
             InputTarget::DetailTitle => self.detail_draft.as_mut().map(|d| &mut d.title),
             InputTarget::DetailDesc => self.detail_draft.as_mut().map(|d| &mut d.description),
             InputTarget::SubtaskAdd => self.detail_draft.as_mut().map(|d| &mut d.subtask_input),
@@ -651,6 +662,8 @@ impl AppState {
             InputTarget::DetailCustomDur => Some(&mut self.detail_picker.dur_custom_buf),
             InputTarget::DetailRemCustomVal => Some(&mut self.detail_picker.reminder_custom_val),
             InputTarget::DetailRemCustomTime => Some(&mut self.detail_picker.reminder_custom_time),
+            InputTarget::DetailTimeHh => Some(&mut self.detail_picker.time_hh_buf),
+            InputTarget::DetailTimeMm => Some(&mut self.detail_picker.time_mm_buf),
             InputTarget::RepeatInterval => Some(&mut self.detail_picker.repeat_custom.interval_buf),
             InputTarget::RepeatStartDate => {
                 Some(&mut self.detail_picker.repeat_custom.start_date_buf)
@@ -1174,6 +1187,7 @@ pub(crate) enum WorkerEvent {
     },
     UpdateChecked(Result<UpdateCheckPayload, String>),
     UpdateInstalled(Result<String, String>),
+    AttachmentDownloaded(Result<PathBuf, String>),
     TrayToggleShowHide,
     TrayQuickAddTask,
     TrayLaunchWidgetQuickAdd,
