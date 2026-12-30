@@ -24,6 +24,7 @@ internal class TasksMutationDelegate(
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<TasksUiState>,
     private val queryDelegate: TasksQueryDelegate,
+    private val onScheduleDebouncedSync: () -> Unit = {},
 ) {
     private val mutationMutex = Mutex()
 
@@ -96,6 +97,7 @@ internal class TasksMutationDelegate(
 
     fun toggleTask(taskId: String) = runMutation {
         NotoCoreRuntime.tasksEngine(appCtx).toggleTask(taskId)
+        AlarmSyncCoordinator.cancelAlarmsForTask(appCtx, taskId)
         queryDelegate.refreshEditingIfStillOpen(taskId)
     }
 
@@ -114,6 +116,7 @@ internal class TasksMutationDelegate(
             eng.updateTask(taskId, TaskDateHelpers.emptyPatch(title = pendingTitle.trim(), description = pendingDesc))
         }
         eng.toggleCancelTask(taskId)
+        AlarmSyncCoordinator.cancelAlarmsForTask(appCtx, taskId)
         state.update { st -> if (st.editingTask?.id == taskId) st.copy(editingTask = null) else st }
     }
 
@@ -137,6 +140,7 @@ internal class TasksMutationDelegate(
 
     fun deleteTask(taskId: String, deleteSeries: Boolean) = runMutation {
         NotoCoreRuntime.tasksEngine(appCtx).softDeleteTask(taskId, deleteSeries)
+        AlarmSyncCoordinator.cancelAlarmsForTask(appCtx, taskId)
         val toast = NotoStrings.forLocale(state.value.locale).trashMovedToast
         state.update { st ->
             st.copy(
@@ -264,6 +268,7 @@ internal class TasksMutationDelegate(
             }
             result.onSuccess {
                 TasksSyncWorker.enqueueDebouncedSync(appCtx)
+                onScheduleDebouncedSync()
                 queryDelegate.refreshAll(syncAlarms = false)
             }.onFailure { err ->
                 Log.e(TAG, "Task mutation failed", err)

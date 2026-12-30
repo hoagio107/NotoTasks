@@ -82,6 +82,7 @@ pub struct WindowConfig {
     pub x: Option<i32>,
     pub y: Option<i32>,
     pub maximized: bool,
+    pub start_minimized: bool,
     pub min_width: Option<i32>,
     pub min_height: Option<i32>,
     pub tool_window: bool,
@@ -1619,9 +1620,18 @@ pub fn run_window<D: AppDelegate + 'static>(cfg: &WindowConfig, mut delegate: D)
     };
     // SAFETY: Starting 1-second timer for Pomodoro/reminder ticks (negligible wakeups).
     let _ = unsafe { SetTimer(Some(hwnd), SECOND_TIMER_ID, 1_000, None) };
-    // SAFETY: Showing main window (maximized if persisted).
-    let _ = unsafe { ShowWindow(hwnd, if cfg.maximized { SW_MAXIMIZE } else { SW_SHOW }) };
-    host.paint_now();
+    let show_cmd = if cfg.start_minimized {
+        SW_HIDE
+    } else if cfg.maximized {
+        SW_MAXIMIZE
+    } else {
+        SW_SHOW
+    };
+    // SAFETY: Showing main window (or keeping hidden in system tray when started minimized).
+    let _ = unsafe { ShowWindow(hwnd, show_cmd) };
+    if !cfg.start_minimized {
+        host.paint_now();
+    }
 
     let mut msg = MSG::default();
     loop {

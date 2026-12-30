@@ -15,8 +15,8 @@ use crate::views::organize::{
     render_tags_manager_view,
 };
 use crate::views::overlays::{
-    render_confirm_and_input_modals, render_context_menu, render_notifications_popover,
-    render_search_modal, render_toolbar_popover,
+    render_active_alarm_modal, render_confirm_and_input_modals, render_context_menu,
+    render_notifications_popover, render_search_modal, render_toolbar_popover,
 };
 use crate::views::pomodoro::render_pomodoro_view;
 use crate::views::projects::{render_project_board_view, render_projects_sidebar};
@@ -177,6 +177,7 @@ pub(crate) fn render_app(ui: &mut Ui<'_, Action>, state: &AppState) {
     render_settings_overlay(ui, state);
     // Onboarding Merge-vs-Separate dialog must always sit above Settings so it can never be hidden.
     render_cloud_onboarding_modal(ui, state);
+    render_active_alarm_modal(ui, state);
 
     // Restore full viewport and render the 34px titlebar on Layer 3 so drag + 3 glowing lamps always work.
     ui.viewport = vp;

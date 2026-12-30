@@ -21,6 +21,165 @@ pub struct TaskToastPayload {
     pub attribution: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlarmToastActions {
+    pub task_id: String,
+    pub reminder_id: String,
+    pub complete_label: String,
+    pub dismiss_label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlarmUriCommand {
+    Complete {
+        task_id: String,
+    },
+    Dismiss {
+        task_id: String,
+        reminder_id: Option<String>,
+    },
+    Snooze {
+        task_id: String,
+        reminder_id: Option<String>,
+        minutes: i64,
+    },
+}
+
+fn encode_uri_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(b));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn decode_uri_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Parses a `nototasks://alarm?act=...&tid=...&rid=...` protocol URI triggered from a Windows Toast button.
+#[must_use]
+pub fn parse_nototasks_alarm_uri(raw: &str) -> Option<AlarmUriCommand> {
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .strip_prefix("nototasks://alarm?")
+        .or_else(|| trimmed.strip_prefix("nototasks://alarm/?"))?;
+    let mut act = String::new();
+    let mut tid = String::new();
+    let mut rid = String::new();
+    let mut mins: i64 = 5;
+    for pair in rest.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            let val = decode_uri_component(v);
+            match k {
+                "act" => act = val,
+                "tid" => tid = val,
+                "rid" => rid = val,
+                "mins" => {
+                    if let Ok(parsed) = val.parse::<i64>() {
+                        mins = parsed.clamp(1, 1440);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if tid.is_empty() {
+        return None;
+    }
+    let rem = (!rid.is_empty()).then_some(rid);
+    match act.to_ascii_lowercase().as_str() {
+        "complete" => Some(AlarmUriCommand::Complete { task_id: tid }),
+        "dismiss" => Some(AlarmUriCommand::Dismiss {
+            task_id: tid,
+            reminder_id: rem,
+        }),
+        "snooze" => Some(AlarmUriCommand::Snooze {
+            task_id: tid,
+            reminder_id: rem,
+            minutes: mins,
+        }),
+        _ => None,
+    }
+}
+
+/// Registers `HKCU\Software\Classes\nototasks` so Windows Toast protocol buttons invoke `exe_path`.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if registry registration fails on Windows.
+pub fn register_nototasks_protocol_handler(exe_path: &std::path::Path) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let exe_str = exe_path.to_string_lossy();
+        let cmd_val = format!("\"{exe_str}\" \"%1\"");
+        let calls: [(&str, Option<&str>, &str); 3] = [
+            (
+                r"HKCU\Software\Classes\nototasks",
+                None,
+                "URL:NotoTasks Protocol",
+            ),
+            (r"HKCU\Software\Classes\nototasks", Some("URL Protocol"), ""),
+            (
+                r"HKCU\Software\Classes\nototasks\shell\open\command",
+                None,
+                &cmd_val,
+            ),
+        ];
+        for (key, name, val) in calls {
+            let mut cmd = std::process::Command::new("reg.exe");
+            cmd.creation_flags(CREATE_NO_WINDOW).args(["add", key]);
+            match name {
+                Some(n) => {
+                    cmd.args(["/v", n]);
+                }
+                None => {
+                    cmd.arg("/ve");
+                }
+            }
+            cmd.args(["/t", "REG_SZ", "/d", val, "/f"]);
+            let status = cmd.status().map_err(|err| PlatformError::Operation {
+                operation: "register_nototasks_protocol_handler",
+                detail: err.to_string(),
+            })?;
+            if !status.success() {
+                return Err(PlatformError::Operation {
+                    operation: "register_nototasks_protocol_handler",
+                    detail: format!("reg.exe exited with {status}"),
+                });
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = exe_path;
+        Ok(())
+    }
+}
+
 #[must_use]
 pub fn escape_xml_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -63,6 +222,16 @@ pub fn build_toast_xml_with_alarm(
     audio: ToastAudioMode,
     is_alarm: bool,
 ) -> String {
+    build_toast_xml_with_alarm_actions(payload, audio, is_alarm, None)
+}
+
+#[must_use]
+pub fn build_toast_xml_with_alarm_actions(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+    is_alarm: bool,
+    alarm_actions: Option<&AlarmToastActions>,
+) -> String {
     let title = escape_xml_text(payload.title.trim());
     let body = escape_xml_text(payload.body.trim());
     let attr = escape_xml_text(payload.attribution.trim());
@@ -76,10 +245,24 @@ pub fn build_toast_xml_with_alarm(
     } else {
         "<toast>"
     };
-    let actions_xml = if is_alarm {
-        "<actions><action activationType=\"system\" arguments=\"snooze\" content=\"\"/><action activationType=\"system\" arguments=\"dismiss\" content=\"\"/></actions>"
+    let actions_xml = if let Some(act) = alarm_actions.filter(|_| is_alarm) {
+        let tid = encode_uri_component(&act.task_id);
+        let rid = encode_uri_component(&act.reminder_id);
+        let complete_lbl = escape_xml_text(act.complete_label.trim());
+        let dismiss_lbl = escape_xml_text(act.dismiss_label.trim());
+        let complete_uri = escape_xml_text(&format!(
+            "nototasks://alarm?act=complete&tid={tid}&rid={rid}"
+        ));
+        let dismiss_uri = escape_xml_text(&format!(
+            "nototasks://alarm?act=dismiss&tid={tid}&rid={rid}"
+        ));
+        format!(
+            "<actions><action content=\"{complete_lbl}\" activationType=\"protocol\" arguments=\"{complete_uri}\"/><action content=\"{dismiss_lbl}\" activationType=\"protocol\" arguments=\"{dismiss_uri}\"/><action activationType=\"system\" arguments=\"snooze\" content=\"\"/></actions>"
+        )
+    } else if is_alarm {
+        "<actions><action activationType=\"system\" arguments=\"snooze\" content=\"\"/><action activationType=\"system\" arguments=\"dismiss\" content=\"\"/></actions>".to_string()
     } else {
-        ""
+        String::new()
     };
     let audio_xml = match audio {
         ToastAudioMode::Silent => "<audio silent=\"true\"/>",
@@ -125,8 +308,9 @@ fn build_windows_powershell_toast_script(
     payload: &TaskToastPayload,
     audio: ToastAudioMode,
     is_alarm: bool,
+    alarm_actions: Option<&AlarmToastActions>,
 ) -> String {
-    let xml = build_toast_xml_with_alarm(payload, audio, is_alarm);
+    let xml = build_toast_xml_with_alarm_actions(payload, audio, is_alarm, alarm_actions);
     let xml_b64 = encode_base64_bytes(xml.as_bytes());
     let aumid_b64 = encode_base64_bytes(NOTOTASKS_AUMID.as_bytes());
     let display_b64 = encode_base64_bytes(NOTOTASKS_DISPLAY_NAME.as_bytes());
@@ -199,6 +383,20 @@ pub fn send_local_task_toast_with_alarm(
     audio: ToastAudioMode,
     is_alarm: bool,
 ) -> PlatformResult<()> {
+    send_local_task_toast_with_alarm_actions(payload, audio, is_alarm, None)
+}
+
+/// Dispatches a local OS toast notification with optional interactive protocol alarm buttons
+/// (e.g. "Complete" / "Dismiss") routed via `nototasks://alarm?...`.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if the title is blank or dispatching the notification fails.
+pub fn send_local_task_toast_with_alarm_actions(
+    payload: &TaskToastPayload,
+    audio: ToastAudioMode,
+    is_alarm: bool,
+    alarm_actions: Option<&AlarmToastActions>,
+) -> PlatformResult<()> {
     if payload.title.trim().is_empty() {
         return Err(PlatformError::Operation {
             operation: "send_local_task_toast",
@@ -209,7 +407,7 @@ pub fn send_local_task_toast_with_alarm(
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = build_windows_powershell_toast_script(payload, audio, is_alarm);
+        let script = build_windows_powershell_toast_script(payload, audio, is_alarm, alarm_actions);
         let encoded = encode_utf16_le_base64(&script);
         let output = std::process::Command::new("powershell.exe")
             .creation_flags(CREATE_NO_WINDOW)
@@ -245,7 +443,7 @@ pub fn send_local_task_toast_with_alarm(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (payload, audio, is_alarm);
+        let _ = (payload, audio, is_alarm, alarm_actions);
         Ok(())
     }
 }

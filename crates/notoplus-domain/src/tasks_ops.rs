@@ -670,6 +670,8 @@ pub struct DueReminderAlert {
     pub project_label: String,
     pub time_label: String,
     pub is_alarm: bool,
+    pub constant: bool,
+    pub snooze_minutes: u32,
 }
 
 const REMINDER_LOOKBACK_WINDOW_MS: i64 = 86_400_000;
@@ -707,7 +709,6 @@ pub fn mark_due_reminders_triggered(
         let Some(reminders) = task.reminders.as_mut() else {
             continue;
         };
-        let mut task_dirty = false;
         for rem in reminders.iter_mut() {
             let status = rem.status.as_deref().unwrap_or("");
             if matches!(status, "triggered" | "dismissed") {
@@ -730,13 +731,14 @@ pub fn mark_due_reminders_triggered(
                 continue;
             };
             if effective_ms >= min_due_ms && effective_ms <= now_ms {
-                if rem.constant.unwrap_or(false) {
-                    let snooze_ms = rem.snooze_minutes.unwrap_or(5).clamp(1, 1440) * 60_000;
+                let is_constant = rem.constant.unwrap_or(false);
+                let snooze_mins_i64 = rem.snooze_minutes.unwrap_or(5).clamp(1, 1440);
+                if is_constant {
+                    let snooze_ms = snooze_mins_i64 * 60_000;
                     rem.snoozed_until = Some(now_ms.saturating_add(snooze_ms));
                 } else {
                     rem.status = Some("triggered".to_string());
                 }
-                task_dirty = true;
                 any_changed = true;
                 let (hh, mm) = crate::recurrence::local_hh_mm(effective_ms);
                 alerts.push(DueReminderAlert {
@@ -745,18 +747,89 @@ pub fn mark_due_reminders_triggered(
                     title: task.title.clone(),
                     project_label: project_label.clone(),
                     time_label: format!("{hh:02}:{mm:02}"),
-                    is_alarm: rem.is_alarm.unwrap_or(false),
+                    is_alarm: rem.is_alarm.unwrap_or(false) || is_constant,
+                    constant: is_constant,
+                    snooze_minutes: u32::try_from(snooze_mins_i64).unwrap_or(5),
                 });
             }
         }
-        if task_dirty {
-            task.updated_at = now_ms;
-        }
+        // NOTE: Do NOT bump `task.updated_at` on passive local reminder delivery/auto-snooze!
+        // Bumping `task.updated_at` here would let an un-synced background daemon tick beat a
+        // real task completion made on another device during LWW cloud reconciliation.
     }
     if any_changed {
         snapshot.updated_at = now_ms;
     }
     alerts
+}
+
+/// Dismisses one or all reminders on a task (clearing `snoozed_until` and setting `status = "dismissed"`).
+/// Updates `task.updated_at` because this is an explicit user action that should sync across devices.
+pub fn dismiss_task_alarm_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    reminder_id: Option<&str>,
+    now_ms: i64,
+) -> bool {
+    let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == task_id) else {
+        return false;
+    };
+    let Some(rems) = task.reminders.as_mut() else {
+        return false;
+    };
+    let mut changed = false;
+    for rem in rems.iter_mut() {
+        if let Some(target_rid) = reminder_id.filter(|s| !s.is_empty())
+            && rem.id != target_rid
+        {
+            continue;
+        }
+        if rem.status.as_deref() != Some("dismissed") || rem.snoozed_until.is_some() {
+            rem.snoozed_until = None;
+            rem.status = Some("dismissed".to_string());
+            changed = true;
+        }
+    }
+    if changed {
+        task.updated_at = now_ms;
+        snapshot.updated_at = now_ms;
+    }
+    changed
+}
+
+/// Snoozes one or all reminders on a task by `snooze_minutes` from `now_ms`.
+/// Updates `task.updated_at` because this is an explicit user action that should sync across devices.
+pub fn snooze_task_alarm_in_snapshot(
+    snapshot: &mut TasksFileSnapshot,
+    task_id: &str,
+    reminder_id: Option<&str>,
+    snooze_minutes: i64,
+    now_ms: i64,
+) -> bool {
+    let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == task_id) else {
+        return false;
+    };
+    let Some(rems) = task.reminders.as_mut() else {
+        return false;
+    };
+    let mins = snooze_minutes.clamp(1, 1440);
+    let next_ms = now_ms.saturating_add(mins * 60_000);
+    let mut changed = false;
+    for rem in rems.iter_mut() {
+        if let Some(target_rid) = reminder_id.filter(|s| !s.is_empty())
+            && rem.id != target_rid
+        {
+            continue;
+        }
+        rem.snoozed_until = Some(next_ms);
+        rem.status = Some("snoozed".to_string());
+        changed = true;
+    }
+    if changed {
+        task.updated_at = now_ms;
+        snapshot.updated_at = now_ms;
+    }
+    changed
 }
 
 /// Scans timed tasks with no explicit reminders whose clock time fell due within the recent lookback window.
@@ -810,6 +883,8 @@ pub fn collect_due_timed_task_fallbacks<S: std::hash::BuildHasher>(
             project_label,
             time_label: format!("{hh:02}:{mm:02}"),
             is_alarm: false,
+            constant: false,
+            snooze_minutes: 5,
         });
     }
     alerts

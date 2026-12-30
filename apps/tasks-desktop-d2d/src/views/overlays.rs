@@ -1382,3 +1382,128 @@ fn render_simple_input_modal(
     );
     ui.set_layer(0);
 }
+
+/// Renders a prominent in-app Alarm Alert modal with Complete, Snooze, and Dismiss actions.
+pub(crate) fn render_active_alarm_modal(ui: &mut Ui<'_, Action>, state: &AppState) {
+    let Some(alarm) = state.active_alarms.first() else {
+        return;
+    };
+    let p = ui.palette;
+    let is_vi = state.prefs.locale == LocaleMode::Vi;
+    ui.set_layer(2);
+    ui.out.draw.fill_rect(
+        ui.viewport,
+        0.0,
+        Color::BLACK.alpha(if p.is_dark { 0.56 } else { 0.30 }),
+    );
+    ui.block_surface(widget_id("alarm-modal-scrim"), ui.viewport);
+    let m = ui.viewport.center(436.0, 206.0);
+    draw_popover_surface(ui, m);
+    ui.out.draw.stroke_rect(m, 14.0, 1.5, p.accent.alpha(0.75));
+    let mut inner = m.inset(20.0, 18.0);
+
+    let mut hdr = inner.cut_top(30.0);
+    let icon_r = hdr.cut_left(28.0).center(26.0, 26.0);
+    ui.out.draw.fill_rect(icon_r, 8.0, p.accent.alpha(0.20));
+    ui.out.draw.icon(icon_r, icons::BELL, 15.0, p.accent);
+    let _ = hdr.cut_left(10.0);
+    let hdr_lbl = if is_vi {
+        if state.active_alarms.len() > 1 {
+            format!("Báo thức công việc ({})", state.active_alarms.len())
+        } else {
+            "Báo thức công việc".to_string()
+        }
+    } else if state.active_alarms.len() > 1 {
+        format!("Task Alarm ({})", state.active_alarms.len())
+    } else {
+        "Task Alarm".to_string()
+    };
+    ui.out.draw.text(
+        hdr,
+        hdr_lbl,
+        TextStyle::new(14.5, FontWeight::SemiBold, p.accent),
+    );
+    let _ = inner.cut_top(8.0);
+
+    ui.out.draw.text(
+        inner.cut_top(28.0),
+        &alarm.title,
+        TextStyle::new(16.5, FontWeight::Bold, p.text),
+    );
+    let _ = inner.cut_top(4.0);
+    let sub = if is_vi {
+        if alarm.constant {
+            format!(
+                "{} • Nhắc liên tục mỗi {} phút cho đến khi tắt hoặc hoàn thành",
+                alarm.time_label, alarm.snooze_minutes
+            )
+        } else {
+            format!("Đến giờ lúc {}", alarm.time_label)
+        }
+    } else if alarm.constant {
+        format!(
+            "{} • Repeating every {}m until dismissed or completed",
+            alarm.time_label, alarm.snooze_minutes
+        )
+    } else {
+        format!("Due at {}", alarm.time_label)
+    };
+    ui.out.draw.text(
+        inner.cut_top(22.0),
+        sub,
+        TextStyle::new(12.5, FontWeight::Regular, p.dim),
+    );
+
+    let mut ftr = inner.cut_bottom(36.0);
+    let snooze_lbl = if is_vi {
+        format!("Báo lại {}p", alarm.snooze_minutes)
+    } else {
+        format!("Snooze {}m", alarm.snooze_minutes)
+    };
+    let c_btn = ftr.cut_right(134.0);
+    let _ = ftr.cut_right(8.0);
+    let s_btn = ftr.cut_right(118.0);
+    let _ = ftr.cut_right(8.0);
+    pill_button(
+        ui,
+        widget_id("alarm-complete"),
+        c_btn,
+        Some(icons::CHECK),
+        if is_vi { "Hoàn thành" } else { "Complete" },
+        ButtonTone::Primary,
+        Action::CompleteActiveAlarm {
+            task_id: alarm.task_id.clone(),
+            reminder_id: alarm.reminder_id.clone(),
+        },
+    );
+    pill_button(
+        ui,
+        widget_id("alarm-snooze"),
+        s_btn,
+        Some(icons::CLOCK),
+        &snooze_lbl,
+        ButtonTone::Secondary,
+        Action::SnoozeActiveAlarm {
+            task_id: alarm.task_id.clone(),
+            reminder_id: alarm.reminder_id.clone(),
+            minutes: alarm.snooze_minutes,
+        },
+    );
+    pill_button(
+        ui,
+        widget_id("alarm-dismiss"),
+        ftr,
+        Some(icons::CLOSE),
+        if is_vi {
+            "Tắt báo thức"
+        } else {
+            "Dismiss"
+        },
+        ButtonTone::Ghost,
+        Action::DismissActiveAlarm {
+            task_id: alarm.task_id.clone(),
+            reminder_id: alarm.reminder_id.clone(),
+        },
+    );
+    ui.set_layer(0);
+}

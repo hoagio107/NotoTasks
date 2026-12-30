@@ -28,6 +28,22 @@ internal class TasksSyncDelegate(
     private val onRefreshEditingIfOpen: (String) -> Unit,
 ) {
     private val syncMutex = Mutex()
+    private val autoSync = TasksAutoSyncController(
+        scope = scope,
+        canAutoSync = {
+            val st = state.value
+            !st.isSyncing && st.pendingAccountTransition == null && (st.pcloudAccount != null || st.googleAccount != null)
+        },
+        runSilentSync = {
+            if (syncMutex.tryLock()) {
+                try {
+                    runSyncLocked(forceFullGtasks = false, silent = true)
+                } finally {
+                    syncMutex.unlock()
+                }
+            }
+        },
+    )
 
     fun restorePendingTransitionIfAny() {
         scope.launch {
@@ -218,24 +234,31 @@ internal class TasksSyncDelegate(
     }
 
     fun syncNow(forceFullGtasks: Boolean = false) {
-        scope.launch { syncMutex.withLock { runSyncLocked(forceFullGtasks) } }
+        autoSync.cancelPending()
+        scope.launch { syncMutex.withLock { runSyncLocked(forceFullGtasks, silent = false) } }
     }
 
-    private suspend fun runSyncLocked(forceFullGtasks: Boolean) {
-        state.update { it.copy(isSyncing = true, syncStatusMessage = null, isSyncError = false) }
+    fun scheduleDebouncedSync(delayMs: Long = 3_500L) = autoSync.scheduleDebounced(delayMs)
+
+    fun syncSilentlyIfDue(minIntervalMs: Long = 15_000L) = autoSync.triggerIfDue(minIntervalMs)
+
+    private suspend fun runSyncLocked(forceFullGtasks: Boolean, silent: Boolean = false) {
+        if (!silent) {
+            state.update { it.copy(isSyncing = true, syncStatusMessage = null, isSyncError = false) }
+        }
         TasksCloudCoordinator.syncTasksNow(appCtx, forceFullGtasks)
             .onSuccess { rep ->
                 val pulled = rep.pulledTasks + rep.googleTasksPulled
                 val pushed = rep.pushedTasks + rep.googleTasksPushed
                 val msg = "↓ $pulled • ↑ $pushed"
-                state.update {
-                    it.copy(
+                state.update { cur ->
+                    cur.copy(
                         isSyncing = false,
                         syncStatusMessage = msg,
                         isSyncError = false,
                         lastSyncedAtMs = rep.syncedAtMs,
-                        snackbarMessage = msg,
-                        snackbarTone = NotoToastTone.SUCCESS,
+                        snackbarMessage = if (!silent) msg else cur.snackbarMessage,
+                        snackbarTone = if (!silent) NotoToastTone.SUCCESS else cur.snackbarTone,
                     )
                 }
                 state.value.editingTask?.id?.let { openId ->
@@ -243,7 +266,14 @@ internal class TasksSyncDelegate(
                 }
                 onRefreshAll()
             }
-            .onFailure { reportError(it.message) }
+            .onFailure { err ->
+                if (silent) {
+                    Log.w(TAG, "Silent auto-sync failed: ${err.message}")
+                    state.update { it.copy(isSyncing = false) }
+                } else {
+                    reportError(err.message)
+                }
+            }
     }
 
     private suspend fun readAuthMeta(): Pair<MobileCloudProvider?, GoogleTasksConfigDto?> =
@@ -260,40 +290,7 @@ internal class TasksSyncDelegate(
         clearPCloud: Boolean = false,
         clearGoogle: Boolean = false,
         toast: String? = null,
-    ) {
-        state.update { st ->
-            st.copy(
-                cloudProvider = cloudProvider ?: st.cloudProvider,
-                pcloudAccount = if (clearPCloud) null else st.pcloudAccount,
-                googleAccount = if (clearGoogle) null else st.googleAccount,
-                googleConfig = googleConfig ?: st.googleConfig,
-                pendingAccountTransition = null,
-                selectedProjectId = null,
-                selectedTagName = null,
-                filterProjectIds = emptySet(),
-                filterTags = emptySet(),
-                isSelectionMode = false,
-                selectedIds = emptySet(),
-                monthGrid = emptyList(),
-                recurring = RecurringOverviewDto(emptyList(), emptyList()),
-                trashedTasks = emptyList(),
-                matrix = MatrixViewDto(emptyList(), emptyList(), emptyList(), emptyList()),
-                statistics = null,
-                expandedTaskSubtasks = emptyMap(),
-                editingTask = null,
-                editingProjectSections = emptyList(),
-                selectedHabitDetail = null,
-                habitEditorOpen = false,
-                editingHabitRow = null,
-                lastSyncedAtMs = 0L,
-                isSyncing = false,
-                syncStatusMessage = null,
-                isSyncError = false,
-                snackbarMessage = toast ?: st.snackbarMessage,
-                snackbarTone = if (toast != null) NotoToastTone.INFO else st.snackbarTone,
-            )
-        }
-    }
+    ) = clearTasksCrossAccountUiState(state, cloudProvider, googleConfig, clearPCloud, clearGoogle, toast)
 
     private fun reportError(detail: String?) {
         val msg = detail?.takeIf { it.isNotBlank() } ?: "Sync failed"

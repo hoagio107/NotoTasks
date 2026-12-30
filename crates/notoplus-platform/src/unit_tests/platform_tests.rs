@@ -1,7 +1,9 @@
 use crate::{
-    TaskToastPayload, ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
-    build_toast_xml_with_audio, open_external_url, open_vault_attachment,
-    resolve_safe_vault_attachment, send_local_task_toast,
+    AlarmToastActions, AlarmUriCommand, TASKS_START_MINIMIZED_FLAG, TaskToastPayload,
+    ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
+    build_toast_xml_with_alarm_actions, build_toast_xml_with_audio, format_startup_command,
+    open_external_url, open_vault_attachment, parse_nototasks_alarm_uri,
+    resolve_safe_vault_attachment, send_local_task_toast, startup_command_has_flag,
 };
 
 #[test]
@@ -94,6 +96,51 @@ fn task_toast_alarm_xml_includes_actions_and_looping_audio() {
     assert!(silent_alarm_xml.contains("<toast scenario=\"alarm\">"));
     assert!(silent_alarm_xml.contains("arguments=\"dismiss\""));
     assert!(silent_alarm_xml.contains("<audio silent=\"true\"/>"));
+
+    let actions = AlarmToastActions {
+        task_id: "task-abc 1".to_string(),
+        reminder_id: "rem-99".to_string(),
+        complete_label: "Hoàn thành".to_string(),
+        dismiss_label: "Tắt".to_string(),
+    };
+    let with_complete =
+        build_toast_xml_with_alarm_actions(&sample, ToastAudioMode::Chime, true, Some(&actions));
+    assert!(with_complete.contains("content=\"Hoàn thành\""));
+    assert!(with_complete.contains("content=\"Tắt\""));
+    assert!(with_complete.contains("activationType=\"protocol\""));
+    assert!(
+        with_complete
+            .contains("nototasks://alarm?act=complete&amp;tid=task-abc%201&amp;rid=rem-99")
+    );
+    assert_eq!(
+        parse_nototasks_alarm_uri("nototasks://alarm?act=complete&tid=task-abc%201&rid=rem-99"),
+        Some(AlarmUriCommand::Complete {
+            task_id: "task-abc 1".to_string(),
+        })
+    );
+    assert_eq!(
+        parse_nototasks_alarm_uri("nototasks://alarm?act=dismiss&tid=t1&rid=r1"),
+        Some(AlarmUriCommand::Dismiss {
+            task_id: "t1".to_string(),
+            reminder_id: Some("r1".to_string()),
+        })
+    );
+    assert_eq!(
+        parse_nototasks_alarm_uri("nototasks://alarm?act=snooze&tid=t1&rid=r1&mins=10"),
+        Some(AlarmUriCommand::Snooze {
+            task_id: "t1".to_string(),
+            reminder_id: Some("r1".to_string()),
+            minutes: 10,
+        })
+    );
+    assert_eq!(
+        parse_nototasks_alarm_uri("nototasks://alarm?act=complete&tid="),
+        None
+    );
+    assert_eq!(
+        parse_nototasks_alarm_uri("https://evil.example/alarm?act=complete&tid=1"),
+        None
+    );
 }
 
 #[test]
@@ -138,4 +185,44 @@ fn vault_attachment_validation_blocks_traversal_executables_and_outside_paths() 
             "Expected open_vault_attachment rejection for `{bad}`"
         );
     }
+}
+
+#[test]
+fn startup_command_formatting_and_flag_detection_handles_spaces_and_boundaries() {
+    let exe =
+        std::path::Path::new(r"C:\Users\Admin\AppData\Local\Programs\Noto Tasks\nototasks-d2d.exe");
+    let plain = format_startup_command(exe, &[]);
+    assert_eq!(
+        plain,
+        r#""C:\Users\Admin\AppData\Local\Programs\Noto Tasks\nototasks-d2d.exe""#
+    );
+    assert!(!startup_command_has_flag(
+        &plain,
+        TASKS_START_MINIMIZED_FLAG
+    ));
+
+    let minimized = format_startup_command(exe, &[TASKS_START_MINIMIZED_FLAG]);
+    assert_eq!(
+        minimized,
+        r#""C:\Users\Admin\AppData\Local\Programs\Noto Tasks\nototasks-d2d.exe" --minimized"#
+    );
+    assert!(startup_command_has_flag(
+        &minimized,
+        TASKS_START_MINIMIZED_FLAG
+    ));
+    assert!(startup_command_has_flag(
+        r#""C:\App\nototasks-d2d.exe" --MINIMIZED"#,
+        TASKS_START_MINIMIZED_FLAG
+    ));
+
+    // Must not false-positive on substring flags or a folder name containing `--minimized`
+    assert!(!startup_command_has_flag(
+        r#""C:\Users\--minimized\nototasks-d2d.exe""#,
+        TASKS_START_MINIMIZED_FLAG
+    ));
+    assert!(!startup_command_has_flag(
+        r#""C:\App\nototasks-d2d.exe" --minimized-extra"#,
+        TASKS_START_MINIMIZED_FLAG
+    ));
+    assert!(!startup_command_has_flag(&minimized, "   "));
 }

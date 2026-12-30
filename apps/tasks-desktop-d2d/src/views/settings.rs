@@ -41,6 +41,47 @@ fn setting_toggle_row(
         .text(r, title, TextStyle::new(13.0, FontWeight::Medium, p.text));
 }
 
+fn setting_toggle_row_with_sub(
+    ui: &mut Ui<'_, Action>,
+    id: &str,
+    row: Rect,
+    title: &str,
+    subtitle: &str,
+    checked: bool,
+    dimmed: bool,
+    action: Action,
+) {
+    let p = ui.palette;
+    let mut r = row;
+    let sw = r.cut_right(48.0).center(44.0, 24.0);
+    switch_control(ui, widget_id(("set_sw", id)), sw, checked, action);
+    let _ = r.cut_right(8.0);
+    let title_color = if dimmed { p.dim } else { p.text };
+    let title_r = r.cut_top(20.0);
+    ui.out.draw.text(
+        title_r,
+        title,
+        TextStyle::new(13.0, FontWeight::Medium, title_color),
+    );
+    ui.out.draw.text(
+        r,
+        subtitle,
+        TextStyle::new(11.5, FontWeight::Regular, p.dim),
+    );
+}
+
+fn draw_card_divider(ui: &mut Ui<'_, Action>, area: &mut Rect) {
+    let _ = area.cut_top(5.0);
+    let line_r = area.cut_top(1.0);
+    ui.out.draw.line(
+        Point::new(line_r.x, line_r.y),
+        Point::new(line_r.right(), line_r.y),
+        1.0,
+        ui.palette.hairline,
+    );
+    let _ = area.cut_top(5.0);
+}
+
 fn section_subheader(ui: &mut Ui<'_, Action>, rect: Rect, label: &str) {
     let p = ui.palette;
     ui.out.draw.text(
@@ -103,19 +144,11 @@ fn render_general_tab(
         TextStyle::new(11.5, FontWeight::Regular, pal.dim),
     );
     cur_y += 90.0;
+    cur_y = render_general_startup_card(ui, state, origin_x, cur_y, width);
 
-    let card1 = Rect::new(origin_x, cur_y, width, 194.0);
+    let card1 = Rect::new(origin_x, cur_y, width, 152.0);
     draw_card_14(ui, card1, false);
     let mut c1 = card1.inset(16.0, 14.0);
-    setting_toggle_row(
-        ui,
-        "startup",
-        c1.cut_top(34.0),
-        copy.settings_startup,
-        state.startup_enabled,
-        Action::ToggleStartup,
-    );
-    let _ = c1.cut_top(8.0);
     setting_toggle_row(
         ui,
         "close_tray",
@@ -165,8 +198,109 @@ fn render_general_tab(
         },
         TextStyle::new(13.0, FontWeight::Medium, pal.text),
     );
-    cur_y += 206.0;
+    cur_y += 164.0;
     render_general_updates_card(ui, state, origin_x, cur_y, width)
+}
+
+fn render_general_startup_card(
+    ui: &mut Ui<'_, Action>,
+    state: &AppState,
+    origin_x: f32,
+    mut cur_y: f32,
+    width: f32,
+) -> f32 {
+    let copy = copy_for(state.prefs.locale);
+    let is_vi = state.prefs.locale == LocaleMode::Vi;
+    let header = copy.settings_startup.to_uppercase();
+    section_subheader(ui, Rect::new(origin_x, cur_y, width, 20.0), &header);
+    cur_y += 24.0;
+
+    let card_h = 246.0;
+    let card = Rect::new(origin_x, cur_y, width, card_h);
+    draw_card_14(ui, card, false);
+    let mut inner = card.inset(16.0, 14.0);
+
+    setting_toggle_row_with_sub(
+        ui,
+        "startup",
+        inner.cut_top(42.0),
+        if is_vi {
+            "Ứng dụng chính NotoTasks"
+        } else {
+            "NotoTasks Desktop App"
+        },
+        if is_vi {
+            "Mở ứng dụng quản lý công việc khi đăng nhập Windows"
+        } else {
+            "Launch the main tasks app when signing in to Windows"
+        },
+        state.startup_enabled,
+        false,
+        Action::ToggleStartup,
+    );
+    let _ = inner.cut_top(8.0);
+    let mut min_row = inner.cut_top(40.0);
+    let _ = min_row.cut_left(16.0);
+    setting_toggle_row_with_sub(
+        ui,
+        "startup_minimized",
+        min_row,
+        if is_vi {
+            "Khởi chạy ẩn dưới khay hệ thống"
+        } else {
+            "Start minimized to system tray"
+        },
+        if is_vi {
+            "Tự động thu nhỏ vào khay, không bật cửa sổ chính khi khởi động"
+        } else {
+            "Launch silently in the tray without popping up the main window"
+        },
+        state.startup_enabled && state.startup_minimized,
+        !state.startup_enabled,
+        Action::ToggleStartupMinimized,
+    );
+
+    draw_card_divider(ui, &mut inner);
+    setting_toggle_row_with_sub(
+        ui,
+        "startup_widget",
+        inner.cut_top(42.0),
+        if is_vi {
+            "Widget màn hình Desktop"
+        } else {
+            "Desktop Widget"
+        },
+        if is_vi {
+            "Tự động mở widget danh sách việc hôm nay trên màn hình nền"
+        } else {
+            "Automatically pin today's tasks widget on your desktop"
+        },
+        state.widget_startup_enabled,
+        false,
+        Action::ToggleWidgetStartup,
+    );
+
+    draw_card_divider(ui, &mut inner);
+    setting_toggle_row_with_sub(
+        ui,
+        "startup_daemon",
+        inner.cut_top(42.0),
+        if is_vi {
+            "Dịch vụ nhắc việc chạy nền"
+        } else {
+            "Background Reminder Daemon"
+        },
+        if is_vi {
+            "Bắn thông báo & báo thức ngay cả khi chưa mở ứng dụng chính"
+        } else {
+            "Deliver reminders & alarms even before opening the main app"
+        },
+        state.reminder_daemon_startup_enabled,
+        false,
+        Action::ToggleReminderDaemonStartup,
+    );
+
+    cur_y + card_h + 12.0
 }
 
 fn render_general_updates_card(
@@ -1614,8 +1748,19 @@ pub(crate) fn render_settings_overlay(ui: &mut Ui<'_, Action>, state: &AppState)
     }
 
     let body_vp = shell.inset(20.0, 14.0);
+    let has_release_notes = state
+        .updater
+        .release_notes
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
     let est_h = match state.settings_category {
-        SettingsCategory::General => 590.0,
+        SettingsCategory::General => {
+            if has_release_notes {
+                820.0
+            } else {
+                754.0
+            }
+        }
         SettingsCategory::Appearance => 540.0,
         SettingsCategory::Sync => 860.0,
         SettingsCategory::Notifications => 580.0,

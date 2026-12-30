@@ -107,8 +107,8 @@ impl Drop for SyncFlightGuard {
     }
 }
 
-pub const AUTO_SYNC_DEBOUNCE_MS: i64 = 8_000;
-pub const AUTO_SYNC_FOCUS_COOLDOWN_MS: i64 = 120_000;
+pub const AUTO_SYNC_DEBOUNCE_MS: i64 = 4_000;
+pub const AUTO_SYNC_FOCUS_COOLDOWN_MS: i64 = 15_000;
 pub const AUTO_SYNC_POLL_MS: i64 = 300_000;
 /// Backwards-compatible alias for the default periodic background sync check interval (5 minutes).
 pub const AUTO_SYNC_GTASKS_POLL_MS: i64 = AUTO_SYNC_POLL_MS;

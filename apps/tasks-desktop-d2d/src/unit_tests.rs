@@ -2196,3 +2196,53 @@ fn quick_add_subtask_spacing_is_tight_and_empty_inputs_auto_cancel_on_click_away
     assert_eq!(state.quick_add.adding_child_for, Some(0));
     Ok(())
 }
+
+#[test]
+fn general_settings_renders_all_windows_startup_toggles_without_overlap()
+-> Result<(), Box<dyn std::error::Error>> {
+    use notoplus_d2d::ui::widget_id;
+
+    let mut state = AppState::new_demo(true, LocaleMode::Vi);
+    state.settings_open = true;
+    state.settings_category = SettingsCategory::General;
+    state.startup_enabled = true;
+    state.startup_minimized = true;
+    state.widget_startup_enabled = false;
+    state.reminder_daemon_startup_enabled = true;
+
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 1200.0, 820.0);
+    let mut ui_state = std::mem::take(&mut state.ui_state);
+    let mut ui = Ui::<Action>::new(state.palette(), vp, &mut ui_state, &measurer);
+    render_app(&mut ui, &state);
+    let frame = ui.finish();
+    state.ui_state = ui_state;
+
+    let expected = [
+        ("startup", Action::ToggleStartup),
+        ("startup_minimized", Action::ToggleStartupMinimized),
+        ("startup_widget", Action::ToggleWidgetStartup),
+        ("startup_daemon", Action::ToggleReminderDaemonStartup),
+    ];
+    let mut prev_bottom = 0.0_f32;
+    for (id, expected_action) in expected {
+        let spot = frame
+            .spots
+            .iter()
+            .find(|s| s.id == widget_id(("set_sw", id)))
+            .ok_or_else(|| format!("missing startup switch `{id}`"))?;
+        assert_eq!(
+            spot.action.as_ref(),
+            Some(&expected_action),
+            "switch `{id}` must dispatch its dedicated startup action"
+        );
+        assert!(
+            spot.rect.y > prev_bottom,
+            "switch `{id}` (y={:.1}) overlapped previous switch (bottom={:.1})",
+            spot.rect.y,
+            prev_bottom
+        );
+        prev_bottom = spot.rect.bottom();
+    }
+    Ok(())
+}

@@ -1,7 +1,7 @@
 //! Serialized crash-safe persistence, panic logging, widget manifest sync, reminder daemon
 //! startup sync, off-UI-thread due reminder & daily digest dispatcher, and audio chimes.
 
-use crate::state::AppState;
+use crate::state::{ActiveAlarmAlert, AppState};
 use chrono::{Local, Timelike};
 use notoplus_auth::LOCAL_PROFILE_SUB;
 use notoplus_domain::filters::filter_tasks_for_view;
@@ -13,9 +13,9 @@ use notoplus_domain::models::{
 };
 use notoplus_domain::tasks_ops::{collect_due_timed_task_fallbacks, mark_due_reminders_triggered};
 use notoplus_platform::{
-    TaskToastPayload, ToastAudioMode, launch_reminder_daemon, play_completion_chime,
-    send_local_task_toast_with_alarm, send_local_task_toast_with_audio,
-    set_reminder_daemon_startup_enabled, signal_stop_reminder_daemon, spawn_thread,
+    AlarmToastActions, TaskToastPayload, ToastAudioMode, launch_reminder_daemon,
+    play_completion_chime, send_local_task_toast_with_alarm_actions,
+    send_local_task_toast_with_audio, signal_stop_reminder_daemon, spawn_thread,
 };
 use notoplus_storage::{
     StorageResult, WorkspaceManifestInput, WorkspaceWatcher, save_tasks_snapshot,
@@ -167,14 +167,13 @@ pub(crate) fn sync_widget_manifest(state: &AppState) {
     });
 }
 
-/// Synchronizes Windows startup registration and headless reminder daemon lifecycle with prefs.
+/// Synchronizes the running headless reminder daemon lifecycle with prefs without overriding
+/// the user's independent Windows startup selections.
 pub(crate) fn sync_reminder_daemon(state: &AppState) {
     if state.is_demo {
         return;
     }
-    let enabled = state.prefs.notifications.background_daemon_enabled;
-    let _ = set_reminder_daemon_startup_enabled(enabled);
-    if enabled {
+    if state.prefs.notifications.background_daemon_enabled {
         let _ = launch_reminder_daemon(Some(&state.vault_dir));
     } else {
         signal_stop_reminder_daemon();
@@ -212,6 +211,7 @@ pub(crate) struct QueuedOsToast {
     pub(crate) payload: TaskToastPayload,
     pub(crate) audio: ToastAudioMode,
     pub(crate) is_alarm: bool,
+    pub(crate) alarm_actions: Option<AlarmToastActions>,
 }
 
 fn dispatch_os_toasts_bg(toasts: Vec<QueuedOsToast>) {
@@ -221,7 +221,12 @@ fn dispatch_os_toasts_bg(toasts: Vec<QueuedOsToast>) {
     let _ = spawn_thread("d2d-os-toasts", move || {
         for toast in toasts {
             if toast.is_alarm {
-                let _ = send_local_task_toast_with_alarm(&toast.payload, toast.audio, true);
+                let _ = send_local_task_toast_with_alarm_actions(
+                    &toast.payload,
+                    toast.audio,
+                    true,
+                    toast.alarm_actions.as_ref(),
+                );
             } else {
                 let _ = send_local_task_toast_with_audio(&toast.payload, toast.audio);
             }
@@ -257,6 +262,7 @@ pub(crate) fn send_test_notification(state: &mut AppState) {
         },
         audio,
         is_alarm: false,
+        alarm_actions: None,
     }]);
 }
 
@@ -348,6 +354,10 @@ fn poll_task_and_habit_reminders(
         *prefs_dirty = true;
     }
     for item in triggered {
+        let task_id_for_alarm = item.task_id.clone();
+        let rem_id_for_alarm = item.reminder_id.clone();
+        let title_for_alarm = item.title.clone();
+        let time_for_alarm = item.time_label.clone();
         push_in_app_notification(
             state,
             Some(item.task_id),
@@ -355,7 +365,28 @@ fn poll_task_and_habit_reminders(
             item.time_label.clone(),
             NotificationKind::TaskReminder,
         );
+        if item.is_alarm {
+            let already = state
+                .active_alarms
+                .iter()
+                .any(|a| a.task_id == task_id_for_alarm && a.reminder_id == rem_id_for_alarm);
+            if !already {
+                state.active_alarms.push(ActiveAlarmAlert {
+                    task_id: task_id_for_alarm.clone(),
+                    reminder_id: rem_id_for_alarm.clone(),
+                    title: title_for_alarm,
+                    time_label: time_for_alarm,
+                    snooze_minutes: item.snooze_minutes.max(1),
+                    constant: item.constant,
+                });
+            }
+        }
         if item.is_alarm || allow_regular_push {
+            let (complete_lbl, dismiss_lbl) = if state.prefs.locale == LocaleMode::Vi {
+                ("Hoàn thành", "Tắt")
+            } else {
+                ("Complete", "Dismiss")
+            };
             os_toasts.push(QueuedOsToast {
                 payload: TaskToastPayload {
                     title: item.title,
@@ -368,6 +399,12 @@ fn poll_task_and_habit_reminders(
                     audio
                 },
                 is_alarm: item.is_alarm,
+                alarm_actions: item.is_alarm.then(|| AlarmToastActions {
+                    task_id: task_id_for_alarm,
+                    reminder_id: rem_id_for_alarm,
+                    complete_label: complete_lbl.to_string(),
+                    dismiss_label: dismiss_lbl.to_string(),
+                }),
             });
         }
     }
@@ -391,6 +428,7 @@ fn poll_task_and_habit_reminders(
                 },
                 audio,
                 is_alarm: false,
+                alarm_actions: None,
             });
         }
     }
@@ -418,6 +456,7 @@ fn poll_task_and_habit_reminders(
                     audio
                 },
                 is_alarm: hb.is_alarm,
+                alarm_actions: None,
             });
         }
     }
@@ -480,6 +519,7 @@ fn poll_daily_digest(
             },
             audio,
             is_alarm: false,
+            alarm_actions: None,
         });
     }
 }

@@ -1,15 +1,11 @@
 use crate::error::{PlatformError, PlatformResult};
-use crate::win32::{STARTUP_RUN_KEY, TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME, wide, wide_le_bytes};
-use crate::{REMINDER_DAEMON_STARTUP_VALUE_NAME, SingleInstanceState};
+use crate::win32::{TASKS_D2D_SINGLE_INSTANCE_MUTEX_NAME, wide, write_startup_command_enabled};
+use crate::{REMINDER_DAEMON_STARTUP_VALUE_NAME, SingleInstanceState, format_startup_command};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
-};
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_SZ, RegCloseKey, RegCreateKeyW, RegDeleteValueW,
-    RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, OpenEventW, OpenMutexW, ResetEvent,
@@ -134,6 +130,11 @@ fn resolve_reminder_daemon_exe(workspace_hint: Option<&Path>) -> Option<PathBuf>
         let base = PathBuf::from(local);
         candidates.push(
             base.join("Programs")
+                .join("NotoTasks")
+                .join("notoplus-reminder-daemon.exe"),
+        );
+        candidates.push(
+            base.join("Programs")
                 .join("NotoPlus")
                 .join("notoplus-reminder-daemon.exe"),
         );
@@ -166,64 +167,15 @@ pub(crate) fn launch_reminder_daemon(workspace_hint: Option<&Path>) -> PlatformR
 }
 
 pub(crate) fn write_reminder_daemon_startup_enabled(enabled: bool) -> PlatformResult<()> {
-    let subkey = wide(STARTUP_RUN_KEY);
-    let value_name = wide(REMINDER_DAEMON_STARTUP_VALUE_NAME);
-    let mut hkey = HKEY::default();
-
-    if enabled {
-        let Some(exe_path) = resolve_reminder_daemon_exe(None) else {
-            return Err(PlatformError::Operation {
-                operation: "write_reminder_daemon_startup_enabled",
-                detail: "notoplus-reminder-daemon.exe executable not found".to_string(),
-            });
-        };
-        let command = format!("\"{}\"", exe_path.display());
-        let bytes = wide_le_bytes(&command);
-        // SAFETY: Opening/creating HKCU Run registry key for current user startup registration.
-        let create_res =
-            unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &raw mut hkey) };
-        if create_res.is_err() {
-            return Err(PlatformError::Operation {
-                operation: "RegCreateKeyW(Run)",
-                detail: format!("{create_res:?}"),
-            });
-        }
-        // SAFETY: `hkey` is open and `bytes` is a valid UTF-16 NUL-terminated buffer.
-        let set_res = unsafe {
-            RegSetValueExW(
-                hkey,
-                PCWSTR(value_name.as_ptr()),
-                Some(0),
-                REG_SZ,
-                Some(&bytes),
-            )
-        };
-        // SAFETY: Closing `hkey` opened by `RegCreateKeyW`.
-        let _ = unsafe { RegCloseKey(hkey) };
-        if set_res.is_err() {
-            return Err(PlatformError::Operation {
-                operation: "RegSetValueExW(Run)",
-                detail: format!("{set_res:?}"),
-            });
-        }
-    } else {
-        // SAFETY: Opening HKCU Run registry key with write permission to remove daemon startup value.
-        let open_res = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey.as_ptr()),
-                Some(0),
-                KEY_WRITE,
-                &raw mut hkey,
-            )
-        };
-        if open_res.is_err() {
-            return Ok(());
-        }
-        // SAFETY: Removing daemon startup value from HKCU Run key.
-        let _ = unsafe { RegDeleteValueW(hkey, PCWSTR(value_name.as_ptr())) };
-        // SAFETY: Closing `hkey` opened by `RegOpenKeyExW`.
-        let _ = unsafe { RegCloseKey(hkey) };
+    if !enabled {
+        return write_startup_command_enabled(REMINDER_DAEMON_STARTUP_VALUE_NAME, None, false);
     }
-    Ok(())
+    let Some(exe_path) = resolve_reminder_daemon_exe(None) else {
+        return Err(PlatformError::Operation {
+            operation: "write_reminder_daemon_startup_enabled",
+            detail: "notoplus-reminder-daemon.exe executable not found".to_string(),
+        });
+    };
+    let command = format_startup_command(&exe_path, &[]);
+    write_startup_command_enabled(REMINDER_DAEMON_STARTUP_VALUE_NAME, Some(&command), true)
 }

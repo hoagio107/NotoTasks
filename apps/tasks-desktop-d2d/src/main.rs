@@ -32,8 +32,8 @@ use crate::tray::DesktopTrayController;
 use crate::workers::{
     cancel_active_oauth, complete_cloud_onboarding, disconnect_pcloud_now, flush_snapshot_blocking,
     handle_window_focus_sync, load_production_state, maybe_auto_check_updates_on_startup,
-    persist_prefs_hlc, persist_snapshot_bg, poll_auto_sync_tick, prepare_cloud_account_transition,
-    reconcile_external_prefs, resolve_data_dir, spawn_cloud_sync,
+    persist_prefs_hlc, persist_snapshot_bg, persist_snapshot_local_only_bg, poll_auto_sync_tick,
+    prepare_cloud_account_transition, reconcile_external_prefs, resolve_data_dir, spawn_cloud_sync,
     spawn_download_and_install_update, spawn_download_and_open_attachment, spawn_google_sign_in,
     spawn_pcloud_redirect_connect, spawn_pcloud_sign_in, spawn_refresh_google_lists,
     spawn_update_check, start_workspace_watcher, switch_local_vault_folder,
@@ -50,14 +50,19 @@ use notoplus_d2d::draw::{ApproxTextMeasurer, DrawList, TextMeasurer};
 use notoplus_d2d::geom::{Point, Rect};
 use notoplus_d2d::ui::{CursorKind, Event, Key, Modifiers, MouseButton, Ui, widget_id};
 use notoplus_domain::models::{DesktopPrefs, GlassMode, LocaleMode, NotificationKind, Priority};
-use notoplus_domain::recurrence::auto_spawn_missed_tasks;
-use notoplus_domain::tasks_ops::{MatrixQuadrant, create_project_in_snapshot};
+use notoplus_domain::recurrence::{auto_spawn_missed_tasks, toggle_task_completion};
+use notoplus_domain::tasks_ops::{
+    MatrixQuadrant, create_project_in_snapshot, dismiss_task_alarm_in_snapshot,
+    snooze_task_alarm_in_snapshot,
+};
 use notoplus_platform::{
-    SingleInstanceState, acquire_tasks_d2d_single_instance, launch_reminder_daemon,
+    AlarmUriCommand, SingleInstanceState, TASKS_START_MINIMIZED_FLAG,
+    acquire_tasks_d2d_single_instance, is_tasks_app_running, launch_reminder_daemon,
     launch_widget_app, launch_widget_with_mode, open_external_url, open_folder_in_explorer,
-    open_local_file_in_os, pick_attachment_files, pick_vault_folder, read_clipboard_file_paths,
-    read_clipboard_image_png, set_tasks_startup_enabled, system_animations_enabled,
-    system_prefers_dark,
+    open_local_file_in_os, parse_nototasks_alarm_uri, pick_attachment_files, pick_vault_folder,
+    read_clipboard_file_paths, read_clipboard_image_png, register_nototasks_protocol_handler,
+    set_reminder_daemon_startup_enabled, set_tasks_startup_options, set_widget_startup_enabled,
+    system_animations_enabled, system_prefers_dark,
 };
 use notoplus_storage::{
     WorkspaceWatcher, delete_attachment_file, existing_local_attachment_path,
@@ -196,6 +201,7 @@ impl D2dTasksApp {
             Action::OpenSettings(cat) => {
                 if !self.state.settings_open {
                     self.state.settings_draft_snapshot = Some(self.state.prefs.clone());
+                    self.state.refresh_startup_states();
                 }
                 self.state.settings_open = true;
                 self.state.settings_category = cat;
@@ -283,7 +289,15 @@ impl D2dTasksApp {
             | Action::OpenSupportUrl
             | Action::ChooseLocalVaultFolder
             | Action::OpenVaultInExplorer
-            | Action::SendTestNotification => self.dispatch_io_action(&action, handle),
+            | Action::SendTestNotification
+            | Action::QuickAddPickAttachments
+            | Action::QuickAddRemoveAttachment(_)
+            | Action::DetailPickAttachments
+            | Action::DetailOpenAttachment { .. }
+            | Action::DetailRemoveAttachment { .. }
+            | Action::CompleteActiveAlarm { .. }
+            | Action::SnoozeActiveAlarm { .. }
+            | Action::DismissActiveAlarm { .. } => self.dispatch_io_action(&action, handle),
             other => self.dispatch_prefs_or_local(&other),
         }
     }
@@ -737,6 +751,22 @@ impl D2dTasksApp {
                 send_test_notification(&mut self.state);
                 persist_prefs_hlc(&mut self.state);
             }
+            Action::QuickAddPickAttachments
+            | Action::QuickAddRemoveAttachment(_)
+            | Action::DetailPickAttachments
+            | Action::DetailOpenAttachment { .. }
+            | Action::DetailRemoveAttachment { .. }
+            | Action::CompleteActiveAlarm { .. }
+            | Action::SnoozeActiveAlarm { .. }
+            | Action::DismissActiveAlarm { .. } => {
+                self.dispatch_attachment_or_alarm_io(action, handle);
+            }
+            _ => {}
+        }
+    }
+
+    fn dispatch_attachment_or_alarm_io(&mut self, action: &Action, handle: &WindowHandle) {
+        match action {
             Action::QuickAddPickAttachments => self.handle_quick_add_pick_attachments(),
             Action::QuickAddRemoveAttachment(att_id) => {
                 if let Some(pos) = self
@@ -759,7 +789,73 @@ impl D2dTasksApp {
                 task_id,
                 attachment_id,
             } => self.handle_detail_remove_attachment(task_id, attachment_id),
+            Action::CompleteActiveAlarm { task_id, .. } => {
+                self.handle_complete_active_alarm(task_id);
+            }
+            Action::SnoozeActiveAlarm {
+                task_id,
+                reminder_id,
+                minutes,
+            } => self.handle_snooze_active_alarm(task_id, reminder_id, *minutes),
+            Action::DismissActiveAlarm {
+                task_id,
+                reminder_id,
+            } => self.handle_dismiss_active_alarm(task_id, reminder_id),
             _ => {}
+        }
+    }
+
+    fn handle_complete_active_alarm(&mut self, task_id: &str) {
+        let now_ms = Local::now().timestamp_millis();
+        let already_done = self
+            .state
+            .snapshot
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .is_some_and(|t| t.completed);
+        let changed = if already_done {
+            dismiss_task_alarm_in_snapshot(&mut self.state.snapshot, task_id, None, now_ms)
+        } else {
+            toggle_task_completion(&mut self.state.snapshot, task_id, now_ms).is_ok()
+        };
+        self.state.active_alarms.retain(|a| a.task_id != task_id);
+        if changed {
+            play_completion_sound(&self.state);
+            persist_snapshot_bg(&self.state, self.watcher.clone());
+        }
+    }
+
+    fn handle_snooze_active_alarm(&mut self, task_id: &str, reminder_id: &str, minutes: u32) {
+        let now_ms = Local::now().timestamp_millis();
+        let changed = snooze_task_alarm_in_snapshot(
+            &mut self.state.snapshot,
+            task_id,
+            Some(reminder_id),
+            i64::from(minutes.max(1)),
+            now_ms,
+        );
+        self.state
+            .active_alarms
+            .retain(|a| !(a.task_id == task_id && a.reminder_id == reminder_id));
+        if changed {
+            persist_snapshot_bg(&self.state, self.watcher.clone());
+        }
+    }
+
+    fn handle_dismiss_active_alarm(&mut self, task_id: &str, reminder_id: &str) {
+        let now_ms = Local::now().timestamp_millis();
+        let changed = dismiss_task_alarm_in_snapshot(
+            &mut self.state.snapshot,
+            task_id,
+            Some(reminder_id),
+            now_ms,
+        );
+        self.state
+            .active_alarms
+            .retain(|a| !(a.task_id == task_id && a.reminder_id == reminder_id));
+        if changed {
+            persist_snapshot_bg(&self.state, self.watcher.clone());
         }
     }
 
@@ -1023,6 +1119,7 @@ impl D2dTasksApp {
             }
         }
         if snap_dirty {
+            self.state.prune_resolved_active_alarms();
             persist_snapshot_bg(&self.state, self.watcher.clone());
         }
         // Only auto-persist prefs immediately when Settings modal is NOT open (Settings uses Save/Cancel draft)
@@ -1086,9 +1183,52 @@ impl D2dTasksApp {
             }
             Action::ToggleStartup => {
                 let next = !self.state.startup_enabled;
-                if set_tasks_startup_enabled(next).is_ok() {
-                    self.state.startup_enabled = next;
-                    self.sync_tray_labels();
+                let minimized = next && self.state.startup_minimized;
+                match set_tasks_startup_options(next, minimized) {
+                    Ok(()) => {
+                        self.state.startup_enabled = next;
+                        if !next {
+                            self.state.startup_minimized = false;
+                        }
+                        self.sync_tray_labels();
+                    }
+                    Err(err) => self.state.push_toast(err.to_string(), true),
+                }
+                Some((false, false))
+            }
+            Action::ToggleStartupMinimized => {
+                let next_min = !self.state.startup_minimized;
+                let target_enabled = self.state.startup_enabled || next_min;
+                match set_tasks_startup_options(target_enabled, next_min) {
+                    Ok(()) => {
+                        self.state.startup_enabled = target_enabled;
+                        self.state.startup_minimized = next_min;
+                        self.sync_tray_labels();
+                    }
+                    Err(err) => self.state.push_toast(err.to_string(), true),
+                }
+                Some((false, false))
+            }
+            Action::ToggleWidgetStartup => {
+                let next = !self.state.widget_startup_enabled;
+                match set_widget_startup_enabled(next) {
+                    Ok(()) => self.state.widget_startup_enabled = next,
+                    Err(err) => self.state.push_toast(err.to_string(), true),
+                }
+                Some((false, false))
+            }
+            Action::ToggleReminderDaemonStartup => {
+                let next = !self.state.reminder_daemon_startup_enabled;
+                match set_reminder_daemon_startup_enabled(next) {
+                    Ok(()) => {
+                        self.state.reminder_daemon_startup_enabled = next;
+                        if next && !self.state.prefs.notifications.background_daemon_enabled {
+                            self.state.prefs.notifications.background_daemon_enabled = true;
+                            sync_reminder_daemon(&self.state);
+                            return Some((true, false));
+                        }
+                    }
+                    Err(err) => self.state.push_toast(err.to_string(), true),
                 }
                 Some((false, false))
             }
@@ -1196,7 +1336,15 @@ impl D2dTasksApp {
         match action {
             Action::ToggleDesktopPush => n.desktop_push = !n.desktop_push,
             Action::ToggleBackgroundDaemon => {
-                n.background_daemon_enabled = !n.background_daemon_enabled;
+                let next = !n.background_daemon_enabled;
+                n.background_daemon_enabled = next;
+                if !next && self.state.reminder_daemon_startup_enabled {
+                    if let Err(err) = set_reminder_daemon_startup_enabled(false) {
+                        self.state.push_toast(err.to_string(), true);
+                    } else {
+                        self.state.reminder_daemon_startup_enabled = false;
+                    }
+                }
                 sync_reminder_daemon(&self.state);
             }
             Action::ToggleInAppBadges => n.in_app_badges = !n.in_app_badges,
@@ -1879,6 +2027,7 @@ impl D2dTasksApp {
                     };
                     let focus_changed = self.state.prefs.focus_sessions != next_snap.focus_sessions;
                     self.state.snapshot = next_snap;
+                    self.state.prune_resolved_active_alarms();
                     if focus_changed {
                         self.state
                             .prefs
@@ -2032,7 +2181,13 @@ impl D2dTasksApp {
                     && !self.state.syncing
                     && self.state.detail_dirty_since_ms.is_none()
                 {
+                    let user_content_changed =
+                        external_snapshot_has_user_changes(&self.state.snapshot, &snapshot);
                     self.state.snapshot = *snapshot;
+                    self.state.prune_resolved_active_alarms();
+                    if user_content_changed {
+                        let _ = self.state.dirty_tracker.mark_dirty();
+                    }
                 }
             }
             WorkerEvent::ExternalPrefsReloaded(p) => {
@@ -2379,7 +2534,7 @@ impl AppDelegate for D2dTasksApp {
             }
             let (sd, pd) = poll_due_reminders_and_digest(&mut self.state);
             if sd {
-                persist_snapshot_bg(&self.state, self.watcher.clone());
+                persist_snapshot_local_only_bg(&self.state, self.watcher.clone());
                 repaint = true;
             }
             if pd {
@@ -2752,16 +2907,100 @@ fn maybe_run_render_smoke() -> Option<anyhow::Result<()>> {
     )
 }
 
+fn external_snapshot_has_user_changes(
+    prev: &notoplus_domain::models::TasksFileSnapshot,
+    next: &notoplus_domain::models::TasksFileSnapshot,
+) -> bool {
+    if prev.tasks.len() != next.tasks.len()
+        || prev.projects.len() != next.projects.len()
+        || prev.tags.len() != next.tags.len()
+        || prev.sections.len() != next.sections.len()
+        || prev.habits.len() != next.habits.len()
+        || prev.habit_logs.len() != next.habit_logs.len()
+        || prev.focus_sessions.len() != next.focus_sessions.len()
+        || serde_json::to_string(&prev.tombstones).ok()
+            != serde_json::to_string(&next.tombstones).ok()
+    {
+        return true;
+    }
+    let max_task_ts = |s: &notoplus_domain::models::TasksFileSnapshot| {
+        s.tasks
+            .iter()
+            .map(|t| (t.updated_at, t.completed))
+            .collect::<Vec<_>>()
+    };
+    max_task_ts(prev) != max_task_ts(next)
+}
+
+fn try_handle_alarm_protocol_cli() -> bool {
+    let Some(cmd) = std::env::args()
+        .skip(1)
+        .find_map(|arg| parse_nototasks_alarm_uri(&arg))
+    else {
+        return false;
+    };
+    let Ok(ws) = notoplus_storage::resolve_default_workspace() else {
+        return false;
+    };
+    let Ok(mut snap) = notoplus_storage::load_tasks_snapshot(&ws.tasks_path) else {
+        return false;
+    };
+    let now_ms = Local::now().timestamp_millis();
+    let changed = match cmd {
+        AlarmUriCommand::Complete { task_id } => {
+            let already_done = snap
+                .tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .is_some_and(|t| t.completed);
+            if already_done {
+                dismiss_task_alarm_in_snapshot(&mut snap, &task_id, None, now_ms)
+            } else {
+                toggle_task_completion(&mut snap, &task_id, now_ms).is_ok()
+            }
+        }
+        AlarmUriCommand::Dismiss {
+            task_id,
+            reminder_id,
+        } => dismiss_task_alarm_in_snapshot(&mut snap, &task_id, reminder_id.as_deref(), now_ms),
+        AlarmUriCommand::Snooze {
+            task_id,
+            reminder_id,
+            minutes,
+        } => snooze_task_alarm_in_snapshot(
+            &mut snap,
+            &task_id,
+            reminder_id.as_deref(),
+            minutes,
+            now_ms,
+        ),
+    };
+    if changed {
+        let _ = notoplus_storage::save_tasks_snapshot(&ws.tasks_path, &snap);
+    }
+    // If Desktop is already running, its WorkspaceWatcher immediately picks up the disk write,
+    // closes any ringing in-app alarm modal, and pushes to Cloud within 4 seconds.
+    is_tasks_app_running()
+}
+
 fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     install_crash_panic_hook(resolve_data_dir());
     if let Some(smoke_res) = maybe_run_render_smoke() {
         return smoke_res;
     }
+    if try_handle_alarm_protocol_cli() {
+        return Ok(());
+    }
     if acquire_tasks_d2d_single_instance() == SingleInstanceState::ExistingActivated {
         return Ok(());
     }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = register_nototasks_protocol_handler(&exe);
+    }
 
+    let start_minimized =
+        std::env::args().any(|a| a.eq_ignore_ascii_case(TASKS_START_MINIMIZED_FLAG));
     let (state, auth_manager) = load_production_state();
     let bounds = state.prefs.d2d_window_bounds.clone();
     let cfg = WindowConfig {
@@ -2786,6 +3025,7 @@ fn main() -> anyhow::Result<()> {
         #[expect(clippy::cast_possible_truncation, reason = "Screen Y fits in i32")]
         y: bounds.as_ref().map(|b| b.y.round() as i32),
         maximized: bounds.as_ref().is_some_and(|b| b.is_maximized),
+        start_minimized,
         min_width: None,
         min_height: None,
         tool_window: false,

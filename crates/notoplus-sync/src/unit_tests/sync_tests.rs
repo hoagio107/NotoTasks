@@ -801,3 +801,115 @@ fn reconciler_merges_focus_sessions_and_respects_tombstones() {
     assert!(ids.contains(&"fs-remote"));
     assert!(!ids.contains(&"fs-del"));
 }
+
+#[test]
+fn passive_reminder_tick_never_resurrects_task_completed_on_other_device() {
+    use notoplus_domain::models::{ReminderMode, ReminderRecord};
+    use notoplus_domain::recurrence::toggle_task_completion;
+    use notoplus_domain::tasks_ops::{
+        dismiss_task_alarm_in_snapshot, mark_due_reminders_triggered,
+    };
+
+    let created_ms = 1_767_000_000_000_i64;
+    let alarm_time_ms = created_ms + 60_000;
+    let android_complete_ms = created_ms + 120_000;
+    let windows_stale_tick_ms = created_ms + 420_000; // 5 min later on un-synced Windows!
+
+    let base_task = TaskRecord {
+        id: "task-alarm-1".to_string(),
+        title: "Take medicine".to_string(),
+        completed: false,
+        created_at: created_ms,
+        updated_at: created_ms,
+        scheduled_date: Some(alarm_time_ms),
+        due_date: Some(alarm_time_ms),
+        has_time: Some(true),
+        reminders: Some(vec![ReminderRecord {
+            id: "rem-1".to_string(),
+            r#type: "once".to_string(),
+            time: alarm_time_ms,
+            reminder_mode: Some(ReminderMode::Relative),
+            offset_minutes: Some(0),
+            constant: Some(true),
+            is_alarm: Some(true),
+            snooze_minutes: Some(5),
+            snoozed_until: None,
+            ringtone_path: None,
+            status: None,
+            extra: BTreeMap::new(),
+        }]),
+        ..TaskRecord::default()
+    };
+
+    // Device A (Android): user completes the task at T+2m.
+    let mut android_snap = TasksFileSnapshot {
+        schema_version: 2,
+        tasks: vec![base_task.clone()],
+        updated_at: created_ms,
+        ..TasksFileSnapshot::default()
+    };
+    assert!(toggle_task_completion(&mut android_snap, "task-alarm-1", android_complete_ms).is_ok());
+    assert!(android_snap.tasks[0].completed);
+    let Some(android_rem) = android_snap.tasks[0]
+        .reminders
+        .as_ref()
+        .and_then(|r| r.first())
+    else {
+        return;
+    };
+    assert_eq!(android_rem.status.as_deref(), Some("dismissed"));
+    assert_eq!(android_rem.snoozed_until, None);
+
+    // Device B (Windows, un-synced): constant alarm fires at T+7m and auto-snoozes locally.
+    let mut windows_snap = TasksFileSnapshot {
+        schema_version: 2,
+        tasks: vec![base_task],
+        updated_at: created_ms,
+        ..TasksFileSnapshot::default()
+    };
+    let alerts = mark_due_reminders_triggered(&mut windows_snap, windows_stale_tick_ms);
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].is_alarm);
+    assert!(alerts[0].constant);
+    // Passive reminder trigger MUST NOT bump task.updated_at above Android's real completion!
+    assert_eq!(windows_snap.tasks[0].updated_at, created_ms);
+
+    // When Windows reconciles with Cloud (Android's snapshot), completion MUST win and silence alarm.
+    let merged = reconcile_tasks_sync_data(
+        &windows_snap,
+        Some(&android_snap),
+        windows_stale_tick_ms + 1_000,
+    )
+    .merged;
+    let Some(task) = merged.tasks.iter().find(|t| t.id == "task-alarm-1") else {
+        return;
+    };
+    assert!(
+        task.completed,
+        "Windows stale reminder tick must never resurrect a completed task"
+    );
+    let Some(merged_rem) = task.reminders.as_ref().and_then(|r| r.first()) else {
+        return;
+    };
+    assert_eq!(merged_rem.status.as_deref(), Some("dismissed"));
+    assert_eq!(merged_rem.snoozed_until, None);
+    // Subsequent reminder ticks must fire zero alerts.
+    let mut check_snap = merged;
+    assert_eq!(
+        mark_due_reminders_triggered(&mut check_snap, windows_stale_tick_ms + 600_000).len(),
+        0
+    );
+
+    // Also verify explicit dismiss stops a constant alarm permanently even without completing.
+    let mut dismiss_snap = windows_snap;
+    assert!(dismiss_task_alarm_in_snapshot(
+        &mut dismiss_snap,
+        "task-alarm-1",
+        Some("rem-1"),
+        windows_stale_tick_ms + 5_000
+    ));
+    assert_eq!(
+        mark_due_reminders_triggered(&mut dismiss_snap, windows_stale_tick_ms + 600_000).len(),
+        0
+    );
+}

@@ -529,10 +529,27 @@ pub(crate) fn apply_alarm_action_in_snapshot(
             .find(|t| t.id == task_id)
             .is_some_and(|t| t.completed);
         if already_done {
-            return false;
+            return notoplus_domain::tasks_ops::dismiss_task_alarm_in_snapshot(
+                snapshot, task_id, None, now_ms,
+            );
         }
         return notoplus_domain::recurrence::toggle_task_completion(snapshot, task_id, now_ms)
             .is_ok();
+    }
+    let rem_filter = (!rem_id.is_empty()).then_some(rem_id);
+    if action.eq_ignore_ascii_case("SNOOZE") {
+        return notoplus_domain::tasks_ops::snooze_task_alarm_in_snapshot(
+            snapshot,
+            task_id,
+            rem_filter,
+            i64::from(snooze_minutes.max(1)),
+            now_ms,
+        );
+    }
+    if action.eq_ignore_ascii_case("DISMISS") {
+        return notoplus_domain::tasks_ops::dismiss_task_alarm_in_snapshot(
+            snapshot, task_id, rem_filter, now_ms,
+        );
     }
     let Some(task) = snapshot.tasks.iter_mut().find(|t| t.id == task_id) else {
         return false;
@@ -545,22 +562,11 @@ pub(crate) fn apply_alarm_action_in_snapshot(
         if !rem_id.is_empty() && rem.id != rem_id {
             continue;
         }
-        if action.eq_ignore_ascii_case("SNOOZE") {
-            let mins = i64::from(snooze_minutes.max(1));
-            let next_ms = now_ms.saturating_add(mins * 60_000);
-            rem.snoozed_until = Some(next_ms);
-            rem.status = Some("snoozed".to_string());
-        } else if action.eq_ignore_ascii_case("DISMISS") {
-            rem.snoozed_until = None;
-            rem.status = Some("dismissed".to_string());
-        } else {
-            rem.snoozed_until = None;
-            rem.status = Some("triggered".to_string());
-        }
+        rem.snoozed_until = None;
+        rem.status = Some("triggered".to_string());
         changed = true;
     }
     if changed {
-        task.updated_at = now_ms;
         snapshot.updated_at = now_ms;
     }
     changed

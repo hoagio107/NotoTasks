@@ -29,7 +29,7 @@ pub enum UpdateError {
     NoReleaseFound(String),
     #[error("GitHub API rate limit exceeded; try again later")]
     RateLimited,
-    #[error("Release '{0}' has no compatible Windows installer or portable zip asset")]
+    #[error("Release '{0}' has no compatible release asset")]
     NoCompatibleAsset(String),
     #[error("Release '{0}' is missing required SHA256SUMS.txt checksum verification data")]
     MissingChecksums(String),

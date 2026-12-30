@@ -24,9 +24,11 @@ pub use dialogs::{
 };
 pub use error::{PlatformError, PlatformResult};
 pub use notifications::{
-    TaskToastPayload, ToastAudioMode, build_toast_xml, build_toast_xml_with_alarm,
-    build_toast_xml_with_audio, build_toast_xml_with_options, escape_xml_text,
-    send_local_task_toast, send_local_task_toast_with_alarm, send_local_task_toast_with_audio,
+    AlarmToastActions, AlarmUriCommand, TaskToastPayload, ToastAudioMode, build_toast_xml,
+    build_toast_xml_with_alarm, build_toast_xml_with_alarm_actions, build_toast_xml_with_audio,
+    build_toast_xml_with_options, escape_xml_text, parse_nototasks_alarm_uri,
+    register_nototasks_protocol_handler, send_local_task_toast, send_local_task_toast_with_alarm,
+    send_local_task_toast_with_alarm_actions, send_local_task_toast_with_audio,
     send_local_task_toast_with_options,
 };
 use std::path::{Component, Path, PathBuf};
@@ -162,6 +164,41 @@ pub const TASKS_WINDOW_TITLE: &str = "NotoTasks";
 pub const WIDGET_STARTUP_VALUE_NAME: &str = "NotoPlusWidget";
 pub const TASKS_STARTUP_VALUE_NAME: &str = "NotoTasksDesktop";
 pub const REMINDER_DAEMON_STARTUP_VALUE_NAME: &str = "NotoTasksReminderDaemon";
+pub const TASKS_START_MINIMIZED_FLAG: &str = "--minimized";
+
+/// Formats a Windows `HKCU\...\Run` startup command with quoted executable path and optional flags.
+#[must_use]
+pub fn format_startup_command(exe_path: &Path, args: &[&str]) -> String {
+    let mut cmd = format!("\"{}\"", exe_path.display());
+    for arg in args {
+        let trimmed = arg.trim();
+        if !trimmed.is_empty() {
+            cmd.push(' ');
+            cmd.push_str(trimmed);
+        }
+    }
+    cmd
+}
+
+/// Returns `true` when a persisted Windows startup command line contains an exact whitespace-delimited CLI flag.
+#[must_use]
+pub fn startup_command_has_flag(command: &str, flag: &str) -> bool {
+    let trimmed_flag = flag.trim();
+    if trimmed_flag.is_empty() {
+        return false;
+    }
+    let after_exe = if let Some(rest) = command.trim_start().strip_prefix('"') {
+        rest.split_once('"').map_or("", |(_, tail)| tail)
+    } else {
+        command
+            .trim_start()
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, tail)| tail)
+    };
+    after_exe
+        .split_whitespace()
+        .any(|token| token.eq_ignore_ascii_case(trimmed_flag))
+}
 
 /// Spawns a named background thread so OS diagnostics and crash dumps identify worker roles.
 ///
@@ -434,6 +471,11 @@ pub fn system_prefers_dark() -> bool {
 
 #[must_use]
 pub fn is_startup_enabled() -> bool {
+    is_widget_startup_enabled()
+}
+
+#[must_use]
+pub fn is_widget_startup_enabled() -> bool {
     is_app_startup_enabled(WIDGET_STARTUP_VALUE_NAME)
 }
 
@@ -455,12 +497,42 @@ pub fn is_tasks_startup_enabled() -> bool {
     is_app_startup_enabled(TASKS_STARTUP_VALUE_NAME)
 }
 
+/// Returns `true` when the `NotoTasksDesktop` startup entry includes `--minimized`.
+#[must_use]
+pub fn is_tasks_startup_minimized() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        win32::query_app_startup_command(TASKS_STARTUP_VALUE_NAME)
+            .is_some_and(|cmd| startup_command_has_flag(&cmd, TASKS_START_MINIMIZED_FLAG))
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
 /// Enables or disables launch-on-startup in the current OS user session for the widget app.
 ///
 /// # Errors
-/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
+/// Returns `PlatformError` if locating the widget executable or updating the registry key fails.
 pub fn set_startup_enabled(enabled: bool) -> PlatformResult<()> {
-    set_app_startup_enabled(WIDGET_STARTUP_VALUE_NAME, enabled)
+    set_widget_startup_enabled(enabled)
+}
+
+/// Enables or disables launch-on-startup in the current OS user session for the `NotoPlus` widget executable.
+///
+/// # Errors
+/// Returns `PlatformError` if locating `notoplus-widget.exe` or updating the registry key fails.
+pub fn set_widget_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        win32::write_widget_startup_enabled(enabled)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = enabled;
+        Ok(())
+    }
 }
 
 /// Enables or disables launch-on-startup in the current OS user session for a named registry value.
@@ -484,7 +556,28 @@ pub fn set_app_startup_enabled(value_name: &str, enabled: bool) -> PlatformResul
 /// # Errors
 /// Returns `PlatformError` if reading the executable path or updating the registry key fails.
 pub fn set_tasks_startup_enabled(enabled: bool) -> PlatformResult<()> {
-    set_app_startup_enabled(TASKS_STARTUP_VALUE_NAME, enabled)
+    set_tasks_startup_options(enabled, false)
+}
+
+/// Enables or disables launch-on-startup for `NotoTasks` desktop, optionally passing `--minimized`.
+///
+/// # Errors
+/// Returns `PlatformError` if reading the executable path or updating the registry key fails.
+pub fn set_tasks_startup_options(enabled: bool, start_minimized: bool) -> PlatformResult<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let args: &[&str] = if start_minimized {
+            &[TASKS_START_MINIMIZED_FLAG]
+        } else {
+            &[]
+        };
+        win32::write_tasks_startup_enabled(enabled, args)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (enabled, start_minimized);
+        Ok(())
+    }
 }
 
 /// Launches or brings to foreground the standalone `NotoTasks` desktop binary (`nototasks-d2d.exe`).

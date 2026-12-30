@@ -331,6 +331,16 @@ pub(crate) struct DeleteConfirmState {
     pub is_recurring: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActiveAlarmAlert {
+    pub(crate) task_id: String,
+    pub(crate) reminder_id: String,
+    pub(crate) title: String,
+    pub(crate) time_label: String,
+    pub(crate) snooze_minutes: u32,
+    pub(crate) constant: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UpdaterUiState {
     pub checking: bool,
@@ -433,11 +443,15 @@ pub(crate) struct AppState {
     pub syncing: bool,
     pub connecting_auth: bool,
     pub startup_enabled: bool,
+    pub startup_minimized: bool,
+    pub widget_startup_enabled: bool,
+    pub reminder_daemon_startup_enabled: bool,
     pub last_sync_report: Option<SyncReport>,
     pub updater: UpdaterUiState,
     pub dirty_tracker: DirtyTracker,
     pub single_flight: SyncSingleFlight,
     pub fired_due_keys: HashSet<String>,
+    pub active_alarms: Vec<ActiveAlarmAlert>,
 
     // Data safety, serialized persistence & sync runtime
     pub corrupt_tasks_load_error: Option<String>,
@@ -502,6 +516,36 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
+    /// Removes active in-app alarm alerts whose task has been completed, cancelled, trashed,
+    /// or whose reminder has been dismissed/snoozed into the future (locally or via cloud sync).
+    pub(crate) fn prune_resolved_active_alarms(&mut self) {
+        let now_ms = Local::now().timestamp_millis();
+        self.active_alarms.retain(|alarm| {
+            let Some(task) = self.snapshot.tasks.iter().find(|t| t.id == alarm.task_id) else {
+                return false;
+            };
+            if task.completed || task.is_cancelled() || task.is_trashed() {
+                return false;
+            }
+            let Some(rem) = task
+                .reminders
+                .as_ref()
+                .and_then(|list| list.iter().find(|r| r.id == alarm.reminder_id))
+            else {
+                return false;
+            };
+            if rem.status.as_deref() == Some("dismissed") {
+                return false;
+            }
+            if rem.status.as_deref() == Some("snoozed")
+                && rem.snoozed_until.is_some_and(|until| until > now_ms)
+            {
+                return false;
+            }
+            true
+        });
+    }
+
     #[must_use]
     pub(crate) fn is_dark(&self) -> bool {
         match self.prefs.theme_mode {
@@ -555,6 +599,17 @@ impl AppState {
         if let Some(sample) = notoplus_platform::read_wallpaper_sample(96) {
             self.wallpaper_accent = extract_wallpaper_accent(&sample.rgba);
         }
+    }
+
+    pub(crate) fn refresh_startup_states(&mut self) {
+        if self.is_demo {
+            return;
+        }
+        self.startup_enabled = notoplus_platform::is_tasks_startup_enabled();
+        self.startup_minimized = notoplus_platform::is_tasks_startup_minimized();
+        self.widget_startup_enabled = notoplus_platform::is_widget_startup_enabled();
+        self.reminder_daemon_startup_enabled =
+            notoplus_platform::is_reminder_daemon_startup_enabled();
     }
 
     pub(crate) fn push_toast(&mut self, text: impl Into<String>, is_error: bool) {
@@ -818,11 +873,15 @@ impl AppState {
             syncing: false,
             connecting_auth: false,
             startup_enabled: false,
+            startup_minimized: false,
+            widget_startup_enabled: false,
+            reminder_daemon_startup_enabled: false,
             last_sync_report: None,
             updater: UpdaterUiState::default(),
             dirty_tracker: DirtyTracker::new(),
             single_flight: SyncSingleFlight::new(),
             fired_due_keys: fired_keys,
+            active_alarms: Vec::new(),
             corrupt_tasks_load_error: None,
             tasks_writer: SerializedTasksWriter::default(),
             prefs_watcher: None,

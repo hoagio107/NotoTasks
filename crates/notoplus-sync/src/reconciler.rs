@@ -47,6 +47,23 @@ impl SyncEntity for TaskRecord {
     }
 
     fn merge_with_loser(&mut self, loser: &Self) {
+        // When both sides share the exact same updated_at timestamp and one completed the task,
+        // prefer completion so a tie never resurrects a completed task.
+        if !self.completed && loser.completed && self.updated_at == loser.updated_at {
+            self.completed = true;
+            self.completed_at = loser.completed_at;
+        }
+        // Any completed task must keep its reminders dismissed so stale snooze/constant flags
+        // from another device never keep ringing after sync.
+        if self.completed
+            && let Some(rems) = self.reminders.as_mut()
+        {
+            for rem in rems.iter_mut() {
+                rem.snoozed_until = None;
+                rem.status = Some("dismissed".to_string());
+            }
+        }
+
         // Preserve cloud attachment upload IDs from the losing side when the winning task has the
         // same attachment IDs without cloud links yet (e.g. device A uploaded while device B edited title).
         if let (Some(win_atts), Some(lose_atts)) =

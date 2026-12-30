@@ -9,7 +9,7 @@ use chrono::Local;
 use notoplus_platform::{
     SingleInstanceState, acquire_reminder_daemon_single_instance, is_tasks_app_running,
     reset_reminder_daemon_stop_signal, resolve_tasks_app_data_root,
-    send_local_task_toast_with_alarm, wait_reminder_daemon_stop,
+    send_local_task_toast_with_alarm_actions, wait_reminder_daemon_stop,
 };
 use notoplus_storage::{
     load_desktop_prefs, load_tasks_snapshot, resolve_local_hlc_node_id,
@@ -67,9 +67,12 @@ fn run_single_cycle(app_root: &Path) -> bool {
         }
     }
     for dispatch in outcome.dispatches {
-        if let Err(err) =
-            send_local_task_toast_with_alarm(&dispatch.payload, dispatch.audio, dispatch.is_alarm)
-        {
+        if let Err(err) = send_local_task_toast_with_alarm_actions(
+            &dispatch.payload,
+            dispatch.audio,
+            dispatch.is_alarm,
+            dispatch.alarm_actions.as_ref(),
+        ) {
             log::warn!("Reminder daemon failed dispatching Windows toast: {err}");
         }
     }

@@ -19,8 +19,8 @@ use notoplus_domain::models::{
 };
 use notoplus_domain::recurrence::auto_spawn_missed_tasks;
 use notoplus_platform::{
-    OsCredentialStore, is_tasks_startup_enabled, resolve_desktop_app_data_root,
-    resolve_tasks_app_data_root, spawn_thread, system_animations_enabled, system_prefers_dark,
+    OsCredentialStore, resolve_desktop_app_data_root, resolve_tasks_app_data_root, spawn_thread,
+    system_animations_enabled, system_prefers_dark,
 };
 use notoplus_storage::{
     PendingOnboardingMarker, VaultProfileKey, WatchSignal, WorkspaceWatcher,
@@ -549,7 +549,7 @@ pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
         state.pcloud_client_id_buf.set_text(pcloud_cid);
     }
     state.google_tasks_config = google_tasks_config;
-    state.startup_enabled = is_tasks_startup_enabled();
+    state.refresh_startup_states();
     state.refresh_wallpaper_accent();
     (state, auth_manager)
 }
@@ -558,6 +558,23 @@ pub(crate) fn load_production_state() -> (AppState, Arc<AuthSessionManager>) {
 /// suppressing self-write watcher reloads, and marking `dirty_tracker` for auto-sync).
 /// Refuses to overwrite if `corrupt_tasks_load_error` is active.
 pub(crate) fn persist_snapshot_bg(state: &AppState, watcher: Option<Arc<WorkspaceWatcher>>) {
+    persist_snapshot_bg_inner(state, watcher, true);
+}
+
+/// Persists `tasks.json` locally (e.g. passive reminder trigger status) without marking the
+/// sync `DirtyTracker` dirty so idle local alarm ticks never trigger unnecessary cloud pushes.
+pub(crate) fn persist_snapshot_local_only_bg(
+    state: &AppState,
+    watcher: Option<Arc<WorkspaceWatcher>>,
+) {
+    persist_snapshot_bg_inner(state, watcher, false);
+}
+
+fn persist_snapshot_bg_inner(
+    state: &AppState,
+    watcher: Option<Arc<WorkspaceWatcher>>,
+    mark_dirty: bool,
+) {
     if state.is_demo || state.cloud_onboarding.is_some() {
         return;
     }
@@ -565,7 +582,9 @@ pub(crate) fn persist_snapshot_bg(state: &AppState, watcher: Option<Arc<Workspac
         log::warn!("Blocked tasks.json save while corrupt-file read-only protection is active");
         return;
     }
-    let _ = state.dirty_tracker.mark_dirty();
+    if mark_dirty {
+        let _ = state.dirty_tracker.mark_dirty();
+    }
     let path = state.vault_dir.join("task").join("tasks.json");
     let snap = state.snapshot.clone();
     let writer = state.tasks_writer.clone();
@@ -803,13 +822,17 @@ pub(crate) fn poll_auto_sync_tick(
         );
         return;
     }
-    // Pause periodic remote checks when minimized or hidden to tray; edits above still flush.
-    if !handle.is_visible_or_detached() {
-        return;
-    }
+    // When minimized or hidden to tray, still run lightweight metadata-cached cloud checks
+    // (capped at >= 2 min) so completions made on Android propagate promptly and stop alarms.
+    let tray_min_ms = if handle.is_visible_or_detached() {
+        0_i64
+    } else {
+        120_000_i64
+    };
     if let Some(interval_ms) = state.prefs.normalized_auto_sync_interval_ms()
         && !state.syncing
-        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms) >= interval_ms
+        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms)
+            >= interval_ms.max(tray_min_ms)
     {
         state.auto_sync.last_gtasks_poll_ms = now_ms;
         spawn_cloud_sync(

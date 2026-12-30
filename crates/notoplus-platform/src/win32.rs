@@ -1,5 +1,8 @@
 use crate::error::{PlatformError, PlatformResult};
-use crate::{SingleInstanceState, TASKS_WINDOW_TITLE, WIDGET_WINDOW_TITLE, WindowBounds};
+use crate::{
+    SingleInstanceState, TASKS_STARTUP_VALUE_NAME, TASKS_WINDOW_TITLE, WIDGET_STARTUP_VALUE_NAME,
+    WIDGET_WINDOW_TITLE, WindowBounds, format_startup_command,
+};
 use parking_lot::Mutex;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -706,7 +709,7 @@ pub(crate) fn query_system_dark_mode() -> bool {
     data == 0
 }
 
-pub(crate) fn query_app_startup_enabled(value_name_str: &str) -> bool {
+pub(crate) fn query_app_startup_command(value_name_str: &str) -> Option<String> {
     let subkey = wide(STARTUP_RUN_KEY);
     let value_name = wide(value_name_str);
     let mut hkey = HKEY::default();
@@ -721,10 +724,10 @@ pub(crate) fn query_app_startup_enabled(value_name_str: &str) -> bool {
         )
     };
     if open_res.is_err() {
-        return false;
+        return None;
     }
     let mut size: u32 = 0;
-    // SAFETY: Querying existence and length of the named HKCU Run startup entry.
+    // SAFETY: Querying byte length of the named HKCU Run startup entry.
     let exists = unsafe {
         RegQueryValueExW(
             hkey,
@@ -736,23 +739,65 @@ pub(crate) fn query_app_startup_enabled(value_name_str: &str) -> bool {
         )
     }
     .is_ok();
+    if !exists || size <= 2 {
+        // SAFETY: Closing `hkey` opened by `RegOpenKeyExW`.
+        let _ = unsafe { RegCloseKey(hkey) };
+        return None;
+    }
+    let mut buf = vec![0_u8; size as usize];
+    let mut read_size = size;
+    // SAFETY: Reading UTF-16LE REG_SZ value into `buf` of length `read_size`.
+    let read_ok = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(value_name.as_ptr()),
+            None,
+            None,
+            Some(buf.as_mut_ptr()),
+            Some(&raw mut read_size),
+        )
+    }
+    .is_ok();
     // SAFETY: Closing `hkey` opened by `RegOpenKeyExW`.
     let _ = unsafe { RegCloseKey(hkey) };
-    exists && size > 2
+    if !read_ok || read_size <= 2 {
+        return None;
+    }
+    let used = (read_size as usize).min(buf.len());
+    let mut units: Vec<u16> = buf[..used]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|chunk| u16::from_le_bytes(*chunk))
+        .collect();
+    while units.last() == Some(&0) {
+        units.pop();
+    }
+    let text = String::from_utf16_lossy(&units).trim().to_string();
+    (!text.is_empty()).then_some(text)
 }
 
-pub(crate) fn write_app_startup_enabled(value_name_str: &str, enabled: bool) -> PlatformResult<()> {
+pub(crate) fn query_app_startup_enabled(value_name_str: &str) -> bool {
+    query_app_startup_command(value_name_str).is_some()
+}
+
+pub(crate) fn write_startup_command_enabled(
+    value_name_str: &str,
+    command: Option<&str>,
+    enabled: bool,
+) -> PlatformResult<()> {
     let subkey = wide(STARTUP_RUN_KEY);
     let value_name = wide(value_name_str);
     let mut hkey = HKEY::default();
 
     if enabled {
-        let exe_path = std::env::current_exe().map_err(|source| PlatformError::Io {
-            path: "current_exe".to_string(),
-            source,
-        })?;
-        let command = format!("\"{}\"", exe_path.display());
-        let bytes = wide_le_bytes(&command);
+        let Some(cmd) = command.filter(|c| !c.trim().is_empty()) else {
+            return Err(PlatformError::Operation {
+                operation: "write_startup_command_enabled",
+                detail: format!("missing executable command for {value_name_str}"),
+            });
+        };
+        let bytes = wide_le_bytes(cmd);
         // SAFETY: Opening/creating HKCU Run registry key for current user startup registration.
         let create_res =
             unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &raw mut hkey) };
@@ -802,16 +847,34 @@ pub(crate) fn write_app_startup_enabled(value_name_str: &str, enabled: bool) -> 
     Ok(())
 }
 
-pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<()> {
+pub(crate) fn write_app_startup_enabled(value_name_str: &str, enabled: bool) -> PlatformResult<()> {
+    if !enabled {
+        return write_startup_command_enabled(value_name_str, None, false);
+    }
+    let exe_path = std::env::current_exe().map_err(|source| PlatformError::Io {
+        path: "current_exe".to_string(),
+        source,
+    })?;
+    let command = format_startup_command(&exe_path, &[]);
+    write_startup_command_enabled(value_name_str, Some(&command), true)
+}
+
+fn resolve_tasks_exe(workspace_hint: Option<&Path>) -> Option<std::path::PathBuf> {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("nototasks-d2d.exe"));
-        candidates.push(dir.join("NotoTasks.exe"));
-        if let Some(parent) = dir.parent() {
-            candidates.push(parent.join("nototasks-d2d.exe"));
-            candidates.push(parent.join("NotoTasks.exe"));
+    if let Ok(exe) = std::env::current_exe() {
+        let is_tasks_bin = exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.eq_ignore_ascii_case("nototasks-d2d.exe") || n.eq_ignore_ascii_case("NotoTasks.exe")
+        });
+        if is_tasks_bin {
+            candidates.push(exe.clone());
+        }
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("nototasks-d2d.exe"));
+            candidates.push(dir.join("NotoTasks.exe"));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("nototasks-d2d.exe"));
+                candidates.push(parent.join("NotoTasks.exe"));
+            }
         }
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -826,24 +889,82 @@ pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<
     if let Some(hint) = workspace_hint {
         candidates.push(hint.join("nototasks-d2d.exe"));
     }
-    spawn_first_existing(&candidates, "launch_tasks_exe", "nototasks-d2d.exe")
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn resolve_widget_exe() -> Option<std::path::PathBuf> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        let is_widget_bin = exe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().starts_with("notoplus-widget"));
+        if is_widget_bin {
+            candidates.push(exe.clone());
+        }
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("notoplus-widget.exe"));
+            candidates.push(dir.join("notoplus-widget-x86_64-pc-windows-msvc.exe"));
+            if let Some(parent) = dir.parent() {
+                candidates.push(parent.join("notoplus-widget.exe"));
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let base = std::path::PathBuf::from(local);
+        candidates.push(
+            base.join("Programs")
+                .join("NotoTasks")
+                .join("notoplus-widget.exe"),
+        );
+        candidates.push(base.join("NotoTasks").join("notoplus-widget.exe"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub(crate) fn write_tasks_startup_enabled(enabled: bool, args: &[&str]) -> PlatformResult<()> {
+    if !enabled {
+        return write_startup_command_enabled(TASKS_STARTUP_VALUE_NAME, None, false);
+    }
+    let exe_path = resolve_tasks_exe(None).ok_or_else(|| PlatformError::Operation {
+        operation: "write_tasks_startup_enabled",
+        detail: "nototasks-d2d.exe executable not found".to_string(),
+    })?;
+    let command = format_startup_command(&exe_path, args);
+    write_startup_command_enabled(TASKS_STARTUP_VALUE_NAME, Some(&command), true)
+}
+
+pub(crate) fn write_widget_startup_enabled(enabled: bool) -> PlatformResult<()> {
+    if !enabled {
+        return write_startup_command_enabled(WIDGET_STARTUP_VALUE_NAME, None, false);
+    }
+    let exe_path = resolve_widget_exe().ok_or_else(|| PlatformError::Operation {
+        operation: "write_widget_startup_enabled",
+        detail: "notoplus-widget.exe executable not found".to_string(),
+    })?;
+    let command = format_startup_command(&exe_path, &[]);
+    write_startup_command_enabled(WIDGET_STARTUP_VALUE_NAME, Some(&command), true)
+}
+
+pub(crate) fn launch_tasks_exe(workspace_hint: Option<&Path>) -> PlatformResult<()> {
+    let Some(exe) = resolve_tasks_exe(workspace_hint) else {
+        return Err(PlatformError::Operation {
+            operation: "launch_tasks_exe",
+            detail: "nototasks-d2d.exe executable not found".to_string(),
+        });
+    };
+    spawn_first_existing(&[exe], "launch_tasks_exe", "nototasks-d2d.exe")
 }
 
 pub(crate) fn launch_widget_exe(quick_add: bool) -> PlatformResult<()> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        candidates.push(dir.join("notoplus-widget.exe"));
-        candidates.push(dir.join("notoplus-widget-x86_64-pc-windows-msvc.exe"));
-    }
+    let Some(exe) = resolve_widget_exe() else {
+        return Err(PlatformError::Operation {
+            operation: "launch_widget_exe",
+            detail: "notoplus-widget.exe executable not found".to_string(),
+        });
+    };
     let args: &[&str] = if quick_add { &["--quick-add"] } else { &[] };
-    spawn_first_existing_with_args(
-        &candidates,
-        args,
-        "launch_widget_exe",
-        "notoplus-widget.exe",
-    )
+    spawn_first_existing_with_args(&[exe], args, "launch_widget_exe", "notoplus-widget.exe")
 }
 
 fn spawn_first_existing(

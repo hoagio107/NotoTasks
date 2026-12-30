@@ -8,6 +8,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -80,7 +81,19 @@ class TasksSyncWorker(
 
         fun enqueueDebouncedSync(context: Context) {
             val req = OneTimeWorkRequestBuilder<TasksSyncWorker>()
-                .setInitialDelay(10, TimeUnit.SECONDS)
+                .setInitialDelay(5, TimeUnit.SECONDS)
+                .setConstraints(connectedConstraints)
+                .build()
+            WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
+                DEBOUNCED_NAME,
+                ExistingWorkPolicy.REPLACE,
+                req,
+            )
+        }
+
+        fun enqueueImmediateSync(context: Context) {
+            val req = OneTimeWorkRequestBuilder<TasksSyncWorker>()
+                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .setConstraints(connectedConstraints)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(

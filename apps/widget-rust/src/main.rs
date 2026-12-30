@@ -172,6 +172,7 @@ fn main() -> anyhow::Result<()> {
         x: config.window_x,
         y: config.window_y,
         maximized: false,
+        start_minimized: false,
         min_width: Some(300),
         min_height: Some(360),
         tool_window: true,

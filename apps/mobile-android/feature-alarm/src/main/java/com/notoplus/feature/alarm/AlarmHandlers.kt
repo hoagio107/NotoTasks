@@ -53,6 +53,9 @@ class AlarmActionReceiver : BroadcastReceiver() {
         AlarmSoundPlayer.stop()
         AlarmSyncCoordinator.clearRingingAlarm(alarmId)
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(alarmId.hashCode())
+        if (rustAction == "COMPLETE") {
+            AlarmSyncCoordinator.cancelAlarmsForTask(context, alarmId.substringBefore("::"))
+        }
 
         if (rustAction == "SNOOZE") {
             val snoozed = PersistedAlarmEntry(
@@ -146,6 +149,31 @@ object AlarmSyncCoordinator {
         }
     }
 
+    fun cancelAlarmsForTask(context: Context, taskId: String) {
+        if (taskId.isBlank()) return
+        val appCtx = context.applicationContext
+        val prefix = "$taskId::"
+        val matches: (String) -> Boolean = { id -> id == taskId || id.startsWith(prefix) }
+        val ringing = _activeRingingAlarm.value
+        if (ringing != null && matches(ringing.alarmId)) {
+            AlarmSoundPlayer.stop()
+            _activeRingingAlarm.value = null
+        }
+        val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        synchronized(syncLock) {
+            for (existing in AlarmStoragePrefs.readAllAlarms(appCtx)) {
+                if (matches(existing.id)) {
+                    AlarmStoragePrefs.cancelSystemAlarm(appCtx, existing.id)
+                    AlarmStoragePrefs.removeAlarm(appCtx, existing.id)
+                    nm.cancel(existing.id.hashCode())
+                }
+            }
+        }
+        if (ringing != null && matches(ringing.alarmId)) {
+            nm.cancel(ringing.alarmId.hashCode())
+        }
+    }
+
     @Volatile
     var onTasksMutatedCallback: ((Context) -> Unit)? = null
 
@@ -174,18 +202,31 @@ object AlarmSyncCoordinator {
             }.getOrElse { return }
 
             val now = System.currentTimeMillis()
+            val ringingId = _activeRingingAlarm.value?.alarmId
             val eligible = upcoming.mapNotNull { item ->
                 val triggerAt = computeTriggerTimestamp(item.triggerAtMs, now) ?: return@mapNotNull null
                 item to triggerAt
             }
             val nextIds = eligible.mapTo(HashSet()) { it.first.alarmId }
+            val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             for (existing in AlarmStoragePrefs.readAllAlarms(appCtx)) {
                 if (existing.id !in nextIds) {
                     AlarmStoragePrefs.cancelSystemAlarm(appCtx, existing.id)
                     AlarmStoragePrefs.removeAlarm(appCtx, existing.id)
+                    nm.cancel(existing.id.hashCode())
+                    if (existing.id == ringingId) {
+                        AlarmSoundPlayer.stop()
+                        clearRingingAlarm(existing.id)
+                    }
                 }
             }
+            if (ringingId != null && ringingId !in nextIds) {
+                AlarmSoundPlayer.stop()
+                clearRingingAlarm(ringingId)
+                nm.cancel(ringingId.hashCode())
+            }
             for ((item, triggerAt) in eligible) {
+                if (item.alarmId == ringingId) continue
                 val entry = PersistedAlarmEntry(
                     id = item.alarmId,
                     timestamp = triggerAt,

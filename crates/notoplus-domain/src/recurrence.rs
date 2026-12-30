@@ -859,6 +859,12 @@ pub fn toggle_task_completion(
     snapshot.tasks[idx].completed_at = next_completed.then_some(now_ms);
     if next_completed {
         snapshot.tasks[idx].cancelled = Some(false);
+        if let Some(rems) = snapshot.tasks[idx].reminders.as_mut() {
+            for rem in rems.iter_mut() {
+                rem.snoozed_until = None;
+                rem.status = Some("dismissed".to_string());
+            }
+        }
     }
     snapshot.tasks[idx].updated_at = now_ms;
 

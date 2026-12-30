@@ -718,6 +718,7 @@ fn live_win32_hwnd_handles_unikey_bursts_wm_unichar_surrogates_ime_and_d2d_paint
         x: None,
         y: None,
         maximized: false,
+        start_minimized: false,
         min_width: None,
         min_height: None,
         tool_window: false,

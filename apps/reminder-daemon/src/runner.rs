@@ -8,7 +8,7 @@ use notoplus_domain::models::{
 use notoplus_domain::tasks_ops::{
     collect_due_timed_task_fallbacks, compute_daily_digest_counts, mark_due_reminders_triggered,
 };
-use notoplus_platform::{TaskToastPayload, ToastAudioMode};
+use notoplus_platform::{AlarmToastActions, TaskToastPayload, ToastAudioMode};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,7 @@ pub(crate) struct DaemonToastDispatch {
     pub(crate) payload: TaskToastPayload,
     pub(crate) audio: ToastAudioMode,
     pub(crate) is_alarm: bool,
+    pub(crate) alarm_actions: Option<AlarmToastActions>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +70,8 @@ fn evaluate_task_reminders(
         out.prefs_changed = true;
         for item in fired {
             let body = format!("{} • {}", item.time_label, item.project_label);
+            let task_id_for_toast = item.task_id.clone();
+            let rem_id_for_toast = item.reminder_id.clone();
             push_history(
                 prefs,
                 StoredNotification {
@@ -89,6 +92,11 @@ fn evaluate_task_reminders(
                 } else {
                     audio
                 };
+                let (complete_lbl, dismiss_lbl) = if prefs.locale == LocaleMode::Vi {
+                    ("Hoàn thành", "Tắt")
+                } else {
+                    ("Complete", "Dismiss")
+                };
                 out.dispatches.push(DaemonToastDispatch {
                     payload: TaskToastPayload {
                         title: item.title,
@@ -97,6 +105,12 @@ fn evaluate_task_reminders(
                     },
                     audio: effective_audio,
                     is_alarm: item.is_alarm,
+                    alarm_actions: item.is_alarm.then(|| AlarmToastActions {
+                        task_id: task_id_for_toast,
+                        reminder_id: rem_id_for_toast,
+                        complete_label: complete_lbl.to_string(),
+                        dismiss_label: dismiss_lbl.to_string(),
+                    }),
                 });
             }
         }
@@ -130,6 +144,7 @@ fn evaluate_task_reminders(
                 },
                 audio,
                 is_alarm: false,
+                alarm_actions: None,
             });
         }
     }
@@ -186,6 +201,7 @@ fn evaluate_habit_reminders(
                 },
                 audio: effective_audio,
                 is_alarm: item.is_alarm,
+                alarm_actions: None,
             });
         }
     }
@@ -240,6 +256,7 @@ fn evaluate_daily_digest(
                     },
                     audio,
                     is_alarm: false,
+                    alarm_actions: None,
                 });
             }
         }

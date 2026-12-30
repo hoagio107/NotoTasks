@@ -357,6 +357,9 @@ pub(crate) enum Action {
     SetMotionMode(MotionMode),
     SetUiZoom(f32),
     ToggleStartup,
+    ToggleStartupMinimized,
+    ToggleWidgetStartup,
+    ToggleReminderDaemonStartup,
     ToggleCloseToTray,
     ToggleAutoSync,
     SetAutoSyncInterval(u32),
@@ -392,4 +395,17 @@ pub(crate) enum Action {
     OpenReleaseUrl,
     ClearAllNotifications,
     ClickNotification(String),
+    CompleteActiveAlarm {
+        task_id: String,
+        reminder_id: String,
+    },
+    SnoozeActiveAlarm {
+        task_id: String,
+        reminder_id: String,
+        minutes: u32,
+    },
+    DismissActiveAlarm {
+        task_id: String,
+        reminder_id: String,
+    },
 }

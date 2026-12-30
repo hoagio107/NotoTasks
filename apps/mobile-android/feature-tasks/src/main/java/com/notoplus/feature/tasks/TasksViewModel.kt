@@ -52,20 +52,26 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<TasksUiState> = _state.asStateFlow()
 
     private val queryDelegate = TasksQueryDelegate(appCtx, viewModelScope, _state)
-    internal val mutations = TasksMutationDelegate(appCtx, viewModelScope, _state, queryDelegate)
-    val habits = TasksHabitsDelegate(appCtx, viewModelScope, _state, queryDelegate)
     private val syncDelegate = TasksSyncDelegate(
         appCtx = appCtx,
         scope = viewModelScope,
         state = _state,
-        onRefreshAll = { queryDelegate.refreshAll(syncAlarms = false) },
+        onRefreshAll = { queryDelegate.refreshAll(syncAlarms = true) },
         onRefreshEditingIfOpen = { queryDelegate.refreshEditingIfStillOpen(it) },
     )
+    internal val mutations = TasksMutationDelegate(
+        appCtx = appCtx,
+        scope = viewModelScope,
+        state = _state,
+        queryDelegate = queryDelegate,
+        onScheduleDebouncedSync = { syncDelegate.scheduleDebouncedSync() },
+    )
+    val habits = TasksHabitsDelegate(appCtx, viewModelScope, _state, queryDelegate)
 
     init {
         AlarmSyncCoordinator.onTasksMutatedCallback = { ctx ->
             WidgetStatePrefs.refreshAll(ctx)
-            TasksSyncWorker.enqueueDebouncedSync(ctx)
+            TasksSyncWorker.enqueueImmediateSync(ctx)
         }
         TasksSyncWorker.schedulePeriodicSync(appCtx)
         viewModelScope.launch {
@@ -85,6 +91,7 @@ class TasksViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         queryDelegate.reloadFromDiskAndRefresh()
+        syncDelegate.syncSilentlyIfDue()
     }
 
     fun reloadFromDiskAndRefresh() = queryDelegate.reloadFromDiskAndRefresh()
