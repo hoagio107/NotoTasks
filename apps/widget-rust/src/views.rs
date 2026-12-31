@@ -1,4 +1,5 @@
 pub(crate) mod header_and_list;
+pub(crate) mod layouts;
 pub(crate) mod mode_and_detail;
 pub(crate) mod quick_add_view;
 pub(crate) mod settings_view;
@@ -9,7 +10,7 @@ use notoplus_d2d::color::Color;
 use notoplus_d2d::geom::{Point, Rect};
 use notoplus_d2d::ui::{Ui, widget_id};
 use notoplus_d2d::widgets::render_tooltip_overlay;
-use notoplus_domain::models::{GlassMode, Priority, WidgetViewMode};
+use notoplus_domain::models::{GlassMode, Priority, WidgetLayoutStyle, WidgetViewMode};
 
 pub(crate) fn priority_color(priority: Priority, p: &notoplus_d2d::color::GlassPalette) -> Color {
     match priority {
@@ -53,7 +54,7 @@ pub(crate) fn render_widget_frame(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp
     // Layer 0: Distinct 3-mode frosted glass canvas matching nototasks-d2d (`Solid`, `Wallpaper`, `Live`).
     ui.set_layer(0);
     if app.effective_glass_mode() == GlassMode::Solid {
-        ui.out.draw.fill_rect(vp, 0.0, p.solid);
+        ui.out.draw.fill_rect(vp, 8.0, p.solid);
     } else if app.uses_wallpaper_backdrop() {
         let (top_mul, bot_mul) = if p.is_dark {
             (0.78, 0.86)
@@ -64,29 +65,35 @@ pub(crate) fn render_widget_frame(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp
         let bot_a = (p.tint_bottom.a * bot_mul).clamp(0.34, 0.90);
         ui.out
             .draw
-            .fill_gradient(vp, 0.0, p.tint_top.alpha(top_a), p.tint_bottom.alpha(bot_a));
+            .fill_gradient(vp, 8.0, p.tint_top.alpha(top_a), p.tint_bottom.alpha(bot_a));
     } else {
         ui.out
             .draw
-            .fill_gradient(vp, 0.0, p.tint_top, p.tint_bottom);
+            .fill_gradient(vp, 8.0, p.tint_top, p.tint_bottom);
     }
+    layouts::render_card_style_overlay(ui, vp, app.state.config.card_style);
     ui.out
         .draw
-        .stroke_rect(vp.inset(0.5, 0.5), 11.5, 1.0, p.rim.alpha(0.65));
+        .stroke_rect(vp.inset(0.5, 0.5), 8.0, 1.0, p.rim.alpha(0.55));
 
-    // Layer 1: Header, optional Solar+Lunar Week Strip, Scrollable Tasks/Habits List, and bottom-right (+) FAB.
+    // Layer 1: Header + customizable widget layout body + optional bottom-right (+) FAB.
     ui.set_layer(1);
     let mut area = vp.inset(10.0, 8.0);
     let header_r = area.cut_top(40.0);
     header_and_list::render_header(ui, app, header_r);
 
-    let show_week = matches!(
-        app.state.config.view_mode,
-        WidgetViewMode::Timeline | WidgetViewMode::Habits
-    );
+    let layout = app.state.config.layout_style;
+    let is_habits = app.state.config.view_mode == WidgetViewMode::Habits;
+    let show_week = is_habits
+        || (app.state.config.view_mode == WidgetViewMode::Timeline
+            && layout == WidgetLayoutStyle::WeekAgenda);
     if show_week {
         let _ = area.cut_top(4.0);
-        let strip_r = area.cut_top(66.0);
+        let strip_r = area.cut_top(if app.state.config.show_lunar {
+            66.0
+        } else {
+            54.0
+        });
         header_and_list::render_week_strip(ui, app, strip_r);
     }
 
@@ -100,13 +107,33 @@ pub(crate) fn render_widget_frame(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp
     let _ = area.cut_top(6.0);
 
     let list_r = area;
-    if app.state.config.view_mode == WidgetViewMode::Habits {
+    if is_habits {
         header_and_list::render_habits_list(ui, app, list_r);
     } else {
-        header_and_list::render_tasks_list(ui, app, list_r);
+        match layout {
+            WidgetLayoutStyle::WeekAgenda | WidgetLayoutStyle::StandardList => {
+                header_and_list::render_tasks_list(ui, app, list_r);
+            }
+            WidgetLayoutStyle::Compact => layouts::render_compact_layout(ui, app, list_r),
+            WidgetLayoutStyle::TodaySchedule => {
+                layouts::render_today_schedule_layout(ui, app, list_r);
+            }
+            WidgetLayoutStyle::NextTask => layouts::render_next_task_layout(ui, app, list_r),
+            WidgetLayoutStyle::MonthSplit => layouts::render_month_split_layout(ui, app, list_r),
+            WidgetLayoutStyle::MonthGrid => layouts::render_month_grid_layout(ui, app, list_r),
+            WidgetLayoutStyle::CompletedChart => {
+                layouts::render_completed_chart_layout(ui, app, list_r);
+            }
+        }
     }
 
-    if app.overlay == ActiveOverlay::None && !app.quick_add.modal_open {
+    let show_fab = !matches!(
+        layout,
+        WidgetLayoutStyle::TodaySchedule
+            | WidgetLayoutStyle::NextTask
+            | WidgetLayoutStyle::CompletedChart
+    ) || is_habits;
+    if show_fab && app.overlay == ActiveOverlay::None && !app.quick_add.modal_open {
         quick_add_view::render_fab(ui, vp, false);
     }
 

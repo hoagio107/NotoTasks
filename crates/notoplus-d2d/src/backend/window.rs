@@ -1,7 +1,7 @@
 //! Borderless Windows 11 HWND message loop with native Aero Snap, DPI, IMM32 Vietnamese IME,
 //! clipboard helpers, and zero-idle-CPU event-driven Direct2D rendering.
 
-use crate::backend::backdrop::apply_window_backdrop;
+use crate::backend::backdrop::apply_window_backdrop_ex;
 use crate::backend::device::GpuSurface;
 use crate::color::{Color, GlassPalette};
 use crate::draw::TextMeasurer;
@@ -44,18 +44,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetClientRect, GetMessageW, GetWindowLongPtrW,
     GetWindowPlacement, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTCLIENT,
     HTLEFT, HTMAXBUTTON, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IDC_SIZENS, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed, KillTimer, LoadCursorW, LoadIconW,
-    MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, UnregisterClassW, WHEEL_DELTA, WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CHAR,
-    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO,
-    WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
-    WM_NCMOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SIZE, WM_TIMER, WM_UNICHAR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IsIconic, IsWindowVisible, IsZoomed,
+    KillTimer, LoadCursorW, LoadIconW, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetCursor, SetForegroundWindow, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, WHEEL_DELTA,
+    WINDOWPLACEMENT, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_MOVE, WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE,
+    WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WM_UNICHAR, WNDCLASSEXW, WS_EX_APPWINDOW, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
 };
 use windows_core::PCWSTR;
 
@@ -427,6 +428,13 @@ struct TimerFlags {
     caret: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ToolResizeDrag {
+    hit: u32,
+    start_cursor: POINT,
+    start_rect: RECT,
+}
+
 struct WindowHost<D: AppDelegate> {
     hwnd: HWND,
     handle: WindowHandle,
@@ -443,6 +451,8 @@ struct WindowHost<D: AppDelegate> {
     dirty: bool,
     min_w: i32,
     min_h: i32,
+    tool_window: bool,
+    resize_drag: Option<ToolResizeDrag>,
 }
 
 impl<D: AppDelegate> WindowHost<D> {
@@ -483,11 +493,12 @@ impl<D: AppDelegate> WindowHost<D> {
         let key = (is_dark, glass_mode);
         if key != self.last_backdrop {
             self.last_backdrop = key;
-            apply_window_backdrop(
+            apply_window_backdrop_ex(
                 self.hwnd,
                 is_dark,
                 glass_mode,
                 notoplus_platform::system_transparency_enabled(),
+                self.tool_window,
             );
         }
     }
@@ -1309,35 +1320,160 @@ fn handle_timer_msg<D: AppDelegate>(host: &mut WindowHost<D>, wp: WPARAM, handle
     }
 }
 
+fn is_resize_hit(hit: u32) -> bool {
+    matches!(
+        hit,
+        HTLEFT | HTRIGHT | HTTOP | HTBOTTOM | HTTOPLEFT | HTTOPRIGHT | HTBOTTOMLEFT | HTBOTTOMRIGHT
+    )
+}
+
+fn apply_resize_hit_cursor(hit: u32) -> bool {
+    let id = match hit {
+        HTLEFT | HTRIGHT => IDC_SIZEWE,
+        HTTOP | HTBOTTOM => IDC_SIZENS,
+        HTTOPLEFT | HTBOTTOMRIGHT => IDC_SIZENWSE,
+        HTTOPRIGHT | HTBOTTOMLEFT => IDC_SIZENESW,
+        _ => return false,
+    };
+    // SAFETY: Loading standard system resize cursor resource.
+    if let Ok(hcur) = unsafe { LoadCursorW(None, id) } {
+        // SAFETY: Applying resize cursor on border hover for frameless tool windows.
+        let _ = unsafe { SetCursor(Some(hcur)) };
+    }
+    true
+}
+
+fn compute_drag_resized_rect(
+    drag: ToolResizeDrag,
+    cursor: POINT,
+    min_w: i32,
+    min_h: i32,
+) -> (i32, i32, i32, i32) {
+    let dx = cursor.x - drag.start_cursor.x;
+    let dy = cursor.y - drag.start_cursor.y;
+    let mut left = drag.start_rect.left;
+    let mut top = drag.start_rect.top;
+    let mut right = drag.start_rect.right;
+    let mut bottom = drag.start_rect.bottom;
+
+    if matches!(drag.hit, HTLEFT | HTTOPLEFT | HTBOTTOMLEFT) {
+        left = (left + dx).min(right - min_w);
+    }
+    if matches!(drag.hit, HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT) {
+        right = (right + dx).max(left + min_w);
+    }
+    if matches!(drag.hit, HTTOP | HTTOPLEFT | HTTOPRIGHT) {
+        top = (top + dy).min(bottom - min_h);
+    }
+    if matches!(drag.hit, HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT) {
+        bottom = (bottom + dy).max(top + min_h);
+    }
+    (
+        left,
+        top,
+        (right - left).max(min_w),
+        (bottom - top).max(min_h),
+    )
+}
+
+fn handle_tool_resize_msg<D: AppDelegate>(host: &mut WindowHost<D>, msg: u32, wp: WPARAM) -> bool {
+    if !host.tool_window {
+        return false;
+    }
+    match msg {
+        WM_NCLBUTTONDOWN => {
+            let hit = u32::try_from(wp.0).unwrap_or(0);
+            if !is_resize_hit(hit) || !host.delegate.allows_resize() {
+                return false;
+            }
+            let mut cur = POINT::default();
+            let mut rect = RECT::default();
+            // SAFETY: Reading cursor and window screen rect for frameless tool resize.
+            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut cur) };
+            // SAFETY: Reading live HWND screen bounds into stack `RECT`.
+            let _ = unsafe { GetWindowRect(host.hwnd, &raw mut rect) };
+            // SAFETY: Capturing pointer for smooth frameless edge resize.
+            let _ = unsafe { SetCapture(host.hwnd) };
+            host.resize_drag = Some(ToolResizeDrag {
+                hit,
+                start_cursor: cur,
+                start_rect: rect,
+            });
+            true
+        }
+        WM_MOUSEMOVE if host.resize_drag.is_some() => {
+            if let Some(drag) = host.resize_drag {
+                let mut cur = POINT::default();
+                // SAFETY: Reading live cursor screen position during frameless resize drag.
+                let _ =
+                    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut cur) };
+                let (x, y, w, h) = compute_drag_resized_rect(drag, cur, host.min_w, host.min_h);
+                // SAFETY: Resizing frameless tool window without activating or altering Z-order.
+                let _ = unsafe {
+                    SetWindowPos(host.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE)
+                };
+            }
+            true
+        }
+        WM_LBUTTONUP | WM_CAPTURECHANGED if host.resize_drag.is_some() => {
+            host.resize_drag = None;
+            if msg == WM_LBUTTONUP {
+                // SAFETY: Releasing mouse capture acquired on `WM_NCLBUTTONDOWN`.
+                let _ = unsafe { ReleaseCapture() };
+            }
+            if let Some(bounds) = host.handle.current_bounds() {
+                host.delegate.on_bounds_changed(bounds);
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn handle_setcursor_msg<D: AppDelegate>(host: &WindowHost<D>, lp: LPARAM) -> Option<LRESULT> {
+    let ht_client = isize::try_from(HTCLIENT).unwrap_or(1);
+    let ht_max = isize::try_from(HTMAXBUTTON).unwrap_or(9);
+    let low = lp.0 & 0xFFFF;
+    if low == ht_client || low == ht_max {
+        let mut pt = POINT::default();
+        // SAFETY: Querying cursor screen position into stack `POINT`.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut pt) };
+        // SAFETY: Converting screen cursor position to client coordinates.
+        let _ = unsafe { ScreenToClient(host.hwnd, &raw mut pt) };
+        apply_cursor(host.delegate.cursor_at(host.to_logical(pt.x, pt.y)));
+        return Some(LRESULT(1));
+    }
+    if host.tool_window {
+        let hit = u32::try_from(low).unwrap_or(0);
+        if apply_resize_hit_cursor(hit) {
+            return Some(LRESULT(1));
+        }
+    }
+    None
+}
+
 fn dispatch_host_msg<D: AppDelegate>(
     host: &mut WindowHost<D>,
     msg: u32,
     wp: WPARAM,
     lp: LPARAM,
 ) -> Option<LRESULT> {
-    if handle_nc_max_button_msg(host, msg, wp, lp) || handle_pointer_msg(host, msg, wp, lp) {
+    if handle_tool_resize_msg(host, msg, wp)
+        || handle_nc_max_button_msg(host, msg, wp, lp)
+        || handle_pointer_msg(host, msg, wp, lp)
+    {
         return Some(LRESULT(0));
     }
     if let Some(res) = handle_text_and_ime_msg(host, msg, wp, lp) {
         return Some(res);
     }
     let handle = host.handle.clone();
-    let ht_client = isize::try_from(HTCLIENT).unwrap_or(1);
-    let ht_max = isize::try_from(HTMAXBUTTON).unwrap_or(9);
     match msg {
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_NCCALCSIZE if wp.0 != 0 => Some(handle_nccalcsize(host, lp)),
         WM_NCHITTEST => Some(hit_test_borderless(host, lp)),
         WM_GETMINMAXINFO => Some(handle_get_minmax_info(host, lp)),
-        WM_SETCURSOR if (lp.0 & 0xFFFF) == ht_client || (lp.0 & 0xFFFF) == ht_max => {
-            let mut pt = POINT::default();
-            // SAFETY: Querying cursor screen position into stack `POINT`.
-            let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&raw mut pt) };
-            // SAFETY: Converting screen cursor position to client coordinates.
-            let _ = unsafe { ScreenToClient(host.hwnd, &raw mut pt) };
-            apply_cursor(host.delegate.cursor_at(host.to_logical(pt.x, pt.y)));
-            Some(LRESULT(1))
-        }
+        WM_SETCURSOR => handle_setcursor_msg(host, lp),
         WM_MOVE => {
             if host.delegate.prefers_wallpaper_backdrop() {
                 host.request_paint();
@@ -1500,11 +1636,12 @@ fn register_and_create_hwnd<D: AppDelegate + 'static>(cfg: &WindowConfig) -> D2d
         }
     }
 
-    // Use `WS_POPUP` (without `WS_CAPTION`) so Win32 never auto-injects `WS_CAPTION` and Windows 11
-    // DWM never paints native minimize/maximize/close controls over our custom frosted titlebar,
-    // while retaining rounded corners, DWM shadows, Aero Snap, system menu, and DirectComposition backdrops.
+    // Use pure `WS_POPUP` (without `WS_THICKFRAME`) for floating desktop widgets (`tool_window: true`)
+    // so Windows 11 never injects `WS_EX_WINDOWEDGE` or paints a thick non-client DWM frame border
+    // around the widget; edge resizing is handled smoothly via `handle_tool_resize_msg`.
+    // Normal app windows keep `WS_POPUP | WS_THICKFRAME | ...` for native Aero Snap & Snap Layouts.
     let style = if cfg.tool_window {
-        WS_POPUP | WS_THICKFRAME
+        WS_POPUP
     } else {
         WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU
     };
@@ -1570,11 +1707,12 @@ pub fn run_window<D: AppDelegate + 'static>(cfg: &WindowConfig, mut delegate: D)
     delegate.on_init(handle.clone());
 
     let (is_dark, glass_mode, _) = delegate.backdrop_config();
-    apply_window_backdrop(
+    apply_window_backdrop_ex(
         hwnd,
         is_dark,
         glass_mode,
         notoplus_platform::system_transparency_enabled(),
+        cfg.tool_window,
     );
 
     let mut rect = RECT::default();
@@ -1601,6 +1739,8 @@ pub fn run_window<D: AppDelegate + 'static>(cfg: &WindowConfig, mut delegate: D)
         dirty: true,
         min_w: cfg.resolved_min_w(),
         min_h: cfg.resolved_min_h(),
+        tool_window: cfg.tool_window,
+        resize_drag: None,
     });
     let host_ptr: *mut WindowHost<D> = &raw mut *host;
     // SAFETY: Installing pointer to heap-allocated `WindowHost` valid until message loop ends.
@@ -1691,6 +1831,8 @@ pub(crate) fn run_hidden_win32_window_for_test<D: AppDelegate + 'static>(
         dirty: true,
         min_w: cfg.resolved_min_w(),
         min_h: cfg.resolved_min_h(),
+        tool_window: cfg.tool_window,
+        resize_drag: None,
     });
     let host_ptr: *mut WindowHost<D> = &raw mut *host;
     // SAFETY: Installing `WindowHost` pointer for the duration of the hidden test window.

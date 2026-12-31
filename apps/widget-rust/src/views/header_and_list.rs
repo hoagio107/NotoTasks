@@ -246,13 +246,15 @@ pub(crate) fn render_week_strip(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
                 .align(TextAlign::Center)
                 .tabular(),
         );
-        ui.out.draw.text(
-            Rect::new(cell_r.x, cell_r.y + 28.0, cell_r.w, 12.0),
-            &cell.lunar_label,
-            TextStyle::new(9.5, FontWeight::Medium, lunar_col)
-                .align(TextAlign::Center)
-                .tabular(),
-        );
+        if app.state.config.show_lunar {
+            ui.out.draw.text(
+                Rect::new(cell_r.x, cell_r.y + 28.0, cell_r.w, 12.0),
+                &cell.lunar_label,
+                TextStyle::new(9.5, FontWeight::Medium, lunar_col)
+                    .align(TextAlign::Center)
+                    .tabular(),
+            );
+        }
         if cell.has_tasks {
             let dot_col = if cell.is_selected {
                 p.on_accent
@@ -333,10 +335,11 @@ pub(crate) fn render_tasks_list(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
             .parent()
             .map_or_default(std::path::Path::to_path_buf);
 
+    let card_style = app.state.config.card_style;
     for (idx, row) in view.active.iter().enumerate() {
         let row_r = Rect::new(area.x, y, area.w, row_h);
         if row_r.bottom() >= area.y - row_h && row_r.y <= area.bottom() + row_h {
-            render_task_row(ui, row, row_r, idx, &vault_dir);
+            render_task_row(ui, row, row_r, idx, &vault_dir, card_style);
         }
         y += row_h;
     }
@@ -377,7 +380,7 @@ pub(crate) fn render_tasks_list(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp, 
             for (idx, row) in view.completed.iter().enumerate() {
                 let row_r = Rect::new(area.x, y, area.w, row_h);
                 if row_r.bottom() >= area.y - row_h && row_r.y <= area.bottom() + row_h {
-                    render_task_row(ui, row, row_r, 10_000 + idx, &vault_dir);
+                    render_task_row(ui, row, row_r, 10_000 + idx, &vault_dir, card_style);
                 }
                 y += row_h;
             }
@@ -393,13 +396,12 @@ fn render_task_row(
     r: Rect,
     idx: usize,
     vault_dir: &std::path::Path,
+    card_style: notoplus_domain::models::WidgetCardStyle,
 ) {
     let p = ui.palette;
     let card = r.inset(0.0, 2.0);
     let rid = widget_id(("w-task-row", idx, &row.id));
-    if ui.is_hovered(rid) {
-        ui.out.draw.fill_rect(card, 9.0, p.glow);
-    }
+    crate::views::layouts::draw_row_card_style(ui, card, row, card_style, ui.is_hovered(rid));
 
     let mut inner = card.inset(6.0, 0.0);
     let chk_r = inner.cut_left(28.0).center(26.0, 26.0);

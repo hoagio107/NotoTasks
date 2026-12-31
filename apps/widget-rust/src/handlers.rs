@@ -133,7 +133,10 @@ pub(crate) fn apply_action(app: &mut WidgetApp, action: &WidgetAction, handle: &
             app.overlay = ActiveOverlay::None;
             app.queue_save_config();
         }
-        WidgetAction::SelectDate(d) => app.state.selected_date = *d,
+        WidgetAction::SelectDate(d) => {
+            app.state.selected_date = *d;
+            app.state.next_task_index = 0;
+        }
         WidgetAction::ShiftWeek(delta_days) => {
             if *delta_days >= 0 {
                 let d = u64::try_from(*delta_days).unwrap_or(7);
@@ -145,6 +148,24 @@ pub(crate) fn apply_action(app: &mut WidgetApp, action: &WidgetAction, handle: &
                 if let Some(next) = app.state.selected_date.checked_sub_days(Days::new(d)) {
                     app.state.selected_date = next;
                 }
+            }
+            app.state.next_task_index = 0;
+        }
+        WidgetAction::ShiftMonth(delta_months) => {
+            app.state.selected_date = shift_naive_month(app.state.selected_date, *delta_months);
+            app.state.next_task_index = 0;
+        }
+        WidgetAction::StepNextTask(delta) => {
+            if *delta >= 0 {
+                app.state.next_task_index = app
+                    .state
+                    .next_task_index
+                    .wrapping_add(usize::try_from(*delta).unwrap_or(1));
+            } else {
+                app.state.next_task_index = app
+                    .state
+                    .next_task_index
+                    .saturating_sub(delta.unsigned_abs());
             }
         }
         WidgetAction::JumpToday => app.state.selected_date = Local::now().date_naive(),
@@ -624,6 +645,19 @@ fn apply_settings_action(app: &mut WidgetApp, action: &WidgetAction, handle: &Wi
         }
         WidgetAction::SetUiZoom(zoom) => {
             app.state.config.ui_zoom = zoom.clamp(UI_ZOOM_MIN, UI_ZOOM_MAX);
+            app.queue_save_config();
+        }
+        WidgetAction::SetLayoutStyle(style) => {
+            app.state.config.layout_style = *style;
+            app.state.next_task_index = 0;
+            app.queue_save_config();
+        }
+        WidgetAction::SetCardStyle(style) => {
+            app.state.config.card_style = *style;
+            app.queue_save_config();
+        }
+        WidgetAction::ToggleShowLunar => {
+            app.state.config.show_lunar = !app.state.config.show_lunar;
             app.queue_save_config();
         }
         WidgetAction::ToggleHideCompleted => {

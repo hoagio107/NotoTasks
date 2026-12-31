@@ -9,7 +9,8 @@ pub use config::{
     NotificationSettings, NotificationSoundKind, PersistedSavedTabGroup, PersistedTabGroup,
     PersistedTabItem, PersistedTabKind, PersistedWindowBounds, PersistedWorkspaceTabs,
     StoredNotification, TaskSortOption, TaskViewPrefs, ThemeMode, ThemePreset, UI_ZOOM_DEFAULT,
-    UI_ZOOM_MAX, UI_ZOOM_MIN, WidgetConfig, WidgetViewMode, WindowMaterial, default_focus_presets,
+    UI_ZOOM_MAX, UI_ZOOM_MIN, WidgetCardStyle, WidgetConfig, WidgetLayoutStyle, WidgetViewMode,
+    WindowMaterial, default_focus_presets,
 };
 pub use habits::{
     HabitFrequency, HabitGoalType, HabitLogRecord, HabitLogStatus, HabitRecord,

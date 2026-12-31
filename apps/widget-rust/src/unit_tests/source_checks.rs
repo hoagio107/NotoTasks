@@ -329,3 +329,88 @@ fn widget_manifest_changed_switches_to_new_account_isolated_vault()
     assert_eq!(crate::views::tint_percent_u32(0.68), 68);
     Ok(())
 }
+
+#[test]
+fn desktop_widget_renders_all_eight_layouts_and_four_card_styles_cleanly()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::actions::WidgetAction;
+    use crate::app_state::AppState;
+    use crate::delegate::WidgetApp;
+    use crate::views::render_widget_frame;
+    use chrono::Local;
+    use notoplus_d2d::draw::ApproxTextMeasurer;
+    use notoplus_d2d::geom::Rect;
+    use notoplus_d2d::ui::{Ui, UiState};
+    use notoplus_domain::models::{
+        LocaleMode, Priority, ProjectRecord, TaskRecord, TasksFileSnapshot, WidgetCardStyle,
+        WidgetLayoutStyle,
+    };
+    use notoplus_domain::recurrence::naive_date_to_local_midnight_ms;
+    use notoplus_storage::ResolvedWorkspace;
+
+    let today_ms = naive_date_to_local_midnight_ms(Local::now().date_naive());
+    let mut snap = TasksFileSnapshot::default();
+    snap.projects.push(ProjectRecord {
+        id: "p1".to_string(),
+        name: "Công việc".to_string(),
+        color: Some("#4772FA".to_string()),
+        ..ProjectRecord::default()
+    });
+    snap.tasks.push(TaskRecord {
+        id: "t1".to_string(),
+        title: "Họp dự án".to_string(),
+        scheduled_date: Some(today_ms),
+        due_date: Some(today_ms),
+        priority: Some(Priority::High),
+        project_id: Some("p1".to_string()),
+        ..TaskRecord::default()
+    });
+    snap.tasks.push(TaskRecord {
+        id: "t2".to_string(),
+        title: "Đã hoàn thành".to_string(),
+        completed: true,
+        completed_at: Some(today_ms),
+        scheduled_date: Some(today_ms),
+        project_id: Some("p1".to_string()),
+        ..TaskRecord::default()
+    });
+
+    let ws = ResolvedWorkspace {
+        base_local_data_dir: PathBuf::new(),
+        tasks_path: PathBuf::new(),
+        manifest_path: PathBuf::new(),
+        config_path: PathBuf::new(),
+        manifest_locale: Some(LocaleMode::Vi),
+        manifest_theme: None,
+    };
+    let mut app = WidgetApp::new(
+        AppState::new(ws, snap, WidgetConfig::default()),
+        false,
+        true,
+    );
+    let measurer = ApproxTextMeasurer;
+    let vp = Rect::new(0.0, 0.0, 420.0, 620.0);
+
+    for layout in WidgetLayoutStyle::ALL {
+        assert_eq!(WidgetLayoutStyle::from_wire(layout.as_wire()), layout);
+        for card in WidgetCardStyle::ALL {
+            assert_eq!(WidgetCardStyle::from_wire(card.as_wire()), card);
+            app.state.config.layout_style = layout;
+            app.state.config.card_style = card;
+            let mut ui_state = UiState::default();
+            let mut ui = Ui::<WidgetAction>::new(app.palette(), vp, &mut ui_state, &measurer);
+            render_widget_frame(&mut ui, &app);
+            let frame = ui.finish();
+            assert!(
+                !frame.spots.is_empty(),
+                "Layout {layout:?} with card style {card:?} must emit interactive spots"
+            );
+        }
+    }
+    let json = serde_json::to_string(&app.state.config)?;
+    let decoded: WidgetConfig = serde_json::from_str(&json)?;
+    assert_eq!(decoded.layout_style, app.state.config.layout_style);
+    assert_eq!(decoded.card_style, app.state.config.card_style);
+    assert_eq!(decoded.show_lunar, app.state.config.show_lunar);
+    Ok(())
+}

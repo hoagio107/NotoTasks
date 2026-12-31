@@ -1,7 +1,7 @@
 use chrono::NaiveDate;
 use notoplus_domain::models::{
     AccentPreset, DarkShade, GlassMode, LocaleMode, MotionMode, Priority, RepeatUnit, ThemeMode,
-    WidgetViewMode,
+    WidgetCardStyle, WidgetLayoutStyle, WidgetViewMode,
 };
 
 use crate::app_state::ReminderPreset;
@@ -46,6 +46,8 @@ pub(crate) enum WidgetAction {
     SelectProjectView(String),
     SelectDate(NaiveDate),
     ShiftWeek(i64),
+    ShiftMonth(i32),
+    StepNextTask(isize),
     JumpToday,
     ToggleCompletedSection,
 
@@ -128,6 +130,9 @@ pub(crate) enum WidgetAction {
     ToggleAccentFromWallpaper,
     SetAccentPreset(AccentPreset),
     SetUiZoom(f32),
+    SetLayoutStyle(WidgetLayoutStyle),
+    SetCardStyle(WidgetCardStyle),
+    ToggleShowLunar,
     ToggleHideCompleted,
     TogglePinDesktop,
     ToggleRunOnStartup,

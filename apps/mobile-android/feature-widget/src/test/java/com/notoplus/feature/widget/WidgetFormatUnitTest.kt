@@ -12,4 +12,21 @@ class WidgetFormatUnitTest {
         assertEquals("29/12", NotoQuickAddWidgetProvider.formatCompactLunar("  29/12  "))
         assertEquals("", NotoQuickAddWidgetProvider.formatCompactLunar("   "))
     }
+
+    @Test
+    fun widgetLayoutAndCardStylesRoundTripFromWireAndFallbackSafely() {
+        for (layout in WidgetLayoutStyle.entries) {
+            assertEquals(layout, WidgetLayoutStyle.fromWire(layout.wire))
+            assertEquals(layout, WidgetLayoutStyle.fromWire("  ${layout.wire.uppercase()}  "))
+        }
+        assertEquals(WidgetLayoutStyle.WEEK_AGENDA, WidgetLayoutStyle.fromWire(null))
+        assertEquals(WidgetLayoutStyle.WEEK_AGENDA, WidgetLayoutStyle.fromWire("unknown_layout"))
+
+        for (style in WidgetCardStyle.entries) {
+            assertEquals(style, WidgetCardStyle.fromWire(style.wire))
+            assertEquals(style, WidgetCardStyle.fromWire(" ${style.wire.uppercase()} "))
+        }
+        assertEquals(WidgetCardStyle.DEFAULT, WidgetCardStyle.fromWire(null))
+        assertEquals(WidgetCardStyle.DEFAULT, WidgetCardStyle.fromWire("unknown_card"))
+    }
 }

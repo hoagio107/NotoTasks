@@ -456,6 +456,138 @@ pub enum WidgetViewMode {
     Habits,
 }
 
+/// Visual layout mode for both Desktop (`apps/widget-rust`) and Mobile (`feature-widget`) widgets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetLayoutStyle {
+    #[default]
+    WeekAgenda,
+    Compact,
+    TodaySchedule,
+    NextTask,
+    StandardList,
+    MonthSplit,
+    MonthGrid,
+    CompletedChart,
+}
+
+impl WidgetLayoutStyle {
+    pub const ALL: [Self; 8] = [
+        Self::Compact,
+        Self::TodaySchedule,
+        Self::NextTask,
+        Self::StandardList,
+        Self::WeekAgenda,
+        Self::MonthSplit,
+        Self::MonthGrid,
+        Self::CompletedChart,
+    ];
+
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::WeekAgenda => "week_agenda",
+            Self::Compact => "compact",
+            Self::TodaySchedule => "today_schedule",
+            Self::NextTask => "next_task",
+            Self::StandardList => "standard_list",
+            Self::MonthSplit => "month_split",
+            Self::MonthGrid => "month_grid",
+            Self::CompletedChart => "completed_chart",
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Self::Compact,
+            "today_schedule" => Self::TodaySchedule,
+            "next_task" => Self::NextTask,
+            "standard_list" => Self::StandardList,
+            "month_split" => Self::MonthSplit,
+            "month_grid" => Self::MonthGrid,
+            "completed_chart" => Self::CompletedChart,
+            _ => Self::WeekAgenda,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self, locale: LocaleMode) -> &'static str {
+        match (self, locale) {
+            (Self::Compact, LocaleMode::Vi) => "Gọn",
+            (Self::Compact, LocaleMode::En) => "Compact",
+            (Self::TodaySchedule, LocaleMode::Vi) => "Lịch trình hôm nay",
+            (Self::TodaySchedule, LocaleMode::En) => "Today Schedule",
+            (Self::NextTask, LocaleMode::Vi) => "Việc tiếp theo",
+            (Self::NextTask, LocaleMode::En) => "Next Task",
+            (Self::StandardList, LocaleMode::Vi) => "Danh sách",
+            (Self::StandardList, LocaleMode::En) => "Standard List",
+            (Self::WeekAgenda, LocaleMode::Vi) => "Tuần",
+            (Self::WeekAgenda, LocaleMode::En) => "Week",
+            (Self::MonthSplit, LocaleMode::Vi) => "Lịch tháng + Việc",
+            (Self::MonthSplit, LocaleMode::En) => "Month + Tasks",
+            (Self::MonthGrid, LocaleMode::Vi) => "Tổng quan tháng",
+            (Self::MonthGrid, LocaleMode::En) => "Month Grid",
+            (Self::CompletedChart, LocaleMode::Vi) => "Tiến độ 7 ngày",
+            (Self::CompletedChart, LocaleMode::En) => "Completed Chart",
+        }
+    }
+}
+
+/// Surface / row decoration theme for widgets (shared between Desktop and Mobile).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WidgetCardStyle {
+    #[default]
+    Default,
+    Ruled,
+    PaperGrid,
+    ColorBands,
+}
+
+impl WidgetCardStyle {
+    pub const ALL: [Self; 4] = [
+        Self::Default,
+        Self::Ruled,
+        Self::PaperGrid,
+        Self::ColorBands,
+    ];
+
+    #[must_use]
+    pub const fn as_wire(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Ruled => "ruled",
+            Self::PaperGrid => "paper_grid",
+            Self::ColorBands => "color_bands",
+        }
+    }
+
+    #[must_use]
+    pub fn from_wire(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ruled" => Self::Ruled,
+            "paper_grid" => Self::PaperGrid,
+            "color_bands" => Self::ColorBands,
+            _ => Self::Default,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self, locale: LocaleMode) -> &'static str {
+        match (self, locale) {
+            (Self::Default, LocaleMode::Vi) => "Mặc định",
+            (Self::Default, LocaleMode::En) => "Default",
+            (Self::Ruled, LocaleMode::Vi) => "Kẻ dòng",
+            (Self::Ruled, LocaleMode::En) => "Ruled",
+            (Self::PaperGrid, LocaleMode::Vi) => "Ô lưới",
+            (Self::PaperGrid, LocaleMode::En) => "Grid",
+            (Self::ColorBands, LocaleMode::Vi) => "Dải màu",
+            (Self::ColorBands, LocaleMode::En) => "Color Bands",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[expect(
@@ -487,6 +619,12 @@ pub struct WidgetConfig {
     pub hide_completed: bool,
     #[serde(default)]
     pub view_mode: WidgetViewMode,
+    #[serde(default)]
+    pub layout_style: WidgetLayoutStyle,
+    #[serde(default)]
+    pub card_style: WidgetCardStyle,
+    #[serde(default = "default_true")]
+    pub show_lunar: bool,
     #[serde(default)]
     pub selected_project_id: Option<String>,
     #[serde(default)]
@@ -566,6 +704,9 @@ impl Default for WidgetConfig {
             always_on_top: true,
             hide_completed: false,
             view_mode: WidgetViewMode::Timeline,
+            layout_style: WidgetLayoutStyle::WeekAgenda,
+            card_style: WidgetCardStyle::Default,
+            show_lunar: true,
             selected_project_id: None,
             locale: LocaleMode::Vi,
             run_on_startup: false,

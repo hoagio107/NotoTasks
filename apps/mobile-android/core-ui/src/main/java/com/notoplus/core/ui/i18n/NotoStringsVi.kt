@@ -287,4 +287,5 @@ internal fun buildViStrings(): NotoStrings = NotoStrings(
     advancedStrings = buildViAdvancedStrings(),
     pomodoroStrings = buildViPomodoroStrings(),
     cloudStrings = buildViCloudStrings(),
+    widgetStrings = buildViWidgetStrings(),
 )

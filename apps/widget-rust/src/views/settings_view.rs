@@ -17,7 +17,7 @@ use notoplus_d2d::widgets::{
 use notoplus_domain::i18n::{WidgetStrings, strings_for};
 use notoplus_domain::models::{
     AccentPreset, DarkShade, GLASS_TINT_MAX, GLASS_TINT_MIN, GlassMode, LocaleMode, MotionMode,
-    ThemeMode, WidgetConfig,
+    ThemeMode, WidgetCardStyle, WidgetConfig, WidgetLayoutStyle,
 };
 
 fn section_label(ui: &mut Ui<'_, WidgetAction>, r: Rect, label: &str) {
@@ -68,7 +68,7 @@ pub(crate) fn render_settings_popover(ui: &mut Ui<'_, WidgetAction>, app: &Widge
     );
     let _ = inner.cut_top(6.0);
 
-    let content_h = 620.0;
+    let content_h = 850.0;
     let scroll_y = ui.register_scroll(widget_id("w-set-scroll"), inner, content_h);
     ui.push_clip(inner, 0.0);
     let mut y = inner.y - scroll_y;
@@ -78,9 +78,114 @@ pub(crate) fn render_settings_popover(ui: &mut Ui<'_, WidgetAction>, app: &Widge
     y = render_theme_and_glass_section(ui, cfg, strings, is_vi, x, y, w);
     y = render_tint_motion_and_accent(ui, cfg, is_vi, x, y, w);
     y = render_zoom_section(ui, cfg, is_vi, x, y, w);
+    y = render_layout_gallery_section(ui, cfg, is_vi, x, y, w);
     render_behavior_section(ui, cfg, strings, x, y, w);
 
     ui.pop_clip();
+}
+
+fn render_layout_gallery_section(
+    ui: &mut Ui<'_, WidgetAction>,
+    cfg: &WidgetConfig,
+    is_vi: bool,
+    x: f32,
+    mut y: f32,
+    w: f32,
+) -> f32 {
+    let p = ui.palette;
+    section_label(
+        ui,
+        Rect::new(x, y, w, 16.0),
+        if is_vi {
+            "BỐ CỤC WIDGET"
+        } else {
+            "WIDGET LAYOUT"
+        },
+    );
+    y += 20.0;
+
+    let gap = 6.0;
+    let col_w = ((w - gap) * 0.5).max(100.0);
+    let btn_h = 28.0;
+    for (idx, style) in WidgetLayoutStyle::ALL.iter().copied().enumerate() {
+        let col = idx % 2;
+        let row = idx / 2;
+        let bx = x + if col == 1 { col_w + gap } else { 0.0 };
+        let by = y + f32::from(u16::try_from(row).unwrap_or(0)) * (btn_h + gap);
+        let selected = cfg.layout_style == style;
+        pill_button(
+            ui,
+            widget_id(("w-set-layout", idx)),
+            Rect::new(bx, by, col_w, btn_h),
+            None,
+            style.label(cfg.locale),
+            if selected {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Secondary
+            },
+            WidgetAction::SetLayoutStyle(style),
+        );
+    }
+    y += 4.0 * (btn_h + gap) + 4.0;
+
+    section_label(
+        ui,
+        Rect::new(x, y, w, 16.0),
+        if is_vi {
+            "PHONG CÁCH THẺ"
+        } else {
+            "CARD STYLE"
+        },
+    );
+    y += 20.0;
+    let active_card = WidgetCardStyle::ALL
+        .iter()
+        .position(|s| *s == cfg.card_style)
+        .unwrap_or(0);
+    segmented_control(
+        ui,
+        widget_id("w-set-card-style"),
+        Rect::new(x, y, w, 28.0),
+        &[
+            (
+                WidgetCardStyle::Default.label(cfg.locale),
+                WidgetAction::SetCardStyle(WidgetCardStyle::Default),
+            ),
+            (
+                WidgetCardStyle::Ruled.label(cfg.locale),
+                WidgetAction::SetCardStyle(WidgetCardStyle::Ruled),
+            ),
+            (
+                WidgetCardStyle::PaperGrid.label(cfg.locale),
+                WidgetAction::SetCardStyle(WidgetCardStyle::PaperGrid),
+            ),
+            (
+                WidgetCardStyle::ColorBands.label(cfg.locale),
+                WidgetAction::SetCardStyle(WidgetCardStyle::ColorBands),
+            ),
+        ],
+        active_card,
+    );
+    y += 36.0;
+
+    toggle_row(
+        ui,
+        "show-lunar",
+        Rect::new(x, y, w, 28.0),
+        if is_vi {
+            "Hiển thị Âm lịch"
+        } else {
+            "Show Lunar Date"
+        },
+        cfg.show_lunar,
+        WidgetAction::ToggleShowLunar,
+    );
+    y += 34.0;
+    ui.out
+        .draw
+        .line(Point::new(x, y), Point::new(x + w, y), 1.0, p.hairline);
+    y + 10.0
 }
 
 fn render_settings_header(

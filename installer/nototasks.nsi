@@ -4,7 +4,7 @@
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "2.2.1"
+  !define VERSION "2.3.0"
 !endif
 
 !define APP_NAME "NotoTasks"
