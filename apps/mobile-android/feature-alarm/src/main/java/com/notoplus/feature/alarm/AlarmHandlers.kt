@@ -81,7 +81,12 @@ class AlarmActionReceiver : BroadcastReceiver() {
                     NotoCoreRuntime.tasksEngine(appCtx).handleAlarmAction(alarmId, rustAction, snoozeMinutes)
                     AlarmSyncCoordinator.syncFromRust(appCtx)
                     NotoCoreRuntime.notifyTasksChangedExternally()
-                    AlarmSyncCoordinator.onTasksMutatedCallback?.invoke(appCtx)
+                    val directSync = AlarmSyncCoordinator.onAlarmActionSyncCallback
+                    if (directSync != null) {
+                        directSync.invoke(appCtx)
+                    } else {
+                        AlarmSyncCoordinator.onTasksMutatedCallback?.invoke(appCtx)
+                    }
                 }.onFailure { err ->
                     Log.e(TAG, "Alarm action=$rustAction failed for id=$alarmId", err)
                 }
@@ -176,6 +181,9 @@ object AlarmSyncCoordinator {
 
     @Volatile
     var onTasksMutatedCallback: ((Context) -> Unit)? = null
+
+    @Volatile
+    var onAlarmActionSyncCallback: (suspend (Context) -> Unit)? = null
 
     fun scheduledCount(context: Context): Int = AlarmStoragePrefs.readAllAlarms(context).size
 

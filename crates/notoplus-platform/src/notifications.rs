@@ -4,6 +4,24 @@ use crate::error::{PlatformError, PlatformResult};
 const NOTOTASKS_AUMID: &str = "NotoTasks.Desktop";
 #[cfg(target_os = "windows")]
 const NOTOTASKS_DISPLAY_NAME: &str = "NotoTasks";
+pub const ALARM_TOAST_GROUP: &str = "nototasks-alarm";
+
+/// Produces a deterministic 16-character ASCII hex `WinRT` toast tag for `(task_id, reminder_id)`
+/// (well within `WinRT` `ToastNotification.Tag`'s strict length limits for arbitrary task IDs).
+#[must_use]
+pub fn alarm_toast_tag(task_id: &str, reminder_id: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in task_id
+        .as_bytes()
+        .iter()
+        .chain(b"::".iter())
+        .chain(reminder_id.as_bytes().iter())
+    {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ToastAudioMode {
@@ -314,6 +332,16 @@ fn build_windows_powershell_toast_script(
     let xml_b64 = encode_base64_bytes(xml.as_bytes());
     let aumid_b64 = encode_base64_bytes(NOTOTASKS_AUMID.as_bytes());
     let display_b64 = encode_base64_bytes(NOTOTASKS_DISPLAY_NAME.as_bytes());
+    let tag_assign = if let Some(act) = alarm_actions.filter(|_| is_alarm) {
+        let tag = alarm_toast_tag(&act.task_id, &act.reminder_id);
+        let group_b64 = encode_base64_bytes(ALARM_TOAST_GROUP.as_bytes());
+        format!(
+            "$toast.Tag = '{tag}'; \
+             $toast.Group = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{group_b64}')); "
+        )
+    } else {
+        String::new()
+    };
     format!(
         "$appId = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{aumid_b64}')); \
          $displayName = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{display_b64}')); \
@@ -326,6 +354,7 @@ fn build_windows_powershell_toast_script(
          $doc = New-Object Windows.Data.Xml.Dom.XmlDocument; \
          $doc.LoadXml($xmlText); \
          $toast = [Windows.UI.Notifications.ToastNotification]::new($doc); \
+         {tag_assign}\
          [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast);"
     )
 }
@@ -444,6 +473,60 @@ pub fn send_local_task_toast_with_alarm_actions(
     #[cfg(not(target_os = "windows"))]
     {
         let _ = (payload, audio, is_alarm, alarm_actions);
+        Ok(())
+    }
+}
+
+/// Programmatically removes a live Windows alarm Toast from Action Center (stopping its looping
+/// `Notification.Looping.Alarm` audio) when the alarm is completed or dismissed locally or via sync.
+///
+/// # Errors
+/// Returns `PlatformError::Operation` if spawning the Windows notification removal process fails.
+pub fn dismiss_local_task_alarm_toast(task_id: &str, reminder_id: &str) -> PlatformResult<()> {
+    if task_id.trim().is_empty() || reminder_id.trim().is_empty() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let tag = alarm_toast_tag(task_id, reminder_id);
+        let aumid_b64 = encode_base64_bytes(NOTOTASKS_AUMID.as_bytes());
+        let group_b64 = encode_base64_bytes(ALARM_TOAST_GROUP.as_bytes());
+        let script = format!(
+            "$appId = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{aumid_b64}')); \
+             $group = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{group_b64}')); \
+             [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+             try {{ [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('{tag}', $group, $appId); }} catch {{}}"
+        );
+        let encoded = encode_utf16_le_base64(&script);
+        let output = std::process::Command::new("powershell.exe")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+                &encoded,
+            ])
+            .output()
+            .map_err(|err| PlatformError::Operation {
+                operation: "dismiss_local_task_alarm_toast",
+                detail: err.to_string(),
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(PlatformError::Operation {
+                operation: "dismiss_local_task_alarm_toast",
+                detail: format!("Toast dismiss exited with {}: {stderr}", output.status),
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (task_id, reminder_id);
         Ok(())
     }
 }

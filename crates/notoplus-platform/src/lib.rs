@@ -24,9 +24,10 @@ pub use dialogs::{
 };
 pub use error::{PlatformError, PlatformResult};
 pub use notifications::{
-    AlarmToastActions, AlarmUriCommand, TaskToastPayload, ToastAudioMode, build_toast_xml,
-    build_toast_xml_with_alarm, build_toast_xml_with_alarm_actions, build_toast_xml_with_audio,
-    build_toast_xml_with_options, escape_xml_text, parse_nototasks_alarm_uri,
+    ALARM_TOAST_GROUP, AlarmToastActions, AlarmUriCommand, TaskToastPayload, ToastAudioMode,
+    alarm_toast_tag, build_toast_xml, build_toast_xml_with_alarm,
+    build_toast_xml_with_alarm_actions, build_toast_xml_with_audio, build_toast_xml_with_options,
+    dismiss_local_task_alarm_toast, escape_xml_text, parse_nototasks_alarm_uri,
     register_nototasks_protocol_handler, send_local_task_toast, send_local_task_toast_with_alarm,
     send_local_task_toast_with_alarm_actions, send_local_task_toast_with_audio,
     send_local_task_toast_with_options,

@@ -2246,3 +2246,76 @@ fn general_settings_renders_all_windows_startup_toggles_without_overlap()
     }
     Ok(())
 }
+
+#[test]
+fn active_alarm_accelerates_cloud_sync_and_pruning_collects_resolved_toast_ids() {
+    use crate::state::ActiveAlarmAlert;
+    use crate::workers::{ACTIVE_ALARM_SYNC_POLL_MS, effective_auto_sync_interval_ms};
+    use notoplus_domain::models::{DesktopPrefs, ReminderRecord, TaskRecord, TasksFileSnapshot};
+
+    // 1. Active ringing alarm overrides 5-min idle & 2-min tray intervals with 12s watch interval.
+    let mut prefs = DesktopPrefs {
+        auto_sync_interval_minutes: 5,
+        ..DesktopPrefs::default()
+    };
+    assert_eq!(
+        effective_auto_sync_interval_ms(&prefs, false, true),
+        Some(300_000)
+    );
+    assert_eq!(
+        effective_auto_sync_interval_ms(&prefs, false, false),
+        Some(300_000)
+    );
+    assert_eq!(
+        effective_auto_sync_interval_ms(&prefs, true, false),
+        Some(ACTIVE_ALARM_SYNC_POLL_MS)
+    );
+    prefs.auto_sync_interval_minutes = 0; // manual-only normally, still watches active alarms
+    assert_eq!(effective_auto_sync_interval_ms(&prefs, false, true), None);
+    assert_eq!(
+        effective_auto_sync_interval_ms(&prefs, true, false),
+        Some(ACTIVE_ALARM_SYNC_POLL_MS)
+    );
+
+    // 2. Completing a task on Android (reflected in next_snap) produces exact (task_id, rem_id)
+    // pairs for both snapshot diffing and active_alarms pruning so Windows Toast is silenced.
+    let mut prev_snap = TasksFileSnapshot::default();
+    prev_snap.tasks.push(TaskRecord {
+        id: "t-meds".to_string(),
+        title: "Uống thuốc".to_string(),
+        completed: false,
+        reminders: Some(vec![ReminderRecord {
+            id: "rem-20".to_string(),
+            time: 1_798_721_700_000,
+            is_alarm: Some(true),
+            constant: Some(true),
+            ..ReminderRecord::default()
+        }]),
+        ..TaskRecord::default()
+    });
+    let mut next_snap = prev_snap.clone();
+    next_snap.tasks[0].completed = true;
+    if let Some(rems) = next_snap.tasks[0].reminders.as_mut() {
+        rems[0].status = Some("dismissed".to_string());
+    }
+
+    let diff_resolved = AppState::collect_newly_resolved_alarm_reminders(&prev_snap, &next_snap);
+    assert_eq!(
+        diff_resolved,
+        vec![("t-meds".to_string(), "rem-20".to_string())]
+    );
+
+    let mut state = AppState::new_demo(true, LocaleMode::Vi);
+    state.snapshot = next_snap;
+    state.active_alarms.push(ActiveAlarmAlert {
+        task_id: "t-meds".to_string(),
+        reminder_id: "rem-20".to_string(),
+        title: "Uống thuốc".to_string(),
+        time_label: "19:55".to_string(),
+        snooze_minutes: 5,
+        constant: true,
+    });
+    let pruned = state.prune_resolved_active_alarms();
+    assert_eq!(pruned, vec![("t-meds".to_string(), "rem-20".to_string())]);
+    assert_eq!(state.active_alarms.len(), 0);
+}

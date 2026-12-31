@@ -13,8 +13,8 @@ use notoplus_domain::models::{
 };
 use notoplus_domain::tasks_ops::{collect_due_timed_task_fallbacks, mark_due_reminders_triggered};
 use notoplus_platform::{
-    AlarmToastActions, TaskToastPayload, ToastAudioMode, launch_reminder_daemon,
-    play_completion_chime, send_local_task_toast_with_alarm_actions,
+    AlarmToastActions, TaskToastPayload, ToastAudioMode, dismiss_local_task_alarm_toast,
+    launch_reminder_daemon, play_completion_chime, send_local_task_toast_with_alarm_actions,
     send_local_task_toast_with_audio, signal_stop_reminder_daemon, spawn_thread,
 };
 use notoplus_storage::{
@@ -230,6 +230,25 @@ fn dispatch_os_toasts_bg(toasts: Vec<QueuedOsToast>) {
             } else {
                 let _ = send_local_task_toast_with_audio(&toast.payload, toast.audio);
             }
+        }
+    });
+}
+
+/// Dismisses live Windows Action Center alarm toasts off the UI thread so looping alarm chimes
+/// stop immediately when completed or dismissed on this device or via cross-device cloud sync.
+pub(crate) fn dismiss_alarm_toasts_bg(resolved: Vec<(String, String)>) {
+    if resolved.is_empty() {
+        return;
+    }
+    let mut unique: Vec<(String, String)> = Vec::with_capacity(resolved.len());
+    for pair in resolved {
+        if !unique.contains(&pair) {
+            unique.push(pair);
+        }
+    }
+    let _ = spawn_thread("d2d-os-toast-dismiss", move || {
+        for (task_id, reminder_id) in unique {
+            let _ = dismiss_local_task_alarm_toast(&task_id, &reminder_id);
         }
     });
 }

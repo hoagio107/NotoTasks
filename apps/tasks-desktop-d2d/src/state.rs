@@ -517,33 +517,83 @@ pub(crate) struct AppState {
 
 impl AppState {
     /// Removes active in-app alarm alerts whose task has been completed, cancelled, trashed,
-    /// or whose reminder has been dismissed/snoozed into the future (locally or via cloud sync).
-    pub(crate) fn prune_resolved_active_alarms(&mut self) {
+    /// or whose reminder has been dismissed/snoozed into the future (locally or via cloud sync),
+    /// returning the resolved `(task_id, reminder_id)` pairs so live Windows alarm toasts can be silenced.
+    pub(crate) fn prune_resolved_active_alarms(&mut self) -> Vec<(String, String)> {
         let now_ms = Local::now().timestamp_millis();
+        let mut resolved = Vec::new();
         self.active_alarms.retain(|alarm| {
-            let Some(task) = self.snapshot.tasks.iter().find(|t| t.id == alarm.task_id) else {
-                return false;
-            };
-            if task.completed || task.is_cancelled() || task.is_trashed() {
-                return false;
+            let keep = self
+                .snapshot
+                .tasks
+                .iter()
+                .find(|t| t.id == alarm.task_id)
+                .is_some_and(|task| {
+                    if task.completed || task.is_cancelled() || task.is_trashed() {
+                        return false;
+                    }
+                    let Some(rem) = task
+                        .reminders
+                        .as_ref()
+                        .and_then(|list| list.iter().find(|r| r.id == alarm.reminder_id))
+                    else {
+                        return false;
+                    };
+                    if rem.status.as_deref() == Some("dismissed") {
+                        return false;
+                    }
+                    if rem.status.as_deref() == Some("snoozed")
+                        && rem.snoozed_until.is_some_and(|until| until > now_ms)
+                    {
+                        return false;
+                    }
+                    true
+                });
+            if !keep {
+                resolved.push((alarm.task_id.clone(), alarm.reminder_id.clone()));
             }
-            let Some(rem) = task
-                .reminders
-                .as_ref()
-                .and_then(|list| list.iter().find(|r| r.id == alarm.reminder_id))
-            else {
-                return false;
-            };
-            if rem.status.as_deref() == Some("dismissed") {
-                return false;
-            }
-            if rem.status.as_deref() == Some("snoozed")
-                && rem.snoozed_until.is_some_and(|until| until > now_ms)
-            {
-                return false;
-            }
-            true
+            keep
         });
+        resolved
+    }
+
+    /// Finds `(task_id, reminder_id)` pairs for alarm reminders that transitioned from active to
+    /// completed/cancelled/trashed/dismissed between `prev` and `next` snapshots (for silencing
+    /// OS alarm toasts even if they were originally fired before a restart or by `reminder-daemon`).
+    pub(crate) fn collect_newly_resolved_alarm_reminders(
+        prev: &TasksFileSnapshot,
+        next: &TasksFileSnapshot,
+    ) -> Vec<(String, String)> {
+        let mut resolved = Vec::new();
+        for old_task in &prev.tasks {
+            if old_task.completed || old_task.is_cancelled() || old_task.is_trashed() {
+                continue;
+            }
+            let Some(old_rems) = old_task.reminders.as_ref() else {
+                continue;
+            };
+            let new_task = next.tasks.iter().find(|t| t.id == old_task.id);
+            let task_done =
+                new_task.is_none_or(|t| t.completed || t.is_cancelled() || t.is_trashed());
+            for old_rem in old_rems {
+                let is_alarm =
+                    old_rem.is_alarm.unwrap_or(false) || old_rem.constant.unwrap_or(false);
+                if !is_alarm || old_rem.status.as_deref() == Some("dismissed") {
+                    continue;
+                }
+                let rem_dismissed = new_task
+                    .and_then(|t| t.reminders.as_ref())
+                    .and_then(|rems| rems.iter().find(|r| r.id == old_rem.id))
+                    .is_none_or(|r| {
+                        r.status.as_deref() == Some("dismissed")
+                            || r.status.as_deref() == Some("snoozed")
+                    });
+                if task_done || rem_dismissed {
+                    resolved.push((old_task.id.clone(), old_rem.id.clone()));
+                }
+            }
+        }
+        resolved
     }
 
     #[must_use]

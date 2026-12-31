@@ -12,6 +12,10 @@ class NotoTasksApplication : Application() {
             WidgetStatePrefs.refreshAll(ctx)
             TasksSyncWorker.enqueueImmediateSync(ctx)
         }
+        AlarmSyncCoordinator.onAlarmActionSyncCallback = { ctx ->
+            WidgetStatePrefs.refreshAll(ctx)
+            TasksSyncWorker.pushImmediatelyOrEnqueue(ctx)
+        }
         TasksSyncWorker.schedulePeriodicSync(this)
     }
 }

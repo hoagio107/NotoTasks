@@ -765,8 +765,37 @@ pub(crate) fn spawn_cloud_sync(
     });
 }
 
-/// Evaluates startup sync, 8s dirty-edit debounce, and configurable periodic cloud check
-/// (default 5 min, paused completely when the window is hidden to tray or minimized).
+/// Fast cloud-check interval (12s) used ONLY while an alarm is actively ringing on Desktop so
+/// completing or dismissing the task on Android silences the Windows alarm within seconds.
+pub(crate) const ACTIVE_ALARM_SYNC_POLL_MS: i64 = 12_000;
+const TRAY_IDLE_SYNC_MIN_MS: i64 = 120_000;
+
+/// Computes the active cloud auto-sync polling interval in milliseconds.
+///
+/// While at least one alarm is actively ringing (`has_active_alarms == true`), overrides idle
+/// tray throttling and multi-minute intervals with `ACTIVE_ALARM_SYNC_POLL_MS` (12s) using
+/// lightweight cached remote metadata checks.
+#[must_use]
+pub(crate) fn effective_auto_sync_interval_ms(
+    prefs: &DesktopPrefs,
+    has_active_alarms: bool,
+    window_visible: bool,
+) -> Option<i64> {
+    if has_active_alarms {
+        return Some(ACTIVE_ALARM_SYNC_POLL_MS);
+    }
+    let tray_min_ms = if window_visible {
+        0_i64
+    } else {
+        TRAY_IDLE_SYNC_MIN_MS
+    };
+    prefs
+        .normalized_auto_sync_interval_ms()
+        .map(|interval_ms| interval_ms.max(tray_min_ms))
+}
+
+/// Evaluates startup sync, 4s dirty-edit debounce, 12s active-alarm watch, and configurable
+/// periodic cloud checks (default 5 min, >= 2 min when hidden to tray).
 pub(crate) fn poll_auto_sync_tick(
     state: &mut AppState,
     auth_manager: &Arc<AuthSessionManager>,
@@ -822,17 +851,13 @@ pub(crate) fn poll_auto_sync_tick(
         );
         return;
     }
-    // When minimized or hidden to tray, still run lightweight metadata-cached cloud checks
-    // (capped at >= 2 min) so completions made on Android propagate promptly and stop alarms.
-    let tray_min_ms = if handle.is_visible_or_detached() {
-        0_i64
-    } else {
-        120_000_i64
-    };
-    if let Some(interval_ms) = state.prefs.normalized_auto_sync_interval_ms()
-        && !state.syncing
-        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms)
-            >= interval_ms.max(tray_min_ms)
+    let has_active_alarms = !state.active_alarms.is_empty();
+    if let Some(interval_ms) = effective_auto_sync_interval_ms(
+        &state.prefs,
+        has_active_alarms,
+        handle.is_visible_or_detached(),
+    ) && !state.syncing
+        && now_ms.saturating_sub(state.auto_sync.last_gtasks_poll_ms) >= interval_ms
     {
         state.auto_sync.last_gtasks_poll_ms = now_ms;
         spawn_cloud_sync(

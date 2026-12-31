@@ -226,3 +226,31 @@ fn startup_command_formatting_and_flag_detection_handles_spaces_and_boundaries()
     ));
     assert!(!startup_command_has_flag(&minimized, "   "));
 }
+
+#[test]
+fn alarm_toast_tag_is_deterministic_compact_ascii_hex() {
+    use crate::{ALARM_TOAST_GROUP, alarm_toast_tag};
+    let t1 = alarm_toast_tag(
+        "rec:c2676141-31ba-4c0b-b2de-1883e3b4d0a1:2026-12-31",
+        "rem-1",
+    );
+    let t2 = alarm_toast_tag(
+        "rec:c2676141-31ba-4c0b-b2de-1883e3b4d0a1:2026-12-31",
+        "rem-1",
+    );
+    let t3 = alarm_toast_tag(
+        "rec:c2676141-31ba-4c0b-b2de-1883e3b4d0a1:2026-12-31",
+        "rem-2",
+    );
+    let t4 = alarm_toast_tag(
+        "rec:c2676141-31ba-4c0b-b2de-1883e3b4d0a1:2027-01-01",
+        "rem-1",
+    );
+
+    assert_eq!(t1, t2);
+    assert_eq!(t1.len(), 16);
+    assert!(t1.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_ne!(t1, t3);
+    assert_ne!(t1, t4);
+    assert_eq!(ALARM_TOAST_GROUP, "nototasks-alarm");
+}

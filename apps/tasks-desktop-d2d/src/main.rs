@@ -21,8 +21,9 @@ use crate::copy::copy_for;
 use crate::layout::render_app;
 use crate::mutators::apply_local_action;
 use crate::runtime_io::{
-    install_crash_panic_hook, play_completion_sound, poll_due_reminders_and_digest,
-    push_in_app_notification, send_test_notification, sync_reminder_daemon, sync_widget_manifest,
+    dismiss_alarm_toasts_bg, install_crash_panic_hook, play_completion_sound,
+    poll_due_reminders_and_digest, push_in_app_notification, send_test_notification,
+    sync_reminder_daemon, sync_widget_manifest,
 };
 use crate::state::{
     AppState, GlobalKanbanMode, InputTarget, NavSection, SettingsCategory, TaskSubTab, WorkerEvent,
@@ -57,12 +58,13 @@ use notoplus_domain::tasks_ops::{
 };
 use notoplus_platform::{
     AlarmUriCommand, SingleInstanceState, TASKS_START_MINIMIZED_FLAG,
-    acquire_tasks_d2d_single_instance, is_tasks_app_running, launch_reminder_daemon,
-    launch_widget_app, launch_widget_with_mode, open_external_url, open_folder_in_explorer,
-    open_local_file_in_os, parse_nototasks_alarm_uri, pick_attachment_files, pick_vault_folder,
-    read_clipboard_file_paths, read_clipboard_image_png, register_nototasks_protocol_handler,
-    set_reminder_daemon_startup_enabled, set_tasks_startup_options, set_widget_startup_enabled,
-    system_animations_enabled, system_prefers_dark,
+    acquire_tasks_d2d_single_instance, dismiss_local_task_alarm_toast, is_tasks_app_running,
+    launch_reminder_daemon, launch_widget_app, launch_widget_with_mode, open_external_url,
+    open_folder_in_explorer, open_local_file_in_os, parse_nototasks_alarm_uri,
+    pick_attachment_files, pick_vault_folder, read_clipboard_file_paths, read_clipboard_image_png,
+    register_nototasks_protocol_handler, set_reminder_daemon_startup_enabled,
+    set_tasks_startup_options, set_widget_startup_enabled, system_animations_enabled,
+    system_prefers_dark,
 };
 use notoplus_storage::{
     WorkspaceWatcher, delete_attachment_file, existing_local_attachment_path,
@@ -807,6 +809,27 @@ impl D2dTasksApp {
 
     fn handle_complete_active_alarm(&mut self, task_id: &str) {
         let now_ms = Local::now().timestamp_millis();
+        let mut to_dismiss: Vec<(String, String)> = self
+            .state
+            .active_alarms
+            .iter()
+            .filter(|a| a.task_id == task_id)
+            .map(|a| (a.task_id.clone(), a.reminder_id.clone()))
+            .collect();
+        if let Some(rems) = self
+            .state
+            .snapshot
+            .tasks
+            .iter()
+            .find(|t| t.id == task_id)
+            .and_then(|t| t.reminders.as_ref())
+        {
+            for rem in rems {
+                if rem.is_alarm.unwrap_or(false) || rem.constant.unwrap_or(false) {
+                    to_dismiss.push((task_id.to_string(), rem.id.clone()));
+                }
+            }
+        }
         let already_done = self
             .state
             .snapshot
@@ -820,6 +843,7 @@ impl D2dTasksApp {
             toggle_task_completion(&mut self.state.snapshot, task_id, now_ms).is_ok()
         };
         self.state.active_alarms.retain(|a| a.task_id != task_id);
+        dismiss_alarm_toasts_bg(to_dismiss);
         if changed {
             play_completion_sound(&self.state);
             persist_snapshot_bg(&self.state, self.watcher.clone());
@@ -838,6 +862,7 @@ impl D2dTasksApp {
         self.state
             .active_alarms
             .retain(|a| !(a.task_id == task_id && a.reminder_id == reminder_id));
+        dismiss_alarm_toasts_bg(vec![(task_id.to_string(), reminder_id.to_string())]);
         if changed {
             persist_snapshot_bg(&self.state, self.watcher.clone());
         }
@@ -854,6 +879,7 @@ impl D2dTasksApp {
         self.state
             .active_alarms
             .retain(|a| !(a.task_id == task_id && a.reminder_id == reminder_id));
+        dismiss_alarm_toasts_bg(vec![(task_id.to_string(), reminder_id.to_string())]);
         if changed {
             persist_snapshot_bg(&self.state, self.watcher.clone());
         }
@@ -2026,8 +2052,13 @@ impl D2dTasksApp {
                         *snap
                     };
                     let focus_changed = self.state.prefs.focus_sessions != next_snap.focus_sessions;
+                    let mut resolved_toasts = AppState::collect_newly_resolved_alarm_reminders(
+                        &self.state.snapshot,
+                        &next_snap,
+                    );
                     self.state.snapshot = next_snap;
-                    self.state.prune_resolved_active_alarms();
+                    resolved_toasts.extend(self.state.prune_resolved_active_alarms());
+                    dismiss_alarm_toasts_bg(resolved_toasts);
                     if focus_changed {
                         self.state
                             .prefs
@@ -2183,8 +2214,13 @@ impl D2dTasksApp {
                 {
                     let user_content_changed =
                         external_snapshot_has_user_changes(&self.state.snapshot, &snapshot);
+                    let mut resolved_toasts = AppState::collect_newly_resolved_alarm_reminders(
+                        &self.state.snapshot,
+                        &snapshot,
+                    );
                     self.state.snapshot = *snapshot;
-                    self.state.prune_resolved_active_alarms();
+                    resolved_toasts.extend(self.state.prune_resolved_active_alarms());
+                    dismiss_alarm_toasts_bg(resolved_toasts);
                     if user_content_changed {
                         let _ = self.state.dirty_tracker.mark_dirty();
                     }
@@ -2532,6 +2568,7 @@ impl AppDelegate for D2dTasksApp {
                     repaint = true;
                 }
             }
+            let prev_active_alarms = self.state.active_alarms.len();
             let (sd, pd) = poll_due_reminders_and_digest(&mut self.state);
             if sd {
                 persist_snapshot_local_only_bg(&self.state, self.watcher.clone());
@@ -2540,6 +2577,17 @@ impl AppDelegate for D2dTasksApp {
             if pd {
                 persist_prefs_hlc(&mut self.state);
                 repaint = true;
+            }
+            if self.state.active_alarms.len() > prev_active_alarms {
+                // Immediately check Cloud when a new alarm fires so a completion made seconds
+                // earlier on Android silences this Windows alarm without waiting for the next poll.
+                poll_auto_sync_tick(
+                    &mut self.state,
+                    &self.auth_manager,
+                    &self.queue,
+                    handle,
+                    self.watcher.as_deref(),
+                );
             }
         }
         repaint
@@ -2946,8 +2994,21 @@ fn try_handle_alarm_protocol_cli() -> bool {
         return false;
     };
     let now_ms = Local::now().timestamp_millis();
+    let mut to_dismiss: Vec<(String, String)> = Vec::new();
     let changed = match cmd {
         AlarmUriCommand::Complete { task_id } => {
+            if let Some(rems) = snap
+                .tasks
+                .iter()
+                .find(|t| t.id == task_id)
+                .and_then(|t| t.reminders.as_ref())
+            {
+                for rem in rems {
+                    if rem.is_alarm.unwrap_or(false) || rem.constant.unwrap_or(false) {
+                        to_dismiss.push((task_id.clone(), rem.id.clone()));
+                    }
+                }
+            }
             let already_done = snap
                 .tasks
                 .iter()
@@ -2962,21 +3023,34 @@ fn try_handle_alarm_protocol_cli() -> bool {
         AlarmUriCommand::Dismiss {
             task_id,
             reminder_id,
-        } => dismiss_task_alarm_in_snapshot(&mut snap, &task_id, reminder_id.as_deref(), now_ms),
+        } => {
+            if let Some(rid) = &reminder_id {
+                to_dismiss.push((task_id.clone(), rid.clone()));
+            }
+            dismiss_task_alarm_in_snapshot(&mut snap, &task_id, reminder_id.as_deref(), now_ms)
+        }
         AlarmUriCommand::Snooze {
             task_id,
             reminder_id,
             minutes,
-        } => snooze_task_alarm_in_snapshot(
-            &mut snap,
-            &task_id,
-            reminder_id.as_deref(),
-            minutes,
-            now_ms,
-        ),
+        } => {
+            if let Some(rid) = &reminder_id {
+                to_dismiss.push((task_id.clone(), rid.clone()));
+            }
+            snooze_task_alarm_in_snapshot(
+                &mut snap,
+                &task_id,
+                reminder_id.as_deref(),
+                minutes,
+                now_ms,
+            )
+        }
     };
     if changed {
         let _ = notoplus_storage::save_tasks_snapshot(&ws.tasks_path, &snap);
+    }
+    for (tid, rid) in to_dismiss {
+        let _ = dismiss_local_task_alarm_toast(&tid, &rid);
     }
     // If Desktop is already running, its WorkspaceWatcher immediately picks up the disk write,
     // closes any ringing in-app alarm modal, and pushes to Cloud within 4 seconds.

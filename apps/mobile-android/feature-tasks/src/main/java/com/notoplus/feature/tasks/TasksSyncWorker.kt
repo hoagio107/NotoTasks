@@ -15,6 +15,7 @@ import androidx.work.WorkerParameters
 import com.notoplus.core.rust.NotoCoreRuntime
 import com.notoplus.feature.alarm.AlarmSyncCoordinator
 import com.notoplus.feature.widget.WidgetStatePrefs
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 class TasksSyncWorker(
@@ -58,6 +59,43 @@ class TasksSyncWorker(
         private const val PERIODIC_NAME = "nototasks_periodic_sync"
         private const val DEBOUNCED_NAME = "nototasks_debounced_sync"
         private const val MAX_RETRIES = 3
+        private const val DIRECT_ALARM_SYNC_TIMEOUT_MS = 8_000L
+
+        /**
+         * Pushes an alarm action (Complete / Dismiss / Snooze) directly to Cloud inside the
+         * BroadcastReceiver's `goAsync()` window so sibling desktop devices stop ringing within
+         * seconds instead of waiting for Android Doze / WorkManager scheduling; falls back to
+         * expedited WorkManager retry if offline or timed out.
+         */
+        suspend fun pushImmediatelyOrEnqueue(context: Context): Boolean {
+            val ctx = context.applicationContext
+            val pushed = withTimeoutOrNull(DIRECT_ALARM_SYNC_TIMEOUT_MS) {
+                NotoCoreRuntime.onIo {
+                    val auth = NotoCoreRuntime.authEngine(ctx)
+                    if (auth.getPcloudAccount() == null && auth.getGoogleAccount() == null) {
+                        return@onIo true
+                    }
+                    val engine = NotoCoreRuntime.tasksEngine(ctx)
+                    if (engine.getPendingAccountTransition() != null) {
+                        return@onIo true
+                    }
+                    runCatching {
+                        val rep = engine.syncTasksNow(forceFullGtasks = false)
+                        NotoCoreRuntime.saveTasksLastSyncMs(ctx, rep.syncedAtMs)
+                        AlarmSyncCoordinator.syncFromRust(ctx)
+                        WidgetStatePrefs.refreshAll(ctx)
+                        NotoCoreRuntime.notifyTasksChangedExternally()
+                        true
+                    }.onFailure { err ->
+                        Log.w(TAG, "Direct alarm sync push failed; falling back to WorkManager", err)
+                    }.getOrDefault(false)
+                }
+            } ?: false
+            if (!pushed) {
+                enqueueImmediateSync(ctx)
+            }
+            return pushed
+        }
 
         private val connectedConstraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
