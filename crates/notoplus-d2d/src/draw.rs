@@ -101,6 +101,13 @@ pub enum DrawCmd {
         top: Color,
         bottom: Color,
     },
+    StrokeLinearGradient {
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        top: Color,
+        bottom: Color,
+    },
     Shadow {
         rect: Rect,
         radius: f32,
@@ -210,6 +217,25 @@ impl DrawList {
             self.cmds.push(DrawCmd::FillLinearGradient {
                 rect,
                 radius: radius.max(0.0),
+                top,
+                bottom,
+            });
+        }
+    }
+
+    pub fn stroke_gradient(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        width: f32,
+        top: Color,
+        bottom: Color,
+    ) {
+        if !rect.is_empty() && width > 0.0 && (top.a > 0.001 || bottom.a > 0.001) {
+            self.cmds.push(DrawCmd::StrokeLinearGradient {
+                rect,
+                radius: radius.max(0.0),
+                width,
                 top,
                 bottom,
             });

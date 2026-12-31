@@ -52,9 +52,11 @@ pub(crate) fn render_widget_frame(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp
     let vp = ui.viewport;
 
     // Layer 0: Distinct 3-mode frosted glass canvas matching nototasks-d2d (`Solid`, `Wallpaper`, `Live`).
+    // Use 0.0 fill radius so Windows 11 `DWMWCP_ROUND` clips seamlessly, then paint Smooth's exact
+    // 1px vertical-gradient glass pill rim (`0.16 -> 0.048` dark / `0.70 -> 0.21` light, single 0.5px inset).
     ui.set_layer(0);
     if app.effective_glass_mode() == GlassMode::Solid {
-        ui.out.draw.fill_rect(vp, 8.0, p.solid);
+        ui.out.draw.fill_rect(vp, 0.0, p.solid);
     } else if app.uses_wallpaper_backdrop() {
         let (top_mul, bot_mul) = if p.is_dark {
             (0.78, 0.86)
@@ -65,16 +67,16 @@ pub(crate) fn render_widget_frame(ui: &mut Ui<'_, WidgetAction>, app: &WidgetApp
         let bot_a = (p.tint_bottom.a * bot_mul).clamp(0.34, 0.90);
         ui.out
             .draw
-            .fill_gradient(vp, 8.0, p.tint_top.alpha(top_a), p.tint_bottom.alpha(bot_a));
+            .fill_gradient(vp, 0.0, p.tint_top.alpha(top_a), p.tint_bottom.alpha(bot_a));
     } else {
         ui.out
             .draw
-            .fill_gradient(vp, 8.0, p.tint_top, p.tint_bottom);
+            .fill_gradient(vp, 0.0, p.tint_top, p.tint_bottom);
     }
     layouts::render_card_style_overlay(ui, vp, app.state.config.card_style);
     ui.out
         .draw
-        .stroke_rect(vp.inset(0.5, 0.5), 8.0, 1.0, p.rim.alpha(0.55));
+        .stroke_gradient(vp, 8.0, 1.0, p.rim, p.rim_bottom);
 
     // Layer 1: Header + customizable widget layout body + optional bottom-right (+) FAB.
     ui.set_layer(1);

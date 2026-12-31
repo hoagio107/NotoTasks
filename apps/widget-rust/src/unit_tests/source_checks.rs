@@ -405,6 +405,26 @@ fn desktop_widget_renders_all_eight_layouts_and_four_card_styles_cleanly()
                 !frame.spots.is_empty(),
                 "Layout {layout:?} with card style {card:?} must emit interactive spots"
             );
+            let pal = app.palette();
+            let has_smooth_pill_rim = frame.draw.commands().iter().any(|cmd| {
+                matches!(
+                    cmd,
+                    notoplus_d2d::draw::DrawCmd::StrokeLinearGradient {
+                        rect,
+                        width,
+                        top,
+                        bottom,
+                        ..
+                    } if *rect == vp
+                        && (*width - 1.0).abs() < 0.01
+                        && *top == pal.rim
+                        && *bottom == pal.rim_bottom
+                )
+            });
+            assert!(
+                has_smooth_pill_rim,
+                "Desktop widget must paint Smooth's exact 1px single-inset vertical gradient pill rim"
+            );
         }
     }
     let json = serde_json::to_string(&app.state.config)?;

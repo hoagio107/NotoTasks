@@ -437,7 +437,12 @@ fn draw_arc_segment(
     }
 }
 
-fn draw_gradient_rect(rt: &ID2D1RenderTarget, rect: Rect, radius: f32, top: Color, bottom: Color) {
+fn vertical_gradient_brush(
+    rt: &ID2D1RenderTarget,
+    rect: Rect,
+    top: Color,
+    bottom: Color,
+) -> Option<windows::Win32::Graphics::Direct2D::ID2D1LinearGradientBrush> {
     let stops = [
         D2D1_GRADIENT_STOP {
             position: 0.0,
@@ -449,11 +454,9 @@ fn draw_gradient_rect(rt: &ID2D1RenderTarget, rect: Rect, radius: f32, top: Colo
         },
     ];
     // SAFETY: Creating gradient stop collection from local 2-stop array.
-    let Ok(collection) = (unsafe {
-        rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
-    }) else {
-        return;
-    };
+    let collection =
+        unsafe { rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+            .ok()?;
     let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
         startPoint: Vector2 {
             X: rect.x,
@@ -465,8 +468,11 @@ fn draw_gradient_rect(rt: &ID2D1RenderTarget, rect: Rect, radius: f32, top: Colo
         },
     };
     // SAFETY: Creating vertical linear gradient brush from valid stop collection.
-    let Ok(brush) = (unsafe { rt.CreateLinearGradientBrush(&raw const props, None, &collection) })
-    else {
+    unsafe { rt.CreateLinearGradientBrush(&raw const props, None, &collection) }.ok()
+}
+
+fn draw_gradient_rect(rt: &ID2D1RenderTarget, rect: Rect, radius: f32, top: Color, bottom: Color) {
+    let Some(brush) = vertical_gradient_brush(rt, rect, top, bottom) else {
         return;
     };
     let rr = D2D1_ROUNDED_RECT {
@@ -476,6 +482,27 @@ fn draw_gradient_rect(rt: &ID2D1RenderTarget, rect: Rect, radius: f32, top: Colo
     };
     // SAFETY: Filling rounded rectangle with live gradient brush.
     unsafe { rt.FillRoundedRectangle(&raw const rr, &brush) };
+}
+
+fn draw_gradient_stroke_rect(
+    rt: &ID2D1RenderTarget,
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    top: Color,
+    bottom: Color,
+) {
+    let Some(brush) = vertical_gradient_brush(rt, rect, top, bottom) else {
+        return;
+    };
+    let inset = width * 0.5;
+    let rr = D2D1_ROUNDED_RECT {
+        rect: d2d_rect(rect.inset(inset, inset)),
+        radiusX: (radius - inset).max(0.0),
+        radiusY: (radius - inset).max(0.0),
+    };
+    // SAFETY: Stroking rounded rectangle with live vertical gradient brush (single 0.5px inset).
+    unsafe { rt.DrawRoundedRectangle(&raw const rr, &brush, width, None) };
 }
 
 fn draw_text_cmd(
@@ -787,6 +814,13 @@ fn execute_single_cmd(
             top,
             bottom,
         } => draw_gradient_rect(rt, *rect, *radius, *top, *bottom),
+        DrawCmd::StrokeLinearGradient {
+            rect,
+            radius,
+            width,
+            top,
+            bottom,
+        } => draw_gradient_stroke_rect(rt, *rect, *radius, *width, *top, *bottom),
         DrawCmd::Shadow {
             rect,
             radius,
@@ -828,16 +862,9 @@ fn execute_single_cmd(
             track_sweep_deg,
         } => {
             if let Some(track_col) = track {
+                let ts = (*track_sweep_deg).max(*sweep_deg);
                 draw_arc_segment(
-                    factory,
-                    rt,
-                    brush,
-                    *center,
-                    *radius,
-                    *stroke,
-                    *start_deg,
-                    (*track_sweep_deg).max(*sweep_deg),
-                    *track_col,
+                    factory, rt, brush, *center, *radius, *stroke, *start_deg, ts, *track_col,
                     round_cap,
                 );
             }
